@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 - New opt-in "Read frozen photos with Gemini" setting: with a Gemini key, Lens sends the frozen photo to Gemini, which reads and translates it in one call. This reads scripts the on-device recognizer cannot, such as Thai, Arabic, Cyrillic, Greek and Hebrew. Frozen photos only, never the live overlay, and never while the On-device engine is selected; if Gemini fails, Lens falls back to reading the photo on the phone.
 - Thai is now available as a translation target language.
