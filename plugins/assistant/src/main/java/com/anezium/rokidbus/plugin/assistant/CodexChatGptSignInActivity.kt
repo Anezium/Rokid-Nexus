@@ -147,6 +147,7 @@ class CodexChatGptSignInActivity : Activity() {
     private var loopbackServer: CodexOAuthLoopbackServer? = null
     private var pendingTokens: CodexChatGptOAuthTokenBundle? = null
     private var didReceiveBrowserReturn = false
+    private var resumed = false
     private var appReturnGeneration = 0L
     private var recoveringInterruptedAttempt = false
 
@@ -164,15 +165,19 @@ class CodexChatGptSignInActivity : Activity() {
             coldBrowserReturn -> store.pendingChatGptSignIn()
             else -> restored
         }
+        val completedTokens = if (store.isChatGptSignInCompleted(interrupted?.state)) {
+            store.oauthTokens()
+        } else {
+            null
+        }
         when {
             savedInstanceState == null && !coldBrowserReturn -> beginSignIn(openBrowser = true)
-            store.isChatGptSignInCompleted(interrupted?.state) && store.oauthTokens() != null -> {
+            completedTokens != null -> {
                 // The exchange landed before the process went away; only the
                 // screen that would have said so is new.
+                pendingTokens = completedTokens
                 showStatus(NexusUi.GREEN, "Signed in. Returning to Assistant...")
                 didReceiveBrowserReturn = true
-                setResult(RESULT_OK)
-                finish()
             }
             restored != null && restored.state == CodexChatGptSignInSession.liveAttemptState ->
                 // Recreated in the same process (a configuration change): the
@@ -219,13 +224,19 @@ class CodexChatGptSignInActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         if (!didReceiveBrowserReturn && CodexChatGptAppReturnSignal.snapshot() > appReturnGeneration) {
             didReceiveBrowserReturn = true
             if (pendingTokens != null || signInJob != null) {
                 showStatus(NexusUi.GREEN, "Returning to Assistant...")
             }
-            finishIfReady()
         }
+        finishIfReady()
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -431,10 +442,19 @@ class CodexChatGptSignInActivity : Activity() {
 
     private fun finishIfReady() {
         val tokens = pendingTokens ?: return
+        if (!resumed || isFinishing) return
         if (!didReceiveBrowserReturn && CodexChatGptAppReturnSignal.snapshot() > appReturnGeneration) {
             didReceiveBrowserReturn = true
         }
         if (!didReceiveBrowserReturn) return
+        // Nexus can host the original settings screen in its own task, while
+        // the browser returns to a separate sign-in task. Finishing that task
+        // alone can surface the browser again.
+        Log.i(TAG, "ChatGPT sign-in completed, opening Assistant settings")
+        startActivity(
+            Intent(this, AssistantSettingsActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+        )
         setResult(RESULT_OK, resultIntent(tokens))
         finish()
     }
