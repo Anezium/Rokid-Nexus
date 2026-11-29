@@ -1,6 +1,7 @@
 package com.anezium.rokidbus.plugin.assistant
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -148,11 +149,14 @@ class CodexChatGptSignInActivity : Activity() {
     private var pendingTokens: CodexChatGptOAuthTokenBundle? = null
     private var didReceiveBrowserReturn = false
     private var resumed = false
+    private var settingsTaskId = NO_TASK
     private var appReturnGeneration = 0L
     private var recoveringInterruptedAttempt = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        settingsTaskId = savedInstanceState?.getInt(EXTRA_SETTINGS_TASK_ID, NO_TASK)
+            ?: intent.getIntExtra(EXTRA_SETTINGS_TASK_ID, NO_TASK)
         val restored = savedInstanceState?.let(::restoreAttempt)
         attempt = restored ?: CodexChatGptOAuth.createLoginAttempt()
         appReturnGeneration = CodexChatGptAppReturnSignal.snapshot()
@@ -204,6 +208,7 @@ class CodexChatGptSignInActivity : Activity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putInt(EXTRA_SETTINGS_TASK_ID, settingsTaskId)
         outState.putString(STATE_ATTEMPT_STATE, attempt.state)
         outState.putString(STATE_ATTEMPT_VERIFIER, attempt.codeVerifier)
         outState.putString(STATE_ATTEMPT_REDIRECT, attempt.redirectUri)
@@ -213,6 +218,7 @@ class CodexChatGptSignInActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        settingsTaskId = intent.getIntExtra(EXTRA_SETTINGS_TASK_ID, settingsTaskId)
         if (intent.action == ACTION_BROWSER_RETURN) {
             didReceiveBrowserReturn = true
             if (pendingTokens != null || signInJob != null) {
@@ -447,15 +453,31 @@ class CodexChatGptSignInActivity : Activity() {
             didReceiveBrowserReturn = true
         }
         if (!didReceiveBrowserReturn) return
-        // Nexus can host the original settings screen in its own task, while
-        // the browser returns to a separate sign-in task. Finishing that task
-        // alone can surface the browser again.
-        Log.i(TAG, "ChatGPT sign-in completed, opening Assistant settings")
+        Log.i(TAG, "ChatGPT sign-in completed, returning to Assistant settings")
+        setResult(RESULT_OK, resultIntent(tokens))
+        returnToSettings()
+    }
+
+    private fun returnToSettings() {
+        if (settingsTaskId == taskId) {
+            finish()
+            return
+        }
+        // Nexus hosts the original settings screen in its task. Bring that task
+        // forward to preserve the stack the wearer will navigate back through.
+        if (settingsTaskId != NO_TASK) {
+            val moved = runCatching {
+                getSystemService(ActivityManager::class.java).moveTaskToFront(settingsTaskId, 0)
+            }.isSuccess
+            if (moved) {
+                if (isTaskRoot) finishAndRemoveTask() else finish()
+                return
+            }
+        }
         startActivity(
             Intent(this, AssistantSettingsActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
         )
-        setResult(RESULT_OK, resultIntent(tokens))
         finish()
     }
 
@@ -482,6 +504,8 @@ class CodexChatGptSignInActivity : Activity() {
             .authority(APP_RETURN_HOST)
             .build()
         private const val TAG = "AssistantSignIn"
+        private const val NO_TASK = -1
+        private const val EXTRA_SETTINGS_TASK_ID = "assistant_chatgpt_settings_task_id"
         private const val INTERRUPTED_MESSAGE =
             "The sign-in was interrupted: the system closed Assistant while the " +
                 "browser was open. Try again; on phones that stop background apps, " +
@@ -497,8 +521,9 @@ class CodexChatGptSignInActivity : Activity() {
         private const val STATE_ATTEMPT_REDIRECT = "assistant_chatgpt_attempt_redirect"
         private const val STATE_ATTEMPT_AUTHORIZE = "assistant_chatgpt_attempt_authorize"
 
-        fun createIntent(context: Context): Intent =
-            Intent(context, CodexChatGptSignInActivity::class.java)
+        fun createIntent(settings: Activity): Intent =
+            Intent(settings, CodexChatGptSignInActivity::class.java)
+                .putExtra(EXTRA_SETTINGS_TASK_ID, settings.taskId)
 
         private fun resultIntent(tokens: CodexChatGptOAuthTokenBundle): Intent =
             Intent()
