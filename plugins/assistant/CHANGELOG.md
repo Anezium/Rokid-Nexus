@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.4
+
+- After a successful ChatGPT sign-in, bring the original Assistant settings
+  back to the foreground so Android does not return to Chrome (#102).
+
 ## 1.5.3
 
 - Fix the ChatGPT sign-in loop on phones that stop background apps (#102).
