@@ -4,22 +4,33 @@ import com.anezium.rokidbus.shared.BusPaths
 import com.anezium.rokidbus.shared.plugin.PathRules
 import com.anezium.rokidbus.shared.plugin.PluginCapability
 
+internal data class CameraConsumerChoice(val key: String, val name: String)
+
 class CameraConsumerReadiness(
     private val installedPrincipals: () -> List<PhonePluginPrincipal>,
     private val grantState: (PhonePluginPrincipal) -> PluginGrantState,
+    private val preferredKey: () -> String? = { null },
 ) {
     @Volatile private var approvedConsumer: PhonePluginPrincipal? = null
 
     @Synchronized
     fun recompute(): Boolean {
         val previous = approvedConsumer?.grantKey()
-        approvedConsumer = installedPrincipals()
-            .asSequence()
-            .filter(::isApprovedCameraConsumer)
-            .sortedWith(compareBy({ it.descriptor.id }, { it.packageName }))
-            .firstOrNull()
+        val candidates = approvedCandidates()
+        val preferred = preferredKey()
+        approvedConsumer = candidates.firstOrNull { it.preferenceKey() == preferred } ?: candidates.firstOrNull()
         return previous != approvedConsumer?.grantKey()
     }
+
+    internal fun choices(): List<CameraConsumerChoice> =
+        approvedCandidates().map { CameraConsumerChoice(it.preferenceKey(), it.descriptor.displayName) }
+
+    private fun approvedCandidates(): List<PhonePluginPrincipal> = installedPrincipals()
+        .filter(::isApprovedCameraConsumer)
+        .sortedWith(compareBy({ it.descriptor.id }, { it.packageName }))
+
+    private fun PhonePluginPrincipal.preferenceKey(): String =
+        "$packageName:${descriptor.id}:$signingDigestSha256"
 
     fun isReady(): Boolean = approvedConsumer != null
 

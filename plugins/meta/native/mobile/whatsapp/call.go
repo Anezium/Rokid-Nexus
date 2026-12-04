@@ -27,3 +27,10 @@ func (c *Call) State() string        { return c.native.State() }
 func (c *Call) Hangup()              { c.native.Hangup() }
 func (c *Call) PushAudio(pcm []byte) { c.native.PushAudio(pcm) }
 func (c *Call) PullAudio() []byte    { return c.native.PullAudio() }
+
+func (c *Call) StartVideo() error  { return c.native.StartVideo() }
+func (c *Call) StopVideo()         { c.native.StopVideo() }
+func (c *Call) VideoState() string { return c.native.VideoState() }
+func (c *Call) SendVideo(data []byte, rotation, intervalMicros int64) bool {
+	return c.native.SendVideo(data, rotation, intervalMicros)
+}

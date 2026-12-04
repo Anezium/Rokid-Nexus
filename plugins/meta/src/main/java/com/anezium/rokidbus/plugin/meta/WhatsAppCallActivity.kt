@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -24,6 +25,9 @@ class WhatsAppCallActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var select: Button
     private lateinit var end: Button
+    private lateinit var cameraButton: Button
+    private lateinit var cameraStatus: TextView
+    private var cameraLease: RokidCallCamera.Lease? = null
     private var screen: Any? = null
     private var request: DialRequest? = null
     private var pendingPermission: MetaChat? = null
@@ -49,9 +53,18 @@ class WhatsAppCallActivity : Activity() {
             setOnClickListener { endCall("Call ended") }
         }
         card.addView(select, NexusUi.block())
+        cameraButton = NexusUi.outlinePillButton(this, "Share Rokid camera").apply {
+            visibility = View.GONE
+            setOnClickListener {
+                if (cameraLease != null) stopCamera() else requestCamera()
+            }
+        }
+        cameraStatus = NexusUi.cardBody(this, "").apply { visibility = View.GONE }
+        card.addView(cameraButton, NexusUi.block())
+        card.addView(cameraStatus, NexusUi.block())
         card.addView(end, NexusUi.block())
         content.addView(card, NexusUi.block())
-        setContentView(MetaUi.screen(this, "WhatsApp calls", "Experimental · Phone audio", content) { finish() })
+        setContentView(MetaUi.screen(this, "WhatsApp calls", "Experimental · Rokid camera and phone audio", content) { finish() })
     }
 
     override fun onStart() {
@@ -104,6 +117,11 @@ class WhatsAppCallActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
+        if (code == CAMERA_PERMISSION) {
+            if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) armCamera()
+            else showCameraStatus("Nearby Wi-Fi permission is required for the Rokid camera.")
+            return
+        }
         if (code != MIC_PERMISSION) return
         val target = pendingPermission
         pendingPermission = null
@@ -145,6 +163,7 @@ class WhatsAppCallActivity : Activity() {
                     return
                 }
                 status.text = "In call · Phone audio"
+                cameraButton.visibility = View.VISIBLE
             }
             "no_answer" -> return endCall("No answer")
             "failed" -> return endCall("Could not connect the WhatsApp call.")
@@ -169,7 +188,50 @@ class WhatsAppCallActivity : Activity() {
         }
     }.isSuccess
 
+    private fun requestCamera() {
+        if (activeCall?.state() != "active") return
+        val required = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
+            else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (required.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) {
+            requestPermissions(required, CAMERA_PERMISSION)
+        } else armCamera()
+    }
+
+    private fun armCamera() {
+        val call = activeCall ?: return
+        var armed: RokidCallCamera.Lease? = null
+        armed = RokidCallCamera.arm(call) { message ->
+            if (activeCall !== call || cameraLease !== armed) return@arm
+            if (armed?.isClosed == true) {
+                cameraLease = null
+                cameraButton.text = "Share Rokid camera"
+            }
+            showCameraStatus(message)
+        }
+        if (armed == null) {
+            showCameraStatus("Camera sharing is busy. Try again after it stops.")
+            return
+        }
+        cameraLease = armed
+        cameraButton.text = "Stop sharing"
+        showCameraStatus("Open the glasses camera with Meta Messages selected as the live camera app.")
+    }
+
+    private fun stopCamera() {
+        cameraLease?.close()
+        cameraLease = null
+        cameraButton.text = "Share Rokid camera"
+        cameraStatus.visibility = View.GONE
+    }
+
+    private fun showCameraStatus(message: String) {
+        cameraStatus.text = message
+        cameraStatus.visibility = View.VISIBLE
+    }
+
     private fun endCall(message: String) {
+        stopCamera()
+        cameraButton.visibility = View.GONE
         main.removeCallbacks(poll)
         activeCall?.hangup()
         activeCall = null
@@ -217,5 +279,6 @@ class WhatsAppCallActivity : Activity() {
 
     private companion object {
         const val MIC_PERMISSION = 28
+        const val CAMERA_PERMISSION = 29
     }
 }

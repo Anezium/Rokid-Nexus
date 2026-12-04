@@ -163,6 +163,7 @@ private const val PREF_ENABLED = "hub_enabled"
 private const val PREF_LAST_GLASSES_ADDRESS = "last_glasses_address"
 private const val GLASSES_HUB_PACKAGE = "com.anezium.rokidbus.glasses"
 private const val PREFS = "rokidbus_phone"
+private const val PREF_LIVE_CAMERA_CONSUMER = "live_camera_consumer"
 private const val PREF_TOKEN = "cxrl_token"
 private const val UPDATE_NOTIFICATION_PREFERENCES = "update-notification-state"
 private const val PREF_LAST_NOTIFIED_APP_VERSION = "last-notified-app-version"
@@ -1266,6 +1267,7 @@ class BusHubService : Service() {
         cameraConsumerReadiness = CameraConsumerReadiness(
             installedPrincipals = ::installedPluginPrincipals,
             grantState = pluginGrantStore::stateFor,
+            preferredKey = { prefs().getString(PREF_LIVE_CAMERA_CONSUMER, null) },
         ).also { it.recompute() }
         transitLegacyStateExporter = TransitLegacyStateExporter(
             AndroidTransitLegacyStateStorage(applicationContext),
@@ -6317,6 +6319,24 @@ class BusHubService : Service() {
                         iconDrawableResId = entry.iconDrawableResId,
                     )
                 }
+
+        internal fun liveCameraChoices(): List<CameraConsumerChoice> =
+            activeInstance?.takeIf { it::cameraConsumerReadiness.isInitialized }
+                ?.cameraConsumerReadiness?.choices().orEmpty()
+
+        internal fun liveCameraChoice(): String? =
+            activeInstance?.prefs()?.getString(PREF_LIVE_CAMERA_CONSUMER, null)
+
+        internal fun selectLiveCameraConsumer(key: String?): Boolean {
+            val hub = activeInstance ?: return false
+            if (!hub::cameraConsumerReadiness.isInitialized || !hub::cameraCompanionController.isInitialized) return false
+            if (hub.cameraCompanionController.activeSessionId() != null) return false
+            if (key != null && hub.cameraConsumerReadiness.choices().none { it.key == key }) return false
+            hub.prefs().edit().putString(PREF_LIVE_CAMERA_CONSUMER, key).apply()
+            hub.cameraConsumerReadiness.recompute()
+            hub.announcePhoneCapabilities()
+            return true
+        }
 
         /** The name the glasses give their Camera entry, or null while no camera plugin is approved. */
         fun launcherCameraName(): String? = activeInstance

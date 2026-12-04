@@ -3014,6 +3014,12 @@ forwards the opening state and subsequent offers. The matching close state sends
 binder death, and registration timeout perform the same idempotent teardown.
 Duplicate and stale open/close events are ignored by `sessionId`.
 
+The phone user may select a signer-bound, approved live camera consumer in
+Settings. Automatic uses the same deterministic plugin order as before, and
+revoked or absent selections fall back to that order. The selected principal
+is fixed when a camera session opens; changing the preference is not a way to
+transfer an active session to a different plugin.
+
 In the phone-to-glasses capability direction, bit `4` is
 `CAMERA_CONSUMER_READY`, bit `8` is `CAMERA_FROZEN_SPP`, and bit `16` is
 `CAMERA_LOHS_REVERSE_REQUIRED`. The phone

@@ -6,6 +6,11 @@
   Messages, select WhatsApp calls and confirm a direct contact. Calls use the
   linked session and the phone's audio, and stop when you leave the call screen.
 
+- **Experimental Rokid camera sharing in a WhatsApp call.** Under Nexus Settings,
+  choose Meta Messages as the live camera app. During a voice call, tap Share
+  Rokid camera, then open the camera on the glasses. The other person can accept
+  the video upgrade in WhatsApp. Stop sharing to return to audio only.
+
 ## 0.2.0
 
 Pins work with any hub; the **Pinned** and **Recent** captions need both hubs at

@@ -20,6 +20,8 @@ const (
 // OutgoingCall is owned by both the connected session and the screen that dialed.
 // Closing either side stops local media immediately, including while dialing.
 type OutgoingCall struct {
+	videoMu sync.Mutex
+	video   *videoAttempt
 	ctx     context.Context
 	cancel  context.CancelFunc
 	mu      sync.Mutex

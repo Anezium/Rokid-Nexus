@@ -214,6 +214,13 @@ class SettingsActivity : Activity() {
             addView(BusTheme.gap(this@SettingsActivity, 10))
             addView(glassesAudioRelayRow(), NexusUi.block())
             addView(BusTheme.gap(this@SettingsActivity, 10))
+            addView(actionRow(
+                title = "Live camera app",
+                value = BusHubService.launcherCameraName() ?: "None",
+                danger = false,
+                onClick = ::chooseLiveCamera,
+            ), NexusUi.block())
+            addView(BusTheme.gap(this@SettingsActivity, 10))
             addView(
                 controlVisibilityRow(
                     title = "Keyboard & remote",
@@ -678,6 +685,26 @@ class SettingsActivity : Activity() {
             addView(displayValue)
             renderDisplayRow()
         }
+
+    private fun chooseLiveCamera() {
+        val choices = BusHubService.liveCameraChoices()
+        if (choices.isEmpty()) {
+            Toast.makeText(this, "Approve a live camera plugin in Plugin access first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val selected = choices.indexOfFirst { it.key == BusHubService.liveCameraChoice() } + 1
+        val labels = listOf("Automatic") + choices.map { it.name }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Glasses live camera app")
+            .setSingleChoiceItems(labels.toTypedArray(), selected) { dialog, index ->
+                val changed = BusHubService.selectLiveCameraConsumer(choices.getOrNull(index - 1)?.key)
+                dialog.dismiss()
+                if (changed) buildUi()
+                else Toast.makeText(this, "Close the glasses camera before switching apps.", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
 
     private fun renderDisplayRow() {
         val value = displayValue ?: return
