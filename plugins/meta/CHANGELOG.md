@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Experimental outgoing WhatsApp voice calls.** Open WhatsApp settings in Meta
+  Messages, select WhatsApp calls and confirm a direct contact. Calls use the
+  linked session and the phone's audio, and stop when you leave the call screen.
+
 ## 0.2.0
 
 Pins work with any hub; the **Pinned** and **Recent** captions need both hubs at
