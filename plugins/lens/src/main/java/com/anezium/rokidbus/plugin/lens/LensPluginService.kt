@@ -11,6 +11,7 @@ import android.util.Log
 import com.anezium.rokidbus.client.PluginRegistrationResult
 import com.anezium.rokidbus.client.plugin.NexusPluginService
 import com.anezium.rokidbus.shared.BusPaths
+import com.anezium.rokidbus.client.camera.NexusCameraLink
 import com.anezium.rokidbus.shared.CameraLinkEndpointOffer
 import com.anezium.rokidbus.shared.CameraLinkOfferContract
 import com.anezium.rokidbus.shared.CameraLinkPacket
@@ -191,7 +192,7 @@ internal class LensCameraSession(
     private val liveOcr: LiveOcrRunner
     private val frozenProcessingGate: FrozenProcessingGate
     private val decoder: LatestFrameDecoder
-    private val imageLink: PhoneLensImageLink
+    private val imageLink: NexusCameraLink
     private val firstFrameLogged = AtomicBoolean(false)
     @Volatile private var sessionId: String? = null
     @Volatile private var latestVisionRequest: Pair<String, Long>? = null
@@ -229,7 +230,7 @@ internal class LensCameraSession(
                 host.log("$message type=${failure?.javaClass?.simpleName ?: "unknown"}")
             },
         )
-        imageLink = PhoneLensImageLink(
+        imageLink = NexusCameraLink(
             context = appContext,
             logger = host::log,
             onPacket = ::onLinkPacket,
@@ -295,7 +296,7 @@ internal class LensCameraSession(
     }
 
     private fun handleLinkOffer(payload: JSONObject) {
-        val offer = PhoneLensLinkOffer.parse(payload) ?: return
+        val offer = CameraLinkOfferContract.decode(payload) ?: return
         if (offer.sessionId != sessionId) return
         imageLink.updateOffer(payload)
     }
