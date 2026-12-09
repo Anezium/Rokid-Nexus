@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.anezium.rokidbus.plugin.meta.nativebridge.whatsapp.Call
 import com.anezium.rokidbus.plugin.meta.nativebridge.whatsapp.Engine
 import com.anezium.rokidbus.plugin.meta.nativebridge.whatsapp.Whatsapp
 import java.io.File
@@ -23,6 +24,7 @@ internal interface WhatsAppEngine : OwnedWhatsAppEngine {
     fun logout()
     fun send(id: String, recipient: String, name: String, text: String): String
     fun sendImage(id: String, recipient: String, name: String, data: ByteArray): String
+    fun startCall(recipient: String): Call
     fun lookup(id: String): String
 }
 
@@ -39,6 +41,7 @@ private class EmbeddedWhatsAppEngine(private val native: Engine) : WhatsAppEngin
     override fun logout() = native.logout()
     override fun send(id: String, recipient: String, name: String, text: String) = native.send(id, recipient, name, text)
     override fun sendImage(id: String, recipient: String, name: String, data: ByteArray) = native.sendImage(id, recipient, name, data)
+    override fun startCall(recipient: String): Call = native.startCall(recipient)
     override fun lookup(id: String) = native.lookup(id)
     override fun cancel() = native.cancel()
     override fun close() = native.close()

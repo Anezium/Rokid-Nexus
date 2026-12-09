@@ -2704,6 +2704,22 @@ The image's `send-photo` is an ordinary plugin action on the preview revision,
 never `ComposeSend`. It sends only that photo after the wearer's deliberate
 tap; text Send, drafts and consent retain all existing hub-owned rules.
 
+### Receiving a live glasses camera stream
+
+Live camera consumers are separate from single-shot snapshot callers. The
+phone hub picks one approved consumer (configurable in Nexus Settings), then
+opens it when the wearer opens Camera on the glasses. Subscribe to
+`/camera/session/state` and `/camera/link/offer` and request the `camera` grant.
+The [live camera wire contract](../BUSSPEC.md#live-camera-sessions) defines
+the opening state and the owned control paths.
+
+`NexusCameraLink` in `com.anezium.rokidbus.client.camera` is the Android receiver
+for that session. Create it for the open session, validate the `sessionId` on
+offers before calling `updateOffer`, and send its reverse offers only for the
+same owned session. Its packet callback supplies encoded H.264 configuration
+and access units. Close it on session close or loss of plugin registration.
+Use it only for the visible purpose the wearer selected.
+
 ### Row icons (launcher bundle v7)
 
 A row of any template may carry its own mark: `PageRow.icon` is a `mono1`

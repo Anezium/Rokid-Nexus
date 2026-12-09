@@ -1,4 +1,4 @@
-package com.anezium.rokidbus.plugin.lens
+package com.anezium.rokidbus.client.camera
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -66,7 +66,7 @@ internal enum class PhoneLensLinkState { IDLE, WAITING_NETWORK, CONNECTING, CONN
 private enum class GroupRemovalResult { COMPLETED, TIMED_OUT }
 
 /** Selects the P2P client or phone-owned LOHS server without changing default-data routing. */
-internal class PhoneLensImageLink(
+class NexusCameraLink(
     context: Context,
     private val logger: (String) -> Unit,
     private val onPacket: (CameraLinkPacket) -> Unit = {},
@@ -143,8 +143,7 @@ internal class PhoneLensImageLink(
     private var discoveryStopPending = false
     private val p2pCleanupContinuations = mutableListOf<() -> Unit>()
     private val persistentGroupJanitorWaiters = mutableListOf<() -> Unit>()
-    @Volatile var state: PhoneLensLinkState = PhoneLensLinkState.IDLE
-        private set
+    @Volatile private var state = PhoneLensLinkState.IDLE
 
     private val timeout = Runnable {
         failP2p("lensLinkP2pTimeout")
