@@ -17,6 +17,16 @@ class AssistantThreadStoreTest {
     val temporaryFolder = TemporaryFolder()
 
     @Test
+    fun spokenSourceFilteringKeepsOriginalLinksInReopenedHistory() {
+        val answer = "Lire [le guide](https://example.com) pour continuer."
+        val id = store { 1_000L }.appendTurn(null, "Comment faire ?", answer, hadPhoto = false)
+
+        assertEquals("Lire le guide pour continuer.", speakableAnswerText(answer))
+        val reopened = store { 1_000L }
+        assertEquals(answer, reopened.thread(id)!!.messages.last().text)
+    }
+
+    @Test
     fun activeThreadRespectsInjectedClockAndIdleWindow() {
         var now = 1_000L
         val store = store { now }
