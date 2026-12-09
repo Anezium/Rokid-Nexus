@@ -40,6 +40,27 @@ class AssistantAnswerSpeakerTest {
     }
 
     @Test
+    fun spokenAnswerDropsSourcesAndUrls() {
+        val calls = mutableListOf<SpeakCall>()
+        val speaker = speaker(enabled = true, calls = calls)
+
+        speaker.speakCompletedAnswer(
+            "It will rain ([bbc.com](https://www.bbc.com/weather)). Details: https://example.com/rain",
+        )
+
+        assertEquals(listOf(SpeakCall("It will rain. Details:", "answer-1")), calls)
+    }
+
+    @Test
+    fun answerMadeOnlyOfSourcesIsNotSpoken() {
+        val calls = mutableListOf<SpeakCall>()
+        val speaker = speaker(enabled = true, calls = calls)
+
+        assertNull(speaker.speakCompletedAnswer("https://example.com/rain"))
+        assertEquals(emptyList<SpeakCall>(), calls)
+    }
+
+    @Test
     fun capabilityNotAvailableIsReturnedWithoutThrowingOrSurfacingAnError() {
         val calls = mutableListOf<SpeakCall>()
         val speaker = speaker(
