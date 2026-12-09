@@ -1084,7 +1084,7 @@ class AssistantPluginService : NexusPluginService() {
                     )
                 }
                 if (staged == null && workspaceEffectsAllowed()) {
-                    answerSpeaker.speakCompletedAnswer(stripHudMarkdown(finalAnswer.orEmpty()))
+                    answerSpeaker.speakCompletedAnswer(finalAnswer.orEmpty())
                 }
                 if (workspaceEffectsAllowed()) try {
                     val keepPhotosAtCompletion = authStore.keepPhotosInConversations()
