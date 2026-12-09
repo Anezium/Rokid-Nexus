@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.6.4
+
+The phone and glasses hubs move to 2.6.4 together. The phone hub has no
+functional change in this release.
+
+### Glasses hub
+
+- Long song titles in the Lyrics HUD now scroll at a steady pace with time
+  to read both ends. Lyric updates no longer restart the scroll for the
+  same title. Other HUD titles and the existing title length limit are
+  unchanged (#123).
+
 ## 2.6.3
 
 Update the glasses hub to move synced lyrics higher or change their size, with
