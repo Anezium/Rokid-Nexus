@@ -17,6 +17,7 @@ import com.anezium.rokidbus.glasses.GlassesHub
 import com.anezium.rokidbus.glasses.drawable
 import com.anezium.rokidbus.glasses.session.IconPlace
 import com.anezium.rokidbus.glasses.session.IconRef
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Turns the screen model's [IconRef]s into drawables. The model names an icon; this decides
@@ -25,6 +26,9 @@ import com.anezium.rokidbus.glasses.session.IconRef
 internal fun interface SessionIconSource {
     /** A drawable for [ref], or null when nothing honest can be drawn: the slot then stays empty. */
     fun drawable(context: Context, ref: IconRef): Drawable?
+
+    /** Changes whenever a retained view may resolve a different drawable for the same [IconRef]. */
+    fun generation(): Long = 0L
 }
 
 /** How bright an icon is drawn: grey at rest, phosphor when selected or in a page header, grey when ended. */
@@ -36,6 +40,14 @@ internal enum class IconTone { REST, BRIGHT, ENDED }
  * icon is drawn as provided; one that cannot be found is the grid, never a guessed logo.
  */
 internal object HubIconSource : SessionIconSource {
+    private val iconGeneration = AtomicLong(0)
+
+    override fun generation(): Long = iconGeneration.get()
+
+    fun invalidate() {
+        iconGeneration.incrementAndGet()
+    }
+
     override fun drawable(context: Context, ref: IconRef): Drawable? = when (ref) {
         is IconRef.Plugin -> GlassesHub.launcherDrawable(context, GlassesHub.LauncherEntry(ref.pluginId, ref.pluginId, ref.iconKey))
         is IconRef.Place -> placeDrawable(context, ref.place)

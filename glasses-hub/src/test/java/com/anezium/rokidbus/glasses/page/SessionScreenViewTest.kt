@@ -1,8 +1,13 @@
 package com.anezium.rokidbus.glasses.page
 
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import com.anezium.rokidbus.glasses.session.ActivityStop
 import com.anezium.rokidbus.glasses.session.DocumentAnchor
@@ -10,6 +15,7 @@ import com.anezium.rokidbus.glasses.session.Frame
 import com.anezium.rokidbus.glasses.session.FrameIdentity
 import com.anezium.rokidbus.glasses.session.FrameMode
 import com.anezium.rokidbus.glasses.session.FrameStatus
+import com.anezium.rokidbus.glasses.session.IconRef
 import com.anezium.rokidbus.glasses.session.NoticePreview
 import com.anezium.rokidbus.glasses.session.RootStops
 import com.anezium.rokidbus.glasses.session.ScreenBlock
@@ -34,6 +40,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -103,6 +111,12 @@ class SessionScreenViewTest {
     private fun texts(root: View = view): List<TextView> = when (root) {
         is TextView -> listOf(root)
         is ViewGroup -> (0 until root.childCount).flatMap { texts(root.getChildAt(it)) }
+        else -> emptyList()
+    }
+
+    private fun images(root: View): List<ImageView> = when (root) {
+        is ImageView -> listOf(root)
+        is ViewGroup -> (0 until root.childCount).flatMap { images(root.getChildAt(it)) }
         else -> emptyList()
     }
 
@@ -321,6 +335,56 @@ class SessionScreenViewTest {
         render(screens.screen(shown(document, mode = FrameMode.READING, anchor = anchor), null, 1), topInset = 80)
         val page = pager.page
         assertTrue(pager.pageStarts[page].let { it.segmentId == anchor.segmentId && it.offset <= anchor.offset })
+    }
+
+    @Test
+    fun `an unchanged row keeps its view while moved rows are rebuilt`() {
+        val rows = (1..5).map { PageRow("r$it", "Thread $it", sub = "2 messages") }
+        val list = page("relay:main", PageBody.SelectableList(rows))
+        render(screens.screen(shown(list, selected = 0), null, 1))
+        val third = view.blockViews.getValue("row:r3")
+        val first = view.blockViews.getValue("row:r1")
+        render(screens.screen(shown(list, selected = 1), null, 1))
+        assertSame(third, view.blockViews.getValue("row:r3"))
+        assertNotSame(first, view.blockViews.getValue("row:r1"))
+    }
+
+    @Test
+    fun `a reused row is rebuilt when the icon source resolves another drawable`() {
+        var color = Color.RED
+        var generation = 0L
+        val source = object : SessionIconSource {
+            override fun drawable(context: Context, ref: IconRef): Drawable = ColorDrawable(color)
+
+            override fun generation(): Long = generation
+        }
+        val iconView = SessionScreenView(context, source)
+        val screen = SessionScreen(
+            header = null,
+            blocks = listOf(ScreenBlock.Row("row:a", "A", icon = IconRef.Glyph("mark"))),
+            hint = null,
+        )
+        fun showIconScreen() {
+            iconView.show(screen)
+            iconView.measure(
+                View.MeasureSpec.makeMeasureSpec(PageStyle.WIDTH_PX, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(PageStyle.HEIGHT_PX, View.MeasureSpec.EXACTLY),
+            )
+            iconView.layout(0, 0, PageStyle.WIDTH_PX, PageStyle.HEIGHT_PX)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        showIconScreen()
+        val first = iconView.blockViews.getValue("row:a")
+        assertEquals(Color.RED, (images(first).single().drawable as ColorDrawable).color)
+        showIconScreen()
+        assertSame(first, iconView.blockViews.getValue("row:a"))
+
+        color = Color.BLUE
+        generation++
+        showIconScreen()
+        val updated = iconView.blockViews.getValue("row:a")
+        assertNotSame(first, updated)
+        assertEquals(Color.BLUE, (images(updated).single().drawable as ColorDrawable).color)
     }
 
     @Test

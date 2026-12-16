@@ -71,6 +71,7 @@ internal class SessionScreenView(
     private var conversation: ConversationView? = null
     private var shownTitle: String? = null
     private var shownScreen: SessionScreen? = null
+    private var shownIconGeneration = Long.MIN_VALUE
     private val fullMapPainter = RouteMapPainter()
     private val renderedLease = leaseFactory(this)
     private var fullMapPlan: MapPlan? = null
@@ -140,6 +141,9 @@ internal class SessionScreenView(
     fun show(screen: SessionScreen) {
         val previous = shownScreen?.blocks?.associateBy { it.key }.orEmpty()
         val previousChromeless = shownScreen?.chromeless
+        val iconGeneration = icons.generation()
+        val sameIconSource = iconGeneration == shownIconGeneration
+        shownIconGeneration = iconGeneration
         shownScreen = screen
         val chromeless = screen.chromeless
         val title = screen.header?.title
@@ -194,7 +198,7 @@ internal class SessionScreenView(
                     ?.apply { bind(block) } ?: LauncherBlocks.media(context, icons, block)
                 // A block drawn from its value alone keeps its view while the value is unchanged: a
                 // swipe then rebuilds the two rows it moved between, not every row, icon and cover.
-                block.reusable() && previous[block.key] == block && chromeless == previousChromeless ->
+                block.reusable() && sameIconSource && previous[block.key] == block && chromeless == previousChromeless ->
                     blockViews[block.key] ?: viewFor(block, chromeless)
                 else -> viewFor(block, chromeless)
             }
@@ -314,8 +318,9 @@ internal class SessionScreenView(
 
     /** Maps, media, documents, conversations and manoeuvres carry live state of their own and are bound every time. */
     private fun ScreenBlock.reusable(): Boolean = when (this) {
+        is ScreenBlock.Card, is ScreenBlock.Row, is ScreenBlock.Text, is ScreenBlock.Fact,
+        is ScreenBlock.Progress, is ScreenBlock.Controls, is ScreenBlock.Image, is ScreenBlock.Ribbon -> true
         is ScreenBlock.Map, is ScreenBlock.Media, is ScreenBlock.Document, is ScreenBlock.Conversation, is ScreenBlock.Maneuver -> false
-        else -> true
     }
 
     private fun paramsFor(block: ScreenBlock): SessionViewport.Params = when (block) {

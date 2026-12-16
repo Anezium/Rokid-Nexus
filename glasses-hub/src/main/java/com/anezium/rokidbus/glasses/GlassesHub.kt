@@ -20,6 +20,7 @@ import com.anezium.rokidbus.client.IBusService
 import com.anezium.rokidbus.client.PluginRegistrationResult
 import com.anezium.rokidbus.client.ui.NexusGlyphs
 import com.anezium.rokidbus.client.ui.NexusPluginIcons
+import com.anezium.rokidbus.glasses.page.HubIconSource
 import com.anezium.rokidbus.shared.ActivitySurfaceContract
 import com.anezium.rokidbus.shared.AmbientPreferencesContract
 import com.anezium.rokidbus.shared.AnimationScales
@@ -1634,6 +1635,7 @@ object GlassesHub {
     }
 
     private fun notifyLauncherEntries() {
+        HubIconSource.invalidate()
         val visibleEntries = allLauncherEntries()
         launcherListeners.forEach { listener ->
             runCatching { listener(visibleEntries) }
