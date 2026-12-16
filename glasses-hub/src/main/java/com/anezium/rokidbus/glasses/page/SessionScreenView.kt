@@ -138,6 +138,8 @@ internal class SessionScreenView(
     }
 
     fun show(screen: SessionScreen) {
+        val previous = shownScreen?.blocks?.associateBy { it.key }.orEmpty()
+        val previousChromeless = shownScreen?.chromeless
         shownScreen = screen
         val chromeless = screen.chromeless
         val title = screen.header?.title
@@ -190,6 +192,10 @@ internal class SessionScreenView(
                 block is ScreenBlock.Map -> LauncherBlocks.map(context, block, blockViews[block.key], leaseFactory)
                 block is ScreenBlock.Media -> (blockViews[block.key] as? MediaPlayerBlockView)
                     ?.apply { bind(block) } ?: LauncherBlocks.media(context, icons, block)
+                // A block drawn from its value alone keeps its view while the value is unchanged: a
+                // swipe then rebuilds the two rows it moved between, not every row, icon and cover.
+                block.reusable() && previous[block.key] == block && chromeless == previousChromeless ->
+                    blockViews[block.key] ?: viewFor(block, chromeless)
                 else -> viewFor(block, chromeless)
             }
             block.key to view
@@ -304,6 +310,12 @@ internal class SessionScreenView(
         const val FULL_GLIDE_FRAME_MS = 33L
         /** The roles of a card's moving lines, in their memory keys. */
         val CARD_LINES = listOf("primary", "secondary", "tertiary")
+    }
+
+    /** Maps, media, documents, conversations and manoeuvres carry live state of their own and are bound every time. */
+    private fun ScreenBlock.reusable(): Boolean = when (this) {
+        is ScreenBlock.Map, is ScreenBlock.Media, is ScreenBlock.Document, is ScreenBlock.Conversation, is ScreenBlock.Maneuver -> false
+        else -> true
     }
 
     private fun paramsFor(block: ScreenBlock): SessionViewport.Params = when (block) {
