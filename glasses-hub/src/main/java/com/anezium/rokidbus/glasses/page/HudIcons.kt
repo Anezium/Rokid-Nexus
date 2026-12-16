@@ -36,30 +36,36 @@ internal enum class IconTone { REST, BRIGHT, ENDED }
  * icon is drawn as provided; one that cannot be found is the grid, never a guessed logo.
  */
 internal object HubIconSource : SessionIconSource {
-    /**
-     * Native icons and covers are decoded once and shared: a swipe redraws rows, and asking the
-     * package manager or decoding a cover for each of them stalls the main thread.
-     * shortcut: an app updated while the hub runs keeps its old icon until the hub restarts.
-     */
-    private val decoded = object : LinkedHashMap<Any, Drawable.ConstantState>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, Drawable.ConstantState>?): Boolean = size > MAX_DECODED
+    internal const val MAX_NATIVE_ICONS = 24
+    private const val MAX_ARTWORKS = 64
+
+    private fun lru(maxEntries: Int) = object : LinkedHashMap<Any, Drawable.ConstantState>(maxEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, Drawable.ConstantState>?): Boolean = size > maxEntries
     }
-    private const val MAX_DECODED = 96
+
+    private val nativeIcons = lru(MAX_NATIVE_ICONS)
+    private val artworks = lru(MAX_ARTWORKS)
 
     override fun drawable(context: Context, ref: IconRef): Drawable? = when (ref) {
         is IconRef.Plugin -> GlassesHub.launcherDrawable(context, GlassesHub.LauncherEntry(ref.pluginId, ref.pluginId, ref.iconKey))
         is IconRef.Place -> placeDrawable(context, ref.place)
-        is IconRef.Native -> cached(ref) { runCatching { context.packageManager.getApplicationIcon(ref.packageName) }.getOrNull() }
+        is IconRef.Native -> cached(nativeIcons, context, ref) { runCatching { context.packageManager.getApplicationIcon(ref.packageName) }.getOrNull() }
             ?: placeDrawable(context, IconPlace.GRID)
         is IconRef.Glyph -> HudGlyphs.drawable(context, ref.name) { owner, glyph -> GlassesHub.activityGlyphDrawable(context, owner, glyph) }
-        is IconRef.Artwork -> cached(ref) { ref.artwork.drawable(context, PageStyle.phosphor) }
+        is IconRef.Artwork -> cached(artworks, context, ref) { ref.artwork.drawable(context, PageStyle.phosphor) }
     }
 
     /** Every caller gets its own drawable: tints and bounds never leak between rows. */
-    private fun cached(key: Any, load: () -> Drawable?): Drawable? {
-        synchronized(decoded) { decoded[key] }?.let { return it.newDrawable().mutate() }
-        val drawable = load() ?: return null
-        drawable.constantState?.let { synchronized(decoded) { decoded[key] = it } }
+    private fun cached(
+        cache: LinkedHashMap<Any, Drawable.ConstantState>,
+        context: Context,
+        key: Any,
+        load: () -> Drawable?,
+    ): Drawable? {
+        synchronized(cache) { cache[key] }?.let { return it.newDrawable(context.resources).mutate() }
+        val loaded = load() ?: return null
+        val drawable = loaded.mutate()
+        drawable.constantState?.let { synchronized(cache) { cache[key] = it } }
         return drawable
     }
 
