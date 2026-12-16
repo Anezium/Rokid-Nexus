@@ -17,6 +17,7 @@ import com.anezium.rokidbus.glasses.GlassesHub
 import com.anezium.rokidbus.glasses.drawable
 import com.anezium.rokidbus.glasses.session.IconPlace
 import com.anezium.rokidbus.glasses.session.IconRef
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Turns the screen model's [IconRef]s into drawables. The model names an icon; this decides
@@ -25,6 +26,9 @@ import com.anezium.rokidbus.glasses.session.IconRef
 internal fun interface SessionIconSource {
     /** A drawable for [ref], or null when nothing honest can be drawn: the slot then stays empty. */
     fun drawable(context: Context, ref: IconRef): Drawable?
+
+    /** Changes whenever a retained view may resolve a different drawable for the same [IconRef]. */
+    fun generation(): Long = 0L
 }
 
 /** How bright an icon is drawn: grey at rest, phosphor when selected or in a page header, grey when ended. */
@@ -39,6 +43,8 @@ internal object HubIconSource : SessionIconSource {
     internal const val MAX_NATIVE_ICONS = 24
     private const val MAX_ARTWORKS = 64
 
+    private val iconGeneration = AtomicLong(0)
+
     private fun lru(maxEntries: Int) = object : LinkedHashMap<Any, Drawable.ConstantState>(maxEntries, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, Drawable.ConstantState>?): Boolean = size > maxEntries
     }
@@ -46,6 +52,11 @@ internal object HubIconSource : SessionIconSource {
     private val nativeIcons = lru(MAX_NATIVE_ICONS)
     private val artworks = lru(MAX_ARTWORKS)
 
+    override fun generation(): Long = iconGeneration.get()
+
+    fun invalidate() {
+        iconGeneration.incrementAndGet()
+    }
     override fun drawable(context: Context, ref: IconRef): Drawable? = when (ref) {
         is IconRef.Plugin -> GlassesHub.launcherDrawable(context, GlassesHub.LauncherEntry(ref.pluginId, ref.pluginId, ref.iconKey))
         is IconRef.Place -> placeDrawable(context, ref.place)
@@ -64,9 +75,9 @@ internal object HubIconSource : SessionIconSource {
     ): Drawable? {
         synchronized(cache) { cache[key] }?.let { return it.newDrawable(context.resources).mutate() }
         val loaded = load() ?: return null
-        val drawable = loaded.mutate()
-        drawable.constantState?.let { synchronized(cache) { cache[key] = it } }
-        return drawable
+        val state = loaded.constantState ?: return loaded.mutate()
+        synchronized(cache) { cache[key] = state }
+        return state.newDrawable(context.resources).mutate()
     }
 
     fun placeDrawable(context: Context, place: IconPlace): Drawable? {

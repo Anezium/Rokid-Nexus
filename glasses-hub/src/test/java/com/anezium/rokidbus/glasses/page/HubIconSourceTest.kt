@@ -38,8 +38,11 @@ class HubIconSourceTest {
         val second = HubIconSource.drawable(context, IconRef.Native(packageName, 1)) as ColorDrawable
         assertNotSame(first, second)
         first.bounds = Rect(0, 0, 10, 10)
+        first.color = Color.BLUE
+        val third = HubIconSource.drawable(context, IconRef.Native(packageName, 1)) as ColorDrawable
         assertTrue(second.bounds.isEmpty)
         assertEquals(Color.RED, second.color)
+        assertEquals(Color.RED, third.color)
     }
 
     @Test
