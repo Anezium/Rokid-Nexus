@@ -1801,7 +1801,7 @@ internal object NexusSession {
                     AppEntry(entry.stableId, entry.displayName, kind, id, IconRef.Plugin(id, entry.entry.iconKey))
                 }
                 is LauncherMenuEntry.NativeApp ->
-                    AppEntry(entry.stableId, entry.displayName, AppKind.NATIVE, icon = IconRef.Native(entry.entry.packageName))
+                    AppEntry(entry.stableId, entry.displayName, AppKind.NATIVE, icon = IconRef.Native(entry.entry.packageName, entry.entry.versionCode))
             }
         }
     }

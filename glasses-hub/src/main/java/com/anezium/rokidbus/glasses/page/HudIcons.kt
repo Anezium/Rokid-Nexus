@@ -40,21 +40,44 @@ internal enum class IconTone { REST, BRIGHT, ENDED }
  * icon is drawn as provided; one that cannot be found is the grid, never a guessed logo.
  */
 internal object HubIconSource : SessionIconSource {
+    internal const val MAX_NATIVE_ICONS = 24
+    private const val MAX_ARTWORKS = 64
+
     private val iconGeneration = AtomicLong(0)
+
+    private fun lru(maxEntries: Int) = object : LinkedHashMap<Any, Drawable.ConstantState>(maxEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, Drawable.ConstantState>?): Boolean = size > maxEntries
+    }
+
+    private val nativeIcons = lru(MAX_NATIVE_ICONS)
+    private val artworks = lru(MAX_ARTWORKS)
 
     override fun generation(): Long = iconGeneration.get()
 
     fun invalidate() {
         iconGeneration.incrementAndGet()
     }
-
     override fun drawable(context: Context, ref: IconRef): Drawable? = when (ref) {
         is IconRef.Plugin -> GlassesHub.launcherDrawable(context, GlassesHub.LauncherEntry(ref.pluginId, ref.pluginId, ref.iconKey))
         is IconRef.Place -> placeDrawable(context, ref.place)
-        is IconRef.Native -> runCatching { context.packageManager.getApplicationIcon(ref.packageName) }.getOrNull()
+        is IconRef.Native -> cached(nativeIcons, context, ref) { runCatching { context.packageManager.getApplicationIcon(ref.packageName) }.getOrNull() }
             ?: placeDrawable(context, IconPlace.GRID)
         is IconRef.Glyph -> HudGlyphs.drawable(context, ref.name) { owner, glyph -> GlassesHub.activityGlyphDrawable(context, owner, glyph) }
-        is IconRef.Artwork -> ref.artwork.drawable(context, PageStyle.phosphor)
+        is IconRef.Artwork -> cached(artworks, context, ref) { ref.artwork.drawable(context, PageStyle.phosphor) }
+    }
+
+    /** Every caller gets its own drawable: tints and bounds never leak between rows. */
+    private fun cached(
+        cache: LinkedHashMap<Any, Drawable.ConstantState>,
+        context: Context,
+        key: Any,
+        load: () -> Drawable?,
+    ): Drawable? {
+        synchronized(cache) { cache[key] }?.let { return it.newDrawable(context.resources).mutate() }
+        val loaded = load() ?: return null
+        val state = loaded.constantState ?: return loaded.mutate()
+        synchronized(cache) { cache[key] = state }
+        return state.newDrawable(context.resources).mutate()
     }
 
     fun placeDrawable(context: Context, place: IconPlace): Drawable? {

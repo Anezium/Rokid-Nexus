@@ -29,8 +29,8 @@ internal sealed interface IconRef {
     /** A hub place: the notifications bell or the applications grid. */
     data class Place(val place: IconPlace) : IconRef
 
-    /** A native Android app on the glasses, by package. */
-    data class Native(val packageName: String) : IconRef
+    /** A native Android app on the glasses, by package and installed version. */
+    data class Native(val packageName: String, val versionCode: Long? = null) : IconRef
 
     /** A glyph from the shared glyph set (or a plugin glyph by its qualified name). */
     data class Glyph(val name: String) : IconRef
