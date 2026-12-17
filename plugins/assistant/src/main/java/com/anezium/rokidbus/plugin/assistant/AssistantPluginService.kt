@@ -234,6 +234,7 @@ class AssistantPluginService : NexusPluginService() {
     private var currentLinkState = 0
     private val captureTriggerGate = AssistantCaptureTriggerGate()
     private val optionsMenu = AssistantOptionsMenu()
+    private val followUp = AssistantFollowUp(serviceScope, ::expireFollowUp)
     private val answerSpeaker = AssistantAnswerSpeaker(
         // A bound reference here would read authStore while the service is still
         // being constructed, before it has a base context to build one from.
@@ -252,6 +253,8 @@ class AssistantPluginService : NexusPluginService() {
             if (utteranceId != activeTtsUtteranceId) return
             activeTtsUtteranceId = null
             uiController.onAnswerSpeechFinished()
+            followUp.playbackEnded(captureGeneration, reason == NexusTtsDoneReason.COMPLETED)
+            tryFollowUp()
         }
     }
     private val uiController = AssistantUiController(
@@ -324,6 +327,7 @@ class AssistantPluginService : NexusPluginService() {
      * button path keeps its hint: its follow-up message carries the gesture and starts capture.
      */
     override fun onNexusOpen(openType: String) {
+        if (followUp.capturing(captureGeneration)) resetCapture() else followUp.cancel()
         surface = nexusSurfaceSession(SURFACE_ID)
         inkSurface = nexusInkSurfaceSession(INK_SURFACE_ID)
         optionsMenu.close()
@@ -444,6 +448,9 @@ class AssistantPluginService : NexusPluginService() {
 
     override fun onNexusLinkState(state: Int) {
         currentLinkState = state
+        if (state and LinkStateBits.CXR_CONTROL_UP == 0 || state and LinkStateBits.SPP_DATA_UP == 0) {
+            abandonFollowUp()
+        }
         if (state and (LinkStateBits.CXR_CONTROL_UP or LinkStateBits.SPP_DATA_UP) == 0) {
             uiController.retireConfirmation()
         }
@@ -481,8 +488,22 @@ class AssistantPluginService : NexusPluginService() {
     }
 
     override fun onNexusNoticeClosed(reason: NexusNoticeCloseReason) {
+        val wasAutomatic = followUp.capturing(captureGeneration)
         if (reason == NexusNoticeCloseReason.USER) stopAnswerSpeech()
+        if (reason == NexusNoticeCloseReason.REPLACED ||
+            reason == NexusNoticeCloseReason.DISCONNECT
+        ) abandonFollowUp()
         uiController.onNoticeClosed(reason)
+        if (reason == NexusNoticeCloseReason.TIMEOUT) {
+            if (wasAutomatic) {
+                expireFollowUp(captureGeneration)
+            } else {
+                followUp.readingEnded(captureGeneration)
+                tryFollowUp()
+            }
+        } else if (reason == NexusNoticeCloseReason.USER && wasAutomatic) {
+            closeSurface()
+        }
     }
 
     /**
@@ -589,6 +610,10 @@ class AssistantPluginService : NexusPluginService() {
         if (path == BusPaths.ERROR) {
             val code = payload.optString("code")
             if (code == NoticeSurfaceContract.ERROR_NOTICE_RATE_LIMITED) {
+                if (followUp.capturing(captureGeneration)) {
+                    expireFollowUp(captureGeneration)
+                    return
+                }
                 Log.w(TAG, "notice message rejected code=$code")
                 uiController.onNoticeRejected()
             }
@@ -634,7 +659,44 @@ class AssistantPluginService : NexusPluginService() {
         beginCapture()
     }
 
-    private fun beginCapture() {
+    private fun followUpAllowed(): Boolean =
+        isNexusSessionOpen && surface != null &&
+            currentLinkState and LinkStateBits.CXR_CONTROL_UP != 0 &&
+            currentLinkState and LinkStateBits.SPP_DATA_UP != 0 &&
+            uiController.isAnchored && uiController.isNoticeBandMode &&
+            !uiController.isTyping && !uiController.isConfirming && !optionsMenu.isOpen &&
+            !pendingNoteEntry && !inkSurfaceActive && pendingInkShow == null &&
+            !confirmationGate.isPresented && !confirmationFlow.commitInFlight &&
+            authStore.handsFreeFollowUp() && authStore.keepConversation() &&
+            authStore.inputMode() != AssistantInputMode.TYPE_FIRST &&
+            authStore.hasUsableAuth()
+
+    private fun tryFollowUp() {
+        val idle = !captureActive && speechSession == null && audioSession == null &&
+            snapshotSession == null && pipelineJob?.isActive != true &&
+            !fallbackTranscribePending && !fallbackTranscriptionInFlight &&
+            activeTtsUtteranceId == null
+        if (followUp.takeReady(captureGeneration, idle, followUpAllowed())) {
+            beginCapture(automatic = true)
+        }
+    }
+
+    private fun abandonFollowUp() {
+        if (followUp.capturing(captureGeneration)) resetCapture() else followUp.cancel()
+    }
+
+    private fun expireFollowUp(generation: Long) {
+        if (generation != captureGeneration) return
+        // Invalidate the session before stop(), which can deliver a synchronous callback.
+        resetCapture()
+        if (!uiController.isAnchored || optionsMenu.isOpen || uiController.isTyping ||
+            uiController.isConfirming || pendingNoteEntry || pipelineJob?.isActive == true
+        ) return
+        uiController.onClose()
+        surface?.hide()
+    }
+
+    private fun beginCapture(automatic: Boolean = false) {
         // The assist button can land while the options menu or a typed question is up; the
         // spoken question wins.
         if (optionsMenu.isOpen) closeOptionsMenu()
@@ -662,7 +724,12 @@ class AssistantPluginService : NexusPluginService() {
         fallbackStopJob = null
         audioFormat = null
         pcmBuffer = ByteArrayOutputStream()
-        uiController.showListening(legacyForceShow = true)
+        if (automatic) followUp.opening(generation)
+        uiController.showListening(legacyForceShow = true, followUp = automatic)
+        if (automatic && !uiController.isEngagedNoticeEpisode) {
+            expireFollowUp(generation)
+            return
+        }
         startSpeechCapture(generation)
     }
 
@@ -675,13 +742,26 @@ class AssistantPluginService : NexusPluginService() {
                     createdSpeech?.stop()
                     return
                 }
-                uiController.showListening()
+                val automatic = followUp.capturing(generation)
+                if (automatic && !followUpAllowed()) {
+                    expireFollowUp(generation)
+                    return
+                }
+                uiController.showListening(followUp = automatic)
+                if (automatic && !uiController.isEngagedNoticeEpisode) {
+                    expireFollowUp(generation)
+                    return
+                }
+                followUp.listening(generation)
             }
 
-            override fun onSpeechState(state: NexusSpeechState) = Unit
+            override fun onSpeechState(state: NexusSpeechState) {
+                if (state == NexusSpeechState.RECOGNIZING) followUp.speechDetected(generation)
+            }
 
             override fun onSpeechPartial(text: String) {
                 if (generation != captureGeneration || !captureActive || finalDelivered) return
+                if (text.isNotBlank()) followUp.speechDetected(generation)
                 uiController.showTranscript(text)
             }
 
@@ -689,8 +769,13 @@ class AssistantPluginService : NexusPluginService() {
                 if (generation != captureGeneration || !captureActive || finalDelivered) return
                 val transcript = normalizeTranscript(text)
                 if (transcript.isEmpty()) return
+                if (followUp.capturing(generation) && !followUpAllowed()) {
+                    expireFollowUp(generation)
+                    return
+                }
                 finalDelivered = true
-                launchAssistantPipeline(transcript)
+                followUp.finalReceived(generation)
+                launchAssistantPipeline(transcript, voiceGeneration = generation)
             }
 
             override fun onSpeechStopped(
@@ -700,7 +785,14 @@ class AssistantPluginService : NexusPluginService() {
                 if (speechSession === createdSpeech) speechSession = null
                 if (generation != captureGeneration) return
                 captureActive = false
-                if (finalDelivered) return
+                if (finalDelivered) {
+                    tryFollowUp()
+                    return
+                }
+                if (followUp.stopWithoutQuestion(generation)) {
+                    expireFollowUp(generation)
+                    return
+                }
                 if (shouldUseRawCaptureFallback(reason)) {
                     startFallbackCapture(generation)
                     return
@@ -716,6 +808,10 @@ class AssistantPluginService : NexusPluginService() {
             if (speechSession === session) speechSession = null
             if (generation != captureGeneration) return
             captureActive = false
+            if (followUp.stopWithoutQuestion(generation)) {
+                expireFollowUp(generation)
+                return
+            }
             if (shouldUseRawCaptureFallback(result)) {
                 startFallbackCapture(generation)
             } else {
@@ -832,21 +928,22 @@ class AssistantPluginService : NexusPluginService() {
         }
     }
 
-    private fun launchAssistantPipeline(transcript: String) {
+    private fun launchAssistantPipeline(transcript: String, voiceGeneration: Long? = null) {
+        if (voiceGeneration == null) abandonFollowUp()
         val normalized = normalizeTranscript(transcript)
         if (normalized.isEmpty()) {
             uiController.showError("Didn't catch that")
             return
         }
         launchPipeline {
-            streamAssistantAnswer(normalized)
+            streamAssistantAnswer(normalized, voiceGeneration)
         }
     }
 
     private fun launchPipeline(block: suspend () -> Unit) {
         pipelineJob?.cancel()
         uiController.retireConfirmation()
-        val launched = serviceScope.launch {
+        val launched = serviceScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 block()
             } catch (cancelled: CancellationException) {
@@ -855,13 +952,14 @@ class AssistantPluginService : NexusPluginService() {
                 Log.w(TAG, "Assistant pipeline failed: ${error.javaClass.simpleName}")
                 showError(error.conciseProviderMessage("Request failed. Try again."))
             } finally {
-                if (pipelineJob === currentCoroutineContext()[Job]) {
-                    pipelineJob = null
-                }
+                val ownTurn = pipelineJob === currentCoroutineContext()[Job]
+                if (ownTurn) pipelineJob = null
                 uiController.onPipelineFinished()
+                if (ownTurn) tryFollowUp()
             }
         }
         pipelineJob = launched
+        launched.start()
     }
 
     private fun scheduleAccountContextSyncIfStale() {
@@ -901,7 +999,7 @@ class AssistantPluginService : NexusPluginService() {
         }
     }
 
-    private suspend fun streamAssistantAnswer(transcript: String) {
+    private suspend fun streamAssistantAnswer(transcript: String, voiceGeneration: Long? = null) {
         val noticeBandMode = uiController.isNoticeBandMode
         val providerId = selectedProviderId()
         uiController.showTransient("Thinking…")
@@ -1084,7 +1182,19 @@ class AssistantPluginService : NexusPluginService() {
                     )
                 }
                 if (staged == null && workspaceEffectsAllowed()) {
-                    answerSpeaker.speakCompletedAnswer(finalAnswer.orEmpty())
+                    val speech = answerSpeaker.speakCompletedAnswer(finalAnswer.orEmpty())
+                    if (voiceGeneration != null && voiceGeneration == captureGeneration &&
+                        choices == null && !finalAnswer.isNullOrBlank() &&
+                        photoCapturedRequestId != request.requestId &&
+                        uiController.isEngagedNoticeEpisode && followUpAllowed()
+                    ) {
+                        when {
+                            speech == NexusSdkResult.SENT && activeTtsUtteranceId != null ->
+                                followUp.answered(voiceGeneration, spoken = true)
+                            speech == null && !authStore.speakAnswers() ->
+                                followUp.answered(voiceGeneration, spoken = false)
+                        }
+                    }
                 }
                 if (workspaceEffectsAllowed()) try {
                     val keepPhotosAtCompletion = authStore.keepPhotosInConversations()
@@ -1104,6 +1214,7 @@ class AssistantPluginService : NexusPluginService() {
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
+                    if (voiceGeneration == captureGeneration) followUp.cancel()
                     Log.w(TAG, "Conversation persistence failed: ${error.javaClass.simpleName}")
                 }
             }
@@ -1484,6 +1595,7 @@ class AssistantPluginService : NexusPluginService() {
     }
 
     private fun cancelPipeline() {
+        followUp.cancel()
         stopAnswerSpeech()
         pipelineJob?.cancel()
         pipelineJob = null
@@ -1528,6 +1640,7 @@ class AssistantPluginService : NexusPluginService() {
     }
 
     private fun resetCapture() {
+        followUp.cancel()
         captureGeneration += 1
         captureActive = false
         fallbackTranscribePending = false

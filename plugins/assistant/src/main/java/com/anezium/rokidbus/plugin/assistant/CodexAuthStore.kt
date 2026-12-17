@@ -350,6 +350,13 @@ class CodexAuthStore internal constructor(
 
     fun speakAnswers(): Boolean = prefs.getBoolean(KEY_SPEAK_ANSWERS, true)
 
+    // Explicit opt-in, independent of conversation history and spoken output.
+    fun handsFreeFollowUp(): Boolean = prefs.getBoolean(KEY_HANDS_FREE_FOLLOW_UP, false)
+
+    fun setHandsFreeFollowUp(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HANDS_FREE_FOLLOW_UP, enabled).apply()
+    }
+
     internal fun inputMode(): AssistantInputMode =
         AssistantInputMode.fromWire(prefs.getString(KEY_INPUT_MODE, null))
 
@@ -671,6 +678,7 @@ class CodexAuthStore internal constructor(
         private const val KEY_KEEP_PHOTOS_IN_CONVERSATIONS =
             "keep_photos_in_conversations"
         private const val KEY_SPEAK_ANSWERS = "speak_answers"
+        private const val KEY_HANDS_FREE_FOLLOW_UP = "hands_free_follow_up"
         private const val KEY_INPUT_MODE = "input_mode"
         private const val KEY_VISUAL_ANSWERS = "visual_answers"
         private const val KEY_CONVERSATION_IDLE_WINDOW_MINUTES =
