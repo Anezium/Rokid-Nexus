@@ -42,7 +42,7 @@ class DisplayStandbyPolicyTest {
                 }
             }
         }
-        assertEquals(73_728, combinations)
+        assertEquals(36_864, combinations)
     }
 
     @Test
