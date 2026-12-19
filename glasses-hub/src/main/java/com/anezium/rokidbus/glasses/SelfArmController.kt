@@ -35,10 +35,11 @@ internal object SelfArmController {
         reason: String,
         restartWatchdog: Boolean = true,
         bindSetupSession: Boolean = true,
+        deferOffline: Boolean = false,
         onComplete: ((SelfArmWatchdogEnsureResult) -> Unit)? = null,
     ): Boolean = runAsync(context, reason, bindSetupSession = bindSetupSession) { appContext, sessionId ->
         val result = runCatching {
-            runSelfArm(appContext, reason, restartWatchdog = restartWatchdog, sessionId = sessionId)
+            runSelfArm(appContext, reason, restartWatchdog, sessionId, deferOffline)
         }.onFailure {
             logError("Self-arm failed reason=$reason", it)
         }.getOrDefault(SelfArmWatchdogEnsureResult.FAILED)
@@ -194,6 +195,7 @@ internal object SelfArmController {
         reason: String,
         restartWatchdog: Boolean,
         sessionId: String?,
+        deferOffline: Boolean = false,
     ): SelfArmWatchdogEnsureResult {
         val scriptFile = ensureInternalWatchdog(context)
         val bridgeFile = ensureInternalCommandBridge(context)
@@ -203,7 +205,15 @@ internal object SelfArmController {
         val bootstrapComplete = SelfArmLocalAdbBootstrapper.isBootstrapComplete(context)
         var tlsSessionUnreachable = false
 
-        if (bootstrapComplete) {
+        // An enabled radio without an associated network cannot start wireless debugging.
+        // Android immediately rolls the setting back, generating another apparent retry signal.
+        // Keep direct accessibility repair above this gate and preserve a live classic session.
+        val waitingForNetwork = bootstrapComplete && deferOffline && sessionId == null &&
+            !SelfArmWirelessAdbController.isWifiNetworkReady(context) &&
+            !SelfArmWirelessAdbController.isEnabled(context) &&
+            SelfArmWirelessAdbController.readWirelessPort() <= 0
+
+        if (bootstrapComplete && !waitingForNetwork) {
             SelfArmWirelessAdbController.ensureEnabledForMaintenance(context)
             val initialTlsSession = runCatching {
                 SelfArmLocalAdbBootstrapper.openPairedSession(context)
@@ -235,6 +245,7 @@ internal object SelfArmController {
 
         val key = AdbKeyStore.loadExisting(context)
         if (!bootstrapComplete || key == null || !adbLoopbackListening()) {
+            if (waitingForNetwork) return SelfArmWatchdogEnsureResult.WAITING_FOR_NETWORK
             log(
                 "Self-arm no-op reason=$reason directRepair=$repairedDirectly " +
                     "bootstrapComplete=$bootstrapComplete classicKey=${key != null}",
