@@ -120,7 +120,6 @@ jobs:
             :plugin-feeds:testReleaseUnitTest \
             :plugin-media:testReleaseUnitTest \
             :plugin-tasker:testReleaseUnitTest \
-            :plugin-photosync:testReleaseUnitTest \
             :plugin-wireless-adb:testReleaseUnitTest \
             :plugin-sample:testReleaseUnitTest \
             -PskipCxrGlobal=true -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false

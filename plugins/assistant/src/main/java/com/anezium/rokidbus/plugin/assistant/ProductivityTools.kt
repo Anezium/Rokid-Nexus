@@ -495,10 +495,12 @@ private fun JSONObject.wholeLongOrNull(name: String): Long? {
 private fun parseOffsetDateTime(value: String): OffsetDateTime? =
     runCatching { OffsetDateTime.parse(value, DateTimeFormatter.ISO_OFFSET_DATE_TIME) }.getOrNull()
 
+private val NOTE_WHITESPACE = Regex("\\s+")
+
 private fun AssistantNote.toResultJson(zoneId: ZoneId): JSONObject = JSONObject()
     .put("id", id)
     .put("title", title)
-    .put("preview", text.replace(Regex("\\s+"), " ").truncateAtWordBoundary(PREVIEW_CHARS))
+    .put("preview", text.replace(NOTE_WHITESPACE, " ").truncateAtWordBoundary(PREVIEW_CHARS))
     .put(
         "created_at",
         Instant.ofEpochMilli(createdAtMs)
@@ -512,7 +514,7 @@ private fun AssistantNote.matchedSnippet(query: String): String {
     val matchIndex = source.indexOf(query, ignoreCase = true).coerceAtLeast(0)
     val start = (matchIndex - MATCH_CONTEXT_CHARS).coerceAtLeast(0)
     val end = (start + PREVIEW_CHARS).coerceAtMost(source.length)
-    val snippet = source.substring(start, end).replace(Regex("\\s+"), " ").trim()
+    val snippet = source.substring(start, end).replace(NOTE_WHITESPACE, " ").trim()
     return buildString {
         if (start > 0) append('…')
         append(snippet)

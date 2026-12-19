@@ -589,7 +589,7 @@
               Ten capabilities today — <code>surfaces</code>,
               <code>ink_surface</code>, <code>microphone</code>,
               <code>stt</code>, <code>tts</code>, <code>camera</code>,
-              <code>http_proxy</code>, <code>mediasync</code>,
+              <code>http_proxy</code>,
               <code>assistant</code>, <code>wireless_debugging</code>. A plugin
               does not have to be running: the hub binds it awake when traffic
               arrives, measured at ~1.6 s including cold start.
@@ -600,7 +600,7 @@
           <span class="ship__v">foundation</span>
           <h3>One link, two paths, and the hub picks</h3>
           <p>
-            Control messages ride CXR-L; anything binary — images, photo sync —
+            Control messages ride CXR-L; anything binary — images, files —
             goes over SPP. A plugin never chooses, and never learns which path
             its bytes took.
           </p>
@@ -827,7 +827,7 @@
         <li>
           <h3>A control-plane acknowledgement</h3>
           <p>
-            MediaSync already acks photo chunks. Glasses→phone CXR still
+            Files already acknowledges chunks. Glasses→phone CXR still
             reports success for frames the third-party client never sees, which
             is why outbound traffic prefers SPP. Another flip of running order
             is not the fix.
@@ -1066,22 +1066,6 @@
     <figure class="slide">
       <img src="assets/nexus-2/nav-full-map.webp" alt="Navigation's full-screen map on the glasses: a walking route drawn in green over the streets, on a simulated position" loading="lazy" />
       <figcaption><b>Navigation</b><span>Plans a walk and draws it: on its card, full screen, or as a minimap floating on home. Routes from Google Maps, Citymapper, OsmAnd, Organic Maps or Yandex Maps follow as text: the next turn, the line to board, the stops left.</span></figcaption>
-    </figure>
-    <figure class="slide slide--card">
-      <div class="slide__mark" aria-hidden="true">
-        <svg viewBox="0 0 72 72" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="6" y="10" width="38" height="28" rx="3" />
-          <path d="M6 30l10-8 8 6 7-6 13 10" />
-          <circle cx="34" cy="19" r="3" />
-          <path d="M56 26v22M49 41l7 7 7-7" />
-          <rect x="28" y="54" width="38" height="12" rx="3" opacity=".55" />
-        </svg>
-      </div>
-      <figcaption>
-        <span class="slide__tag">deprecated</span>
-        <b>Photos Sync</b>
-        <span>Copied the photos and videos you shoot on the glasses into your phone gallery. The Hi Rokid app now does this itself, so Photos Sync is no longer developed.</span>
-      </figcaption>
     </figure>
     <figure class="slide">
       <img src="assets/shot-youtube.png" alt="YouTube on the glasses, one video per card, with next, open and sections hints for the touchpad" loading="lazy" />

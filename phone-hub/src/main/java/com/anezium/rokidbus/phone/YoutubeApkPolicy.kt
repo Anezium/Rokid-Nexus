@@ -30,11 +30,14 @@ internal object YoutubeApkPolicy {
     const val MORPHE_EXTRA_PATCH_PACKAGE = "patch_package"
     const val STOCK_YOUTUBE_PACKAGE = "com.google.android.youtube"
 
+    private val RELEASE_TAG = Regex("[A-Za-z0-9._-]{1,80}")
+    private val SHA256_DIGEST = Regex("sha256:[a-f0-9]{64}")
+
     fun microGRelease(raw: String): MicroGRelease {
         val json = JSONObject(raw)
         require(json.opt("draft") == false && json.opt("prerelease") == false)
         val tag = json.getString("tag_name")
-        require(tag.matches(Regex("[A-Za-z0-9._-]{1,80}")))
+        require(RELEASE_TAG.matches(tag))
         val version = tag.removePrefix("v")
         val assets = json.getJSONArray("assets")
         // The glasses are arm64 and the CXR transfer is slow: the arm64 asset is less than
@@ -48,7 +51,7 @@ internal object YoutubeApkPolicy {
         val url = asset.getString("browser_download_url")
         require(url == "https://github.com/MorpheApp/MicroG-RE/releases/download/$tag/$name")
         val digest = asset.getString("digest")
-        require(digest.matches(Regex("sha256:[a-f0-9]{64}")))
+        require(SHA256_DIGEST.matches(digest))
         val size = asset.getLong("size")
         require(size in 1..MAX_APK_BYTES)
         return MicroGRelease(url, digest.removePrefix("sha256:"), size)

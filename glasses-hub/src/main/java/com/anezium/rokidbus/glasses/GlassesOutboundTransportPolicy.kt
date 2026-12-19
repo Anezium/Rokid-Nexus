@@ -12,7 +12,7 @@ internal enum class GlassesOutboundTransport {
  *
  * SPP first, and only then CXR. That is not the tidy answer: SPP is one RFCOMM
  * channel whose writes are serialised behind a single lock, and it is the
- * channel photo sync moves megabytes over, so a control message sent that way
+ * channel file transfers move megabytes over, so a control message sent that way
  * can wait out whatever chunk is mid-flight. Sending control traffic on the
  * separate CXR path avoids that queue entirely, which is why this file used to
  * prefer it.
@@ -25,7 +25,7 @@ internal enum class GlassesOutboundTransport {
  * same link is unaffected, so this ordering is deliberately asymmetric: the two
  * directions do not have the same reliability and cannot have the same policy.
  *
- * Queueing behind a photo sync chunk costs milliseconds. Choosing a path that
+ * Queueing behind a file chunk costs milliseconds. Choosing a path that
  * silently drops the message costs the feature. Until an acknowledgement exists
  * that can tell those two apart at runtime, the ordering carries the knowledge.
  */

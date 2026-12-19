@@ -6,6 +6,11 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
+internal const val LIVE_TRACK_STALE_FRAMES = 3L
+internal const val LIVE_TRACK_STALE_HARD_MS = 4_000L
+internal const val LIVE_TRACK_GRAVEYARD_MS = 2_500L
+internal const val LIVE_TRACK_GRAVEYARD_CAPACITY = 64
+
 internal data class LiveParagraphRect(
     val left: Float,
     val top: Float,

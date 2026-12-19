@@ -2,7 +2,7 @@ package com.anezium.rokidbus.glasses.session
 
 import com.anezium.rokidbus.shared.PageDestination
 import android.content.Intent
-import android.accessibilityservice.AccessibilityService
+import com.anezium.rokidbus.glasses.OverlayService
 import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
@@ -42,11 +42,6 @@ import java.time.Duration
 @Config(sdk = [32])
 @LooperMode(LooperMode.Mode.PAUSED)
 class NexusSessionRuntimeTest {
-    class OverlayService : AccessibilityService() {
-        override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-        override fun onInterrupt() = Unit
-    }
-
     private lateinit var service: OverlayService
 
     @Before

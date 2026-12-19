@@ -116,7 +116,7 @@ class GlassesDisplaySettingsActivity : Activity() {
 
         setContentView(
             NexusUi.fixedRoot(this).apply {
-                addView(titleHeader("DISPLAY"), NexusUi.block())
+                addView(phoneTitleHeader("DISPLAY"), NexusUi.block())
                 addView(
                     scroll,
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
@@ -405,55 +405,4 @@ class GlassesDisplaySettingsActivity : Activity() {
             setOnCheckedChangeListener { _, enabled -> onChange(enabled) }
         }
 
-    private fun titleHeader(title: String): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(
-                LinearLayout(this@GlassesDisplaySettingsActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(
-                        NexusUi.dp(this@GlassesDisplaySettingsActivity, 10),
-                        NexusUi.dp(this@GlassesDisplaySettingsActivity, 12),
-                        NexusUi.dp(this@GlassesDisplaySettingsActivity, 22),
-                        NexusUi.dp(this@GlassesDisplaySettingsActivity, 12),
-                    )
-                    addView(backButton())
-                    addView(
-                        NexusUi.metaLabel(this@GlassesDisplaySettingsActivity, title, NexusUi.INK).apply {
-                            textSize = 12f
-                            letterSpacing = 0.2f
-                        },
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                    )
-                },
-                NexusUi.block(),
-            )
-            addView(
-                View(this@GlassesDisplaySettingsActivity).apply {
-                    setBackgroundColor(NexusUi.LINE)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        NexusUi.dp(this@GlassesDisplaySettingsActivity, 1),
-                    )
-                },
-            )
-        }
-
-    private fun backButton(): TextView =
-        TextView(this).apply {
-            text = "‹"
-            textSize = 26f
-            includeFontPadding = false
-            gravity = Gravity.CENTER
-            setTextColor(NexusUi.INK)
-            background = NexusUi.pressed(this@GlassesDisplaySettingsActivity, Color.TRANSPARENT, 22)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { finish() }
-            layoutParams = LinearLayout.LayoutParams(
-                NexusUi.dp(this@GlassesDisplaySettingsActivity, 44),
-                NexusUi.dp(this@GlassesDisplaySettingsActivity, 44),
-            )
-        }
 }

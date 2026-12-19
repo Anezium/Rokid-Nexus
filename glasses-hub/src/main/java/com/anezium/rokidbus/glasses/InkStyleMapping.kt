@@ -93,7 +93,7 @@ internal data class InkFlexStyle(
             if (normalized.isEmpty() || normalized == "initial") return FlexShorthand(0f, 1f, null)
             if (normalized == "none") return FlexShorthand(0f, 0f, "auto")
             if (normalized == "auto") return FlexShorthand(1f, 1f, "auto")
-            val parts = normalized.split(Regex("\\s+")).filter(String::isNotBlank)
+            val parts = normalized.split(INK_STYLE_WHITESPACE).filter(String::isNotBlank)
             val grow = parts.getOrNull(0)?.toFloatOrNull() ?: 0f
             val secondNumber = parts.getOrNull(1)?.toFloatOrNull()
             val shrink = secondNumber ?: 1f
@@ -109,7 +109,7 @@ internal data class InkBoxEdges<T>(val top: T, val right: T, val bottom: T, val 
 
 internal object InkBoxStyle {
     fun rawEdges(style: Map<String, String>, prefix: String, default: String = "0px"): InkBoxEdges<String> {
-        val shorthand = expand(style[prefix]?.split(Regex("\\s+")).orEmpty().filter(String::isNotBlank), default)
+        val shorthand = expand(style[prefix]?.split(INK_STYLE_WHITESPACE).orEmpty().filter(String::isNotBlank), default)
         return InkBoxEdges(
             top = style["$prefix-top"] ?: shorthand.top,
             right = style["$prefix-right"] ?: shorthand.right,
@@ -333,3 +333,5 @@ internal data class InkTransformStyle(
         private val FUNCTION = Regex("([A-Za-z]+)\\(([^()]*)\\)")
     }
 }
+
+private val INK_STYLE_WHITESPACE = Regex("\\s+")

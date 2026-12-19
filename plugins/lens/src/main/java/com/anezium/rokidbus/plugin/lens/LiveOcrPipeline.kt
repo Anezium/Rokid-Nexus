@@ -99,15 +99,30 @@ internal class DecoderConfigurationStage : AutoCloseable {
     private var applied: DecoderConfiguration? = null
     private var applying: DecoderConfiguration? = null
     private var pending: DecoderConfiguration? = null
+    private var preview: CameraLinkPacket? = null
     private var closed = false
 
     @Synchronized
-    fun offer(payload: ByteArray, geometry: CameraFrameGeometry, fps: Int): Boolean {
+    fun offer(
+        payload: ByteArray,
+        geometry: CameraFrameGeometry,
+        fps: Int,
+        previewFrame: CameraLinkPacket? = null,
+    ): Boolean {
         if (closed) return false
+        // Codec changes flush the ordinary video queue. Keep a single sparse key frame
+        // with its configuration until the worker has successfully applied it.
+        preview = previewFrame
         val latest = pending ?: applying ?: applied
-        if (latest?.matches(payload, geometry) == true) return false
+        if (latest?.matches(payload, geometry) == true) return previewFrame != null
         pending = DecoderConfiguration.copyOf(payload, geometry, fps)
         return true
+    }
+
+    @Synchronized
+    fun takePreview(): CameraLinkPacket? {
+        if (pending != null || applying != null || applied == null) return null
+        return preview?.also { preview = null }
     }
 
     @Synchronized
@@ -129,12 +144,14 @@ internal class DecoderConfigurationStage : AutoCloseable {
 
     @Synchronized
     fun markRejected(value: DecoderConfiguration) {
-        if (applying === value) applying = null
+        if (applying !== value) return
+        applying = null
+        if (pending == null) preview = null
     }
 
     @Synchronized
     fun markFailed(value: DecoderConfiguration) {
-        if (applying === value) applying = null
+        markRejected(value)
         applied = null
     }
 
@@ -144,6 +161,7 @@ internal class DecoderConfigurationStage : AutoCloseable {
         applied = null
         applying = null
         pending = null
+        preview = null
     }
 }
 
@@ -167,11 +185,16 @@ internal class LatestFrameDecoder(
     @Volatile private var waitingForKeyFrame = true
     private val worker = Thread(::decodeLoop, "lens-live-decoder").also { it.start() }
 
-    fun configure(configPayload: ByteArray, geometry: CameraFrameGeometry, fps: Int) {
+    fun configure(
+        configPayload: ByteArray,
+        geometry: CameraFrameGeometry,
+        fps: Int,
+        preview: CameraLinkPacket? = null,
+    ) {
         if (!running.get() || geometry.rasterWidth !in 1..MAX_EDGE ||
             geometry.rasterHeight !in 1..MAX_EDGE
         ) return
-        if (configurationStage.offer(configPayload, geometry, fps)) workAvailable.release()
+        if (configurationStage.offer(configPayload, geometry, fps, preview)) workAvailable.release()
     }
 
     fun queue(packet: CameraLinkPacket) {
@@ -193,6 +216,11 @@ internal class LatestFrameDecoder(
             while (running.get()) {
                 applyPendingConfigurations()
                 if (!running.get()) break
+                val preview = configurationStage.takePreview()
+                if (preview != null) {
+                    decode(EncodedFrame(preview.requestId, true, preview.payload), sparse = true)
+                    continue
+                }
                 val frame = frames.pollFirst()
                 if (frame != null) {
                     decode(frame)
@@ -260,7 +288,7 @@ internal class LatestFrameDecoder(
         }
     }
 
-    private fun decode(frame: EncodedFrame) {
+    private fun decode(frame: EncodedFrame, sparse: Boolean = false) {
         val decoder = codec ?: return
         runCatching {
             drain(decoder)
@@ -273,17 +301,19 @@ internal class LatestFrameDecoder(
             received[frame.id] = Unit
             while (received.size > MAX_RECEIVE_IDS) received.remove(received.keys.first())
             decoder.queueInputBuffer(index, 0, frame.payload.size, frame.id, 0)
-            drain(decoder)
+            // A sparse preview has no following video packet to drain its output.
+            drain(decoder, if (sparse) frame.id else null)
         }.onFailure {
             received.remove(frame.id)
             onError("H.264 decoder input failed", it)
         }
     }
 
-    private fun drain(decoder: MediaCodec) {
+    private fun drain(decoder: MediaCodec, waitFor: Long? = null) {
         val info = MediaCodec.BufferInfo()
         while (true) {
-            when (val index = decoder.dequeueOutputBuffer(info, 0)) {
+            val timeoutUs = if (waitFor != null && received.containsKey(waitFor)) 100_000L else 0L
+            when (val index = decoder.dequeueOutputBuffer(info, timeoutUs)) {
                 MediaCodec.INFO_TRY_AGAIN_LATER -> return
                 MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> Unit
                 else -> if (index >= 0) {
@@ -612,23 +642,5 @@ internal class LiveOcrRunner(
 
     private companion object {
         const val LIVE_OCR_MIN_INTERVAL_MS = 300L
-    }
-}
-
-internal class OverlayEmissionPolicy {
-    private var previous: String? = null
-
-    fun shouldEmit(recognizedText: String): Boolean {
-        val normalized = recognizedText.lineSequence()
-            .map { it.trim().replace(Regex("\\s+"), " ") }
-            .filter(String::isNotBlank)
-            .joinToString("\n")
-        if (normalized.isBlank() || normalized == previous) return false
-        previous = normalized
-        return true
-    }
-
-    fun reset() {
-        previous = null
     }
 }

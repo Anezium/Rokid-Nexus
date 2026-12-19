@@ -90,7 +90,15 @@ class NativeAppsActivity : Activity() {
         }
         setContentView(
             NexusUi.fixedRoot(this).apply {
-                addView(titleHeader(), NexusUi.block())
+                addView(
+                    phoneTitleHeader(
+                        title = getString(R.string.native_apps_title),
+                        trailing = NexusUi.wordmark(this@NativeAppsActivity, "NEXUS"),
+                        useDivider = true,
+                        backContentDescription = getString(R.string.native_apps_back),
+                    ),
+                    NexusUi.block(),
+                )
                 addView(
                     scroll,
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
@@ -254,51 +262,4 @@ class NativeAppsActivity : Activity() {
         )
     }
 
-    private fun titleHeader(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(
-            LinearLayout(this@NativeAppsActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(
-                    NexusUi.dp(this@NativeAppsActivity, 10),
-                    NexusUi.dp(this@NativeAppsActivity, 12),
-                    NexusUi.dp(this@NativeAppsActivity, 22),
-                    NexusUi.dp(this@NativeAppsActivity, 12),
-                )
-                addView(backButton())
-                addView(
-                    NexusUi.metaLabel(
-                        this@NativeAppsActivity,
-                        getString(R.string.native_apps_title),
-                        NexusUi.INK,
-                    ).apply {
-                        textSize = 12f
-                        letterSpacing = 0.2f
-                    },
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                )
-                addView(NexusUi.wordmark(this@NativeAppsActivity, "NEXUS"))
-            },
-            NexusUi.block(),
-        )
-        addView(NexusUi.divider(this@NativeAppsActivity))
-    }
-
-    private fun backButton(): TextView = TextView(this).apply {
-        text = "\u2039"
-        textSize = 26f
-        includeFontPadding = false
-        gravity = Gravity.CENTER
-        setTextColor(NexusUi.INK)
-        background = NexusUi.pressed(this@NativeAppsActivity, Color.TRANSPARENT, 22)
-        isClickable = true
-        isFocusable = true
-        contentDescription = getString(R.string.native_apps_back)
-        setOnClickListener { finish() }
-        layoutParams = LinearLayout.LayoutParams(
-            NexusUi.dp(this@NativeAppsActivity, 44),
-            NexusUi.dp(this@NativeAppsActivity, 44),
-        )
-    }
 }

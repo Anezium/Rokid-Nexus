@@ -17,7 +17,7 @@ shipped until it has run on real hardware.
 Any APK may bind to the hub; installing one grants it nothing. A plugin is
 identified by **package + plugin id + signing certificate**, and each capability
 — `surfaces`, `ink_surface`, `microphone`, `stt`, `tts`, `camera`, `http_proxy`,
-`mediasync`, `assistant`, `wireless_debugging` —
+`assistant`, `wireless_debugging` —
 is a separate user grant, checked at the hub on every message rather than once
 at install time.
 
@@ -27,7 +27,7 @@ back to nothing afterwards.
 
 ### One link, two paths, and the hub picks
 
-Control messages ride CXR-L; anything binary — images, photo sync — goes over
+Control messages ride CXR-L; anything binary — images, files — goes over
 SPP. A plugin never chooses, and never learns which path its bytes took.
 
 1.1.1 flipped that order to route around a link that reported sends it had not
@@ -418,7 +418,7 @@ Committed, not started, in this order.
 2. **Maven Central.** JitPack builds the SDK from tags and is fine for early
    adopters, but it is not something a serious app should depend on. Central
    goes out once the AIDL surface is a promise rather than a snapshot.
-3. **A control-plane acknowledgement.** MediaSync already acks photo chunks.
+3. **A control-plane acknowledgement.** Files already acknowledges chunks.
    Glasses→phone CXR still reports success for frames the third-party client
    never sees, which is why outbound traffic prefers SPP. Another flip of
    running order is not the fix.

@@ -16,44 +16,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexusNoticeActionTest {
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        var featureBits = 0
-        var directCapabilities: String? = null
-        var sendAccepted = true
-        val sends = mutableListOf<Pair<String, JSONObject>>()
-        val binarySends = mutableListOf<Triple<String, JSONObject, ByteArray>>()
-
-        override fun connect(listener: NexusPluginTransport.Listener) {
-            this.listener = listener
-        }
-
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += path to JSONObject(payload.toString())
-            return sendAccepted
-        }
-
-        override fun sendBinary(
-            path: String,
-            id: String,
-            payload: JSONObject,
-            data: ByteArray,
-        ): Boolean {
-            binarySends += Triple(path, JSONObject(payload.toString()), data.copyOf())
-            return sendAccepted
-        }
-
-        override fun capabilities(): Int = featureBits
-
-
-        // Null, so these keep exercising the registration-message path: the direct
-
-        // call is the fast path, not the only one.
-
-        override fun approvedCapabilities(): String? = directCapabilities
-        override fun close() = Unit
-    }
-
     private class RecordingCallbacks : NexusPluginCallbacks {
         val events = mutableListOf<String>()
 
@@ -75,7 +37,7 @@ class NexusNoticeActionTest {
 
     private data class Fixture(
         val client: NexusPluginClient,
-        val transport: FakeTransport,
+        val transport: RecordingPluginTransport,
         val callbacks: RecordingCallbacks,
     )
 
@@ -719,7 +681,7 @@ class NexusNoticeActionTest {
     }
 
     private fun fixture(): Fixture {
-        val transport = FakeTransport()
+        val transport = RecordingPluginTransport()
         val callbacks = RecordingCallbacks()
         val client = NexusPluginClient("hello", callbacks, transport)
         client.connect()

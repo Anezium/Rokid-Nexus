@@ -21,23 +21,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexusPageInteractiveTest {
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        val sends = mutableListOf<Pair<String, JSONObject>>()
-        override fun connect(listener: NexusPluginTransport.Listener) {
-            this.listener = listener
-        }
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += path to JSONObject(payload.toString())
-            return true
-        }
-        override fun sendImmediate(path: String, id: String, payload: JSONObject) = send(path, id, payload)
-        override fun sendBinary(path: String, id: String, payload: JSONObject, data: ByteArray) = true
-        override fun capabilities(): Int = 0
-        override fun approvedCapabilities(): String? = null
-        override fun close() = Unit
-    }
-
     private inner class Provider : NexusPluginCallbacks {
         val actions = mutableListOf<NexusPageAction>()
         var page: NexusPage = todo()
@@ -54,7 +37,7 @@ class NexusPageInteractiveTest {
         }
     }
 
-    private val transport = FakeTransport()
+    private val transport = RecordingPluginTransport(acceptImmediate = true)
     private val provider = Provider()
     private val client = NexusPluginClient("todo", provider, transport) { 1_000L }
     private var nextEvent = 0

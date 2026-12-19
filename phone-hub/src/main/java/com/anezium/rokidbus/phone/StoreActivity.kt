@@ -319,16 +319,7 @@ class StoreActivity : Activity() {
             NexusUi.dp(this@StoreActivity, 22),
             0,
         )
-        addView(
-            NexusUi.metaLabel(this@StoreActivity, "‹ Home", NexusUi.INK3).apply {
-                letterSpacing = 0.2f
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { finish() }
-                background = NexusUi.pressed(this@StoreActivity, android.graphics.Color.TRANSPARENT, 12)
-                setPadding(0, NexusUi.dp(this@StoreActivity, 8), NexusUi.dp(this@StoreActivity, 8), NexusUi.dp(this@StoreActivity, 8))
-            },
-        )
+        addView(phoneBackLink("‹ Home"))
         addView(BusTheme.gap(this@StoreActivity, 8))
         addView(
             NexusUi.hero(this@StoreActivity, 30f).apply {

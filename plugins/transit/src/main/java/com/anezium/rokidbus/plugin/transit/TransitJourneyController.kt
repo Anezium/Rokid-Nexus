@@ -49,9 +49,6 @@ internal class TransitJourneyController(
 
     fun active(): JourneyState? = state
 
-    @Synchronized
-    fun lastPosition(): TransitCoordinate? = position
-
     /**
      * Starts guiding [itinerary]. Returns the new journey once its activity was accepted by the
      * SDK, or null, with nothing left running, when it could not be shown.

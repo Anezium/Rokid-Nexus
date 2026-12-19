@@ -256,16 +256,6 @@ internal class SelfArmWirelessDebuggingAutomator(
         schedule(0L)
     }
 
-    fun closeManual() {
-        if (!isLiveRun()) return
-        if (!active || operationMode != OperationMode.MANUAL_NAVIGATION) {
-            SelfArmManualArmAssets.cleanup(service.applicationContext)
-            service.returnToOnboarding()
-            return
-        }
-        finish("manual_pairing_closed", true)
-    }
-
     fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!isLiveRun()) return
         if (wifiSettingsOpened &&
@@ -1626,9 +1616,6 @@ internal class SelfArmWirelessDebuggingAutomator(
     private fun parsePort(value: String?): Int =
         value?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 0
 
-    private fun shortMessage(throwable: Throwable): String =
-        throwable.message.orEmpty().trim().ifBlank { throwable::class.java.simpleName }
-
     /**
      * Walk the cause chain so the sanitized support detail keeps the underlying KADB/socket reason
      * (e.g. "connection closed", "Connection refused") instead of only a generic wrapper.
@@ -1923,8 +1910,6 @@ internal class SelfArmWirelessDebuggingAutomator(
         private const val DIRECT_WIRELESS_VERIFICATION_POLL_MS = 250L
         private const val WIFI_POLL_INTERVAL_MS = 1_000L
         private const val WIFI_CLICK_RETRY_WAIT_MS = 13_000L
-        private const val WIFI_NETWORK_WAIT_MS = 30_000L
-        private const val WIFI_NETWORK_POLL_INTERVAL_MS = 1_500L
         private const val PAIRING_DIALOG_POLL_MS = 600L
         private const val PAIRING_DIALOG_MAX_WAIT_MS = 9_000L
         private const val PAIRING_DIALOG_HOLD_MS = 60_000L

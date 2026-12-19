@@ -158,13 +158,13 @@ internal object GoogleMapsParser {
     }
 
     private fun transitVehicle(context: String): String? = when {
-        Regex("""\b(rer|train|transilien|ter)\b""").containsMatchIn(context) -> NexusGuidanceGlyphs.TRAIN
-        Regex("""\b(metro|m\d{1,2})\b""").containsMatchIn(context) -> NexusGuidanceGlyphs.METRO
-        Regex("""\btram(way)?\b""").containsMatchIn(context) -> NexusGuidanceGlyphs.TRAM
-        Regex("""\b(bus|autobus|noctilien)\b""").containsMatchIn(context) -> NexusGuidanceGlyphs.BUS
+        TRANSIT_TRAIN_WORD.containsMatchIn(context) -> NexusGuidanceGlyphs.TRAIN
+        TRANSIT_METRO_WORD.containsMatchIn(context) -> NexusGuidanceGlyphs.METRO
+        TRANSIT_TRAM_WORD.containsMatchIn(context) -> NexusGuidanceGlyphs.TRAM
+        TRANSIT_BUS_WORD.containsMatchIn(context) -> NexusGuidanceGlyphs.BUS
         // Hangul has no \b around it in Java; these match anywhere.
-        Regex("""ktx|itx|srt|기차|열차""").containsMatchIn(context) -> NexusGuidanceGlyphs.TRAIN
-        Regex("""지하철|호선""").containsMatchIn(context) -> NexusGuidanceGlyphs.METRO
+        TRANSIT_TRAIN_KO.containsMatchIn(context) -> NexusGuidanceGlyphs.TRAIN
+        TRANSIT_METRO_KO.containsMatchIn(context) -> NexusGuidanceGlyphs.METRO
         context.contains("트램") -> NexusGuidanceGlyphs.TRAM
         context.contains("버스") -> NexusGuidanceGlyphs.BUS
         else -> null
@@ -178,11 +178,11 @@ internal object GoogleMapsParser {
     private fun vehicleOfLine(line: String): String? {
         val plain = line.lowercase()
         return when {
-            Regex("""^[a-e]$""").matches(plain) -> NexusGuidanceGlyphs.TRAIN
-            Regex("""^t\d{1,2}[a-z]?$""").matches(plain) -> NexusGuidanceGlyphs.TRAM
-            Regex("""^m\d{1,2}$""").matches(plain) -> NexusGuidanceGlyphs.METRO
+            LINE_RER_LETTER.matches(plain) -> NexusGuidanceGlyphs.TRAIN
+            LINE_TRAM_CODE.matches(plain) -> NexusGuidanceGlyphs.TRAM
+            LINE_METRO_CODE.matches(plain) -> NexusGuidanceGlyphs.METRO
             plain.endsWith("호선") -> NexusGuidanceGlyphs.METRO
-            Regex("""^\d{3,4}[a-z]?$""").matches(plain) || Regex("""^\d+-\d+$""").matches(plain) -> NexusGuidanceGlyphs.BUS
+            LINE_BUS_LONG.matches(plain) || LINE_BUS_HYPHEN.matches(plain) -> NexusGuidanceGlyphs.BUS
             else -> null
         }
     }
@@ -192,6 +192,17 @@ internal object GoogleMapsParser {
         LINE.find(context)?.groupValues?.get(2)?.uppercase()
 
     private const val CATEGORY_NAVIGATION = "navigation"
+    private val TRANSIT_TRAIN_WORD = Regex("""\b(rer|train|transilien|ter)\b""")
+    private val TRANSIT_METRO_WORD = Regex("""\b(metro|m\d{1,2})\b""")
+    private val TRANSIT_TRAM_WORD = Regex("""\btram(way)?\b""")
+    private val TRANSIT_BUS_WORD = Regex("""\b(bus|autobus|noctilien)\b""")
+    private val TRANSIT_TRAIN_KO = Regex("""ktx|itx|srt|기차|열차""")
+    private val TRANSIT_METRO_KO = Regex("""지하철|호선""")
+    private val LINE_RER_LETTER = Regex("""^[a-e]$""")
+    private val LINE_TRAM_CODE = Regex("""^t\d{1,2}[a-z]?$""")
+    private val LINE_METRO_CODE = Regex("""^m\d{1,2}$""")
+    private val LINE_BUS_LONG = Regex("""^\d{3,4}[a-z]?$""")
+    private val LINE_BUS_HYPHEN = Regex("""^\d+-\d+$""")
     private val TRANSIT_STOPS = Regex("""(\d+)\s+(arr[êe]ts?|stops?)\b""", RegexOption.IGNORE_CASE)
     private val TRANSIT_STOPS_KO = Regex("""정류장\s*(\d+)\s*개""")
     private val NEXT_STOP = listOf("prochain arret", "next stop", "다음 경유지", "다음 역", "곧 ")

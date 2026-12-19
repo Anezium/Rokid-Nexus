@@ -123,13 +123,15 @@ internal object NavText {
      * no longer there.
      */
     fun fit(value: String, max: Int): String {
-        val trimmed = value.trim().replace(Regex("\\s+"), " ")
+        val trimmed = value.trim().replace(WHITESPACE, " ")
         if (trimmed.length <= max) return trimmed
         val room = max - 1
         val cut = trimmed.lastIndexOf(' ', room).takeIf { it >= room * 2 / 3 } ?: room
         return trimmed.substring(0, cut).trimEnd().trimEnd(*CUT_SEPARATORS).trimEnd() + "…"
     }
 
+    private val WHITESPACE = Regex("\\s+")
+    private val COMBINING_MARKS = Regex("\\p{M}+")
     private val CUT_SEPARATORS = charArrayOf(',', ';', ':', '·', '-', '–', '(', '/')
 
     /**
@@ -147,7 +149,7 @@ internal object NavText {
      */
     fun fold(value: String): String =
         Normalizer.normalize(
-            Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), ""),
+            Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD).replace(COMBINING_MARKS, ""),
             Normalizer.Form.NFC,
         ).replace('’', '\'')
 }

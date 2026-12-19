@@ -49,11 +49,6 @@ import java.util.concurrent.atomic.AtomicLong
 @Config(sdk = [32])
 @LooperMode(LooperMode.Mode.PAUSED)
 class KeptOffGlassesPresentationTest {
-    class OverlayService : AccessibilityService() {
-        override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-        override fun onInterrupt() = Unit
-    }
-
     private val app = RuntimeEnvironment.getApplication()
     private var render = ActivityRenderState()
     private var drawnPin: NexusPinSurface? = null

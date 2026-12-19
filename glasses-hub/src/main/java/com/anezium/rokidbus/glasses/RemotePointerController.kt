@@ -178,10 +178,6 @@ internal object RemotePointerController {
         main.postDelayed(hideAfterInactivity, POINTER_IDLE_TIMEOUT_MS)
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
-
     private const val TAP_DURATION_MS = 40L
     private const val LONG_PRESS_DURATION_MS = 550L
     private const val POINTER_IDLE_TIMEOUT_MS = 8_000L

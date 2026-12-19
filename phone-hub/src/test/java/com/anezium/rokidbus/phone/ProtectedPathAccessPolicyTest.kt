@@ -9,11 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProtectedPathAccessPolicyTest {
-    private class MemoryStorage : PluginGrantStorage {
-        var value: String? = null
-        override fun read(): String? = value
-        override fun write(value: String) { this.value = value }
-    }
 
     private fun principal(
         packageName: String,
@@ -84,53 +79,19 @@ class ProtectedPathAccessPolicyTest {
     }
 
     @Test
-    fun `an approved media sync plugin drives sync but cannot forge hub traffic`() {
+    fun retiredMediaSyncRejectsEvenAnExistingGrantOrHubSender() {
         val store = PluginGrantStore(MemoryStorage())
-        val photosync = mediaSyncPrincipal("dev.photosync", "photosync")
-        store.approve(photosync, setOf(PluginCapability.MEDIA_SYNC))
-        val state = store.stateFor(photosync)
-
-        listOf(BusPaths.MEDIA_SYNC_SETTINGS, BusPaths.MEDIA_SYNC_NOW).forEach { path ->
-            assertTrue(ProtectedPathAccessPolicy.isAllowed(path, false, photosync, state))
-        }
+        val plugin = mediaSyncPrincipal("dev.photosync", "photosync")
+        store.approve(plugin, setOf(PluginCapability.MEDIA_SYNC))
+        val state = store.stateFor(plugin)
         listOf(
-            BusPaths.MEDIA_SYNC_STATUS,
-            BusPaths.MEDIA_SYNC_XFER_FILE_CHUNK,
-            BusPaths.MEDIA_SYNC_CONFIG_REQUEST,
-            BusPaths.MEDIA_SYNC_CONFIG,
-            BusPaths.MEDIA_SYNC_TRIGGER,
-            BusPaths.MEDIA_SYNC_STATE,
+            "/mediasync", BusPaths.MEDIA_SYNC_SETTINGS, BusPaths.MEDIA_SYNC_NOW,
+            BusPaths.MEDIA_SYNC_STATUS, BusPaths.MEDIA_SYNC_XFER_FILE_CHUNK,
+            BusPaths.MEDIA_SYNC_TRIGGER, "/mediasync/unknown",
         ).forEach { path ->
-            assertFalse(ProtectedPathAccessPolicy.isAllowed(path, false, photosync, state))
-            assertTrue(ProtectedPathAccessPolicy.isAllowed(path, true, null, null))
+            assertFalse(ProtectedPathAccessPolicy.isAllowed(path, false, plugin, state))
+            assertFalse(ProtectedPathAccessPolicy.isAllowed(path, true, null, null))
         }
-    }
-
-    @Test
-    fun `status delivery needs the grant but is allowed in the receive direction`() {
-        val store = PluginGrantStore(MemoryStorage())
-        val photosync = mediaSyncPrincipal("dev.photosync", "photosync")
-        val other = principal("dev.other", "camera.other")
-        store.approve(photosync, setOf(PluginCapability.MEDIA_SYNC))
-
-        assertTrue(
-            ProtectedPathAccessPolicy.isAllowed(
-                BusPaths.MEDIA_SYNC_STATUS,
-                false,
-                photosync,
-                store.stateFor(photosync),
-                ProtectedPathDirection.RECEIVE,
-            ),
-        )
-        assertFalse(
-            ProtectedPathAccessPolicy.isAllowed(
-                BusPaths.MEDIA_SYNC_STATUS,
-                false,
-                other,
-                store.stateFor(other),
-                ProtectedPathDirection.RECEIVE,
-            ),
-        )
     }
 
     private fun mediaSyncPrincipal(packageName: String, pluginId: String) = PhonePluginPrincipal(

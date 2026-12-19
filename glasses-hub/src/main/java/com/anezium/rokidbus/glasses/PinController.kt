@@ -190,7 +190,4 @@ internal object PinController {
     private fun ownerOf(pin: NexusPinSurface): String =
         pin.surfaceId.removeSuffix(":${PinSurfaceContract.LOCAL_SURFACE_ID}")
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
 }

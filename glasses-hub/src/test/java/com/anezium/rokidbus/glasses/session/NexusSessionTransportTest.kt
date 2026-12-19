@@ -1,6 +1,6 @@
 package com.anezium.rokidbus.glasses.session
 
-import android.accessibilityservice.AccessibilityService
+import com.anezium.rokidbus.glasses.OverlayService
 import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
@@ -40,11 +40,6 @@ import java.time.Duration
 @Config(sdk = [32])
 @LooperMode(LooperMode.Mode.PAUSED)
 class NexusSessionTransportTest {
-    class OverlayService : AccessibilityService() {
-        override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-        override fun onInterrupt() = Unit
-    }
-
     private lateinit var service: OverlayService
 
     /** CXR's own connection flag; the bridge sets it when the vendor link comes up. */

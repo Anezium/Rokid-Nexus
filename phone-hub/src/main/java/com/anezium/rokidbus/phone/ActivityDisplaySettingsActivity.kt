@@ -69,7 +69,7 @@ class ActivityDisplaySettingsActivity : Activity() {
         }
         scroll = scrollView
         setContentView(NexusUi.fixedRoot(this).apply {
-            addView(titleHeader("FLOATING ACTIVITIES"), NexusUi.block())
+            addView(phoneTitleHeader("FLOATING ACTIVITIES"), NexusUi.block())
             addView(scrollView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         })
         if (restoreY > 0) scrollView.post { scrollView.scrollTo(0, restoreY) }
@@ -218,24 +218,6 @@ class ActivityDisplaySettingsActivity : Activity() {
             addView(NexusUi.cardBody(context, description(mode)).apply { textSize = 12f })
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         setOnClickListener { onClick() }
-    }
-
-    private fun titleHeader(title: String): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(NexusUi.dp(context, 10), NexusUi.dp(context, 12), NexusUi.dp(context, 22), NexusUi.dp(context, 12))
-            addView(NexusUi.backButton(context) { finish() })
-            addView(NexusUi.metaLabel(context, title, NexusUi.INK).apply {
-                textSize = 12f
-                letterSpacing = 0.2f
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        }, NexusUi.block())
-        addView(View(context).apply {
-            setBackgroundColor(NexusUi.LINE)
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NexusUi.dp(context, 1))
-        })
     }
 
     private fun noteCard(caption: String, body: String): LinearLayout = LinearLayout(this).apply {

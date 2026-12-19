@@ -40,7 +40,7 @@ internal class CitymapperParser {
         val prediction = texts[VIEW_PREDICTION]?.clean()?.let(::minutes)
         val etaLine = texts[VIEW_ETA]?.clean()
         val eta = NavText.clock(etaLine)
-        val remaining = etaLine?.let { ETA_REMAINING.find(it)?.groupValues?.get(1)?.replace(Regex("\\s+"), " ") }
+        val remaining = etaLine?.let { ETA_REMAINING.find(it)?.groupValues?.get(1)?.replace(WHITESPACE, " ") }
         val folded = NavText.fold(title)
 
         RIDE.find(folded)?.let { match ->
@@ -211,25 +211,30 @@ internal class CitymapperParser {
         instruction = instruction,
     )
 
-    private fun String.clean(): String = replace(' ', ' ').replace(Regex("\\s+"), " ").trim()
+    private fun String.clean(): String = replace(' ', ' ').replace(WHITESPACE, " ").trim()
 
     /** "(à 4 min)", "in 4 min" or "4분 거리" -> "4 min" or "4분". */
-    private fun minutes(value: String): String? = MINUTES.find(value)?.value?.replace(Regex("\\s+"), " ")
+    private fun minutes(value: String): String? = MINUTES.find(value)?.value?.replace(WHITESPACE, " ")
 
     private fun vehicleFor(line: String): String {
         val plain = NavText.fold(line)
         return when {
             plain.startsWith("rer") || plain.startsWith("train") || plain.startsWith("transilien") -> NexusGuidanceGlyphs.TRAIN
-            Regex("""^m(etro)?\s?\d""").containsMatchIn(plain) -> NexusGuidanceGlyphs.METRO
-            Regex("""^t(ram)?\s?\d""").containsMatchIn(plain) -> NexusGuidanceGlyphs.TRAM
+            METRO_LINE.containsMatchIn(plain) -> NexusGuidanceGlyphs.METRO
+            TRAM_LINE.containsMatchIn(plain) -> NexusGuidanceGlyphs.TRAM
             plain.endsWith("호선") -> NexusGuidanceGlyphs.METRO
             plain.startsWith("ktx") || plain.startsWith("itx") || plain.startsWith("srt") -> NexusGuidanceGlyphs.TRAIN
-            Regex("""^\d+[a-z]?$""").matches(plain) || Regex("""^\d+-\d+$""").matches(plain) -> NexusGuidanceGlyphs.BUS
+            BUS_NUMERIC.matches(plain) || BUS_HYPHEN.matches(plain) -> NexusGuidanceGlyphs.BUS
             else -> NavText.ROUTE_GLYPH
         }
     }
 
     private companion object {
+        val WHITESPACE = Regex("\\s+")
+        val METRO_LINE = Regex("""^m(etro)?\s?\d""")
+        val TRAM_LINE = Regex("""^t(ram)?\s?\d""")
+        val BUS_NUMERIC = Regex("""^\d+[a-z]?$""")
+        val BUS_HYPHEN = Regex("""^\d+-\d+$""")
         const val CHANNEL_TRIP = "trip-progress"
         const val VIEW_TITLE = "notification_title"
         const val VIEW_SUBTITLE = "notification_subtitle"

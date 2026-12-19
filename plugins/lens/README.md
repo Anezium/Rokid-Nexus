@@ -17,6 +17,15 @@ Wi-Fi through the self-arm command bridge (silent signed shell channel), falls
 back to the accessibility service when the bridge is unavailable, and disables
 Wi-Fi again 40 seconds after the session closes if the hub turned it on.
 
+## VPN and local video
+
+If Android reports an active VPN and the Wi-Fi camera link has not connected
+after ten seconds, Lens can request individual H.264 key frames over the
+existing Bluetooth connection. This gives OCR a slower preview without
+changing VPN settings or routes. Both Lens and the glasses must support
+this mode. Frames larger than one 192 KiB bus chunk are skipped. The Wi-Fi
+link continues to negotiate and takes priority as soon as it connects.
+
 ## Works with the phone's Wi-Fi off
 
 A normal Android app cannot enable its own Wi-Fi (API 29+), so if the phone's

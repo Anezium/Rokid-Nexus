@@ -382,11 +382,6 @@ class InkRendererLayerCancellationTest {
     }
 
     /** The smallest accessibility service whose window manager accepts overlay windows. */
-    class OverlayService : AccessibilityService() {
-        override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-        override fun onInterrupt() = Unit
-    }
-
     private companion object {
         const val DRAIN_TIMEOUT_NS = 5_000_000_000L
 

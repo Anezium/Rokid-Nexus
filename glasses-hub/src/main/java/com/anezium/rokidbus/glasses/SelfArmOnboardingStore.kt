@@ -187,19 +187,6 @@ internal object SelfArmOnboardingStore {
             .apply()
     }
 
-    fun reportStage(context: Context, sessionId: String, stage: String) {
-        if (!canMutateSession(context, sessionId)) return
-        val normalizedStage = SetupStage.normalize(stage)
-        if (normalizedStage == SetupStage.UNKNOWN) return
-        val prefs = prefs(context)
-        val changed = prefs.getString(KEY_STAGE, "") != normalizedStage
-        prefs.edit()
-            .putString(KEY_STAGE, normalizedStage)
-            .putLong(KEY_LAST_HEARTBEAT, System.currentTimeMillis())
-            .apply()
-        if (changed) notifyChanged(context, normalizedStage)
-    }
-
     /** Compatibility entry point for older callers that still report detailed local state. */
     fun reportProgress(context: Context, setupState: String) {
         val sessionId = currentActiveSessionId(context)

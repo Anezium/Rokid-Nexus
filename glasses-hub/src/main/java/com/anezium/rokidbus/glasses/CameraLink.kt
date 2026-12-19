@@ -273,10 +273,6 @@ internal class CameraLink(
         return shouldResume
     }
 
-    fun abortClient() {
-        runCatching { clientSocket?.close() }
-    }
-
     fun acceptReverseOffer(offer: CameraLinkEndpointOffer) {
         if (!running || offer.mode != CameraLinkMode.LOHS_REVERSE || offer.token != token) return
         mainHandler.post {

@@ -158,7 +158,7 @@ class SpeechSettingsActivity : Activity() {
         }
 
         val root = NexusUi.fixedRoot(this).apply {
-            addView(titleHeader("Speech"), NexusUi.block())
+            addView(phoneTitleHeader("Speech"), NexusUi.block())
             addView(
                 scroll,
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
@@ -975,58 +975,6 @@ class SpeechSettingsActivity : Activity() {
     }
 
     // --- Shell ---
-
-    private fun titleHeader(title: String): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(
-                LinearLayout(this@SpeechSettingsActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(
-                        NexusUi.dp(this@SpeechSettingsActivity, 10),
-                        NexusUi.dp(this@SpeechSettingsActivity, 12),
-                        NexusUi.dp(this@SpeechSettingsActivity, 22),
-                        NexusUi.dp(this@SpeechSettingsActivity, 12),
-                    )
-                    addView(backButton())
-                    addView(
-                        NexusUi.metaLabel(this@SpeechSettingsActivity, title, NexusUi.INK).apply {
-                            textSize = 12f
-                            letterSpacing = 0.2f
-                        },
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                    )
-                },
-                NexusUi.block(),
-            )
-            addView(
-                View(this@SpeechSettingsActivity).apply {
-                    setBackgroundColor(NexusUi.LINE)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        NexusUi.dp(this@SpeechSettingsActivity, 1),
-                    )
-                },
-            )
-        }
-
-    private fun backButton(): TextView =
-        TextView(this).apply {
-            text = "‹"
-            textSize = 26f
-            includeFontPadding = false
-            gravity = Gravity.CENTER
-            setTextColor(NexusUi.INK)
-            background = NexusUi.pressed(this@SpeechSettingsActivity, Color.TRANSPARENT, 22)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { finish() }
-            layoutParams = LinearLayout.LayoutParams(
-                NexusUi.dp(this@SpeechSettingsActivity, 44),
-                NexusUi.dp(this@SpeechSettingsActivity, 44),
-            )
-        }
 
     override fun onRequestPermissionsResult(
         requestCode: Int,

@@ -6,6 +6,22 @@ import org.junit.Test
 
 class SelfArmWatchdogRetryPolicyTest {
     @Test
+    fun offlineMaintenanceWaitsForANewNetworkAndDoesNotSpin() {
+        val policy = SelfArmWatchdogRetryPolicy()
+        val offline = SelfArmWatchdogEnsureResult.WAITING_FOR_NETWORK
+        assertFalse(policy.onEnsureFinished(offline))
+        assertFalse(policy.onRetryDelayElapsed())
+        assertTrue(policy.onReachabilitySignal())
+        assertTrue(policy.onRetryDelayElapsed())
+        assertFalse(policy.onEnsureFinished(offline))
+        assertFalse(policy.onRetryDelayElapsed())
+        assertTrue(policy.onReachabilitySignal())
+        assertTrue(policy.onRetryDelayElapsed())
+        assertFalse(policy.onEnsureFinished(SelfArmWatchdogEnsureResult.READY))
+        assertFalse(policy.onReachabilitySignal())
+    }
+
+    @Test
     fun unreachableFailureRequiresAReachabilitySignal() {
         val policy = SelfArmWatchdogRetryPolicy()
 

@@ -16,7 +16,6 @@ internal object SelfArmController {
     private const val ADB_PORT = 5555
     private const val WIFI_ENABLE_COMMAND = "svc wifi enable"
     private const val WIFI_DISABLE_COMMAND = "svc wifi disable"
-    private const val STOP_SENTINEL = "ROKID_NEXUS_STOP_RESULT"
     private val operationRunning = AtomicBoolean(false)
     private val idleCallbacksLock = Any()
     private val idleCallbacks = mutableListOf<() -> Unit>()
@@ -36,10 +35,11 @@ internal object SelfArmController {
         reason: String,
         restartWatchdog: Boolean = true,
         bindSetupSession: Boolean = true,
+        deferOffline: Boolean = false,
         onComplete: ((SelfArmWatchdogEnsureResult) -> Unit)? = null,
     ): Boolean = runAsync(context, reason, bindSetupSession = bindSetupSession) { appContext, sessionId ->
         val result = runCatching {
-            runSelfArm(appContext, reason, restartWatchdog = restartWatchdog, sessionId = sessionId)
+            runSelfArm(appContext, reason, restartWatchdog, sessionId, deferOffline)
         }.onFailure {
             logError("Self-arm failed reason=$reason", it)
         }.getOrDefault(SelfArmWatchdogEnsureResult.FAILED)
@@ -109,22 +109,6 @@ internal object SelfArmController {
         )
     }
 
-    fun bootstrapWirelessManually(
-        context: Context,
-        pairPort: Int,
-        code: String,
-        connectPort: Int,
-    ): Boolean = runCatching {
-        SelfArmLocalAdbBootstrapper(context.applicationContext).bootstrap(
-            pairPort = pairPort,
-            pairingCode = code,
-            connectPort = connectPort,
-        )
-        true
-    }.onFailure {
-        logError("Manual Wireless Debugging bootstrap failed", it)
-    }.getOrDefault(false)
-
     internal fun setWifiEnabled(enabled: Boolean, seam: WifiControlSeam): Boolean {
         val key = seam.loadKey()
         if (key == null) {
@@ -138,29 +122,6 @@ internal object SelfArmController {
         val command = if (enabled) WIFI_ENABLE_COMMAND else WIFI_DISABLE_COMMAND
         val result = seam.runShell(command, key)
         return result.authenticated && result.commandSent
-    }
-
-    internal fun stopWatchdog(context: Context, reason: String, onComplete: ((Boolean) -> Unit)? = null) {
-        runAsync(context, reason, onComplete = null) { appContext, sessionId ->
-            val key = AdbKeyStore.loadExisting(appContext)
-            if (key == null || !adbLoopbackListening()) {
-                log("Self-arm stop no-op reason=$reason: ADB key or loopback unavailable")
-                if (sessionId == null ||
-                    SelfArmOnboardingStore.isCurrentSession(appContext, sessionId)
-                ) {
-                    onComplete?.invoke(false)
-                }
-                return@runAsync
-            }
-            val result = AdbLoopbackClient(port = ADB_PORT).runShell(buildStopCommand(), key)
-            val stopped = result.authenticated && result.commandSent && stopCommandSucceeded(result.output)
-            log("Self-arm stop reason=$reason connected=${result.connected} auth=${result.authenticated} stopped=$stopped")
-            if (sessionId == null ||
-                SelfArmOnboardingStore.isCurrentSession(appContext, sessionId)
-            ) {
-                onComplete?.invoke(stopped)
-            }
-        }
     }
 
     internal fun servicesWithNexusService(current: String?): String {
@@ -178,33 +139,6 @@ internal object SelfArmController {
     private fun isNexusAccessibilityService(service: String): Boolean =
         service == SelfArmConstants.ACCESSIBILITY_SERVICE ||
             service == SelfArmConstants.ACCESSIBILITY_SERVICE_SHORT
-
-    internal fun buildPrepareCommand(watchdogScript: String, bridgeScript: String): String =
-        SelfArmSessionCommand.buildPrepare(watchdogScript, bridgeScript)
-
-    internal fun buildArmCommand(restartWatchdog: Boolean): String =
-        SelfArmSessionCommand.buildArm(restartWatchdog)
-
-    internal fun buildStopCommand(): String = buildString {
-        appendLine("sh '${SelfArmConstants.WATCHDOG_REMOTE_PATH}' stop >/dev/null 2>&1 || true")
-        appendLine("sleep 1")
-        appendLine("WATCHDOG_STATUS=\"\$(sh '${SelfArmConstants.WATCHDOG_REMOTE_PATH}' status 2>/dev/null || true)\"")
-        appendLine("case \"\$WATCHDOG_STATUS\" in")
-        appendLine("  *\"running=no\"*) WATCHDOG_STOPPED=1 ;;")
-        appendLine("  *)")
-        appendLine("    WATCHDOG_PID=\"\$(cat '${SelfArmConstants.WATCHDOG_PIDFILE}' 2>/dev/null)\"")
-        appendLine("    if [ -z \"\$WATCHDOG_PID\" ] || ! kill -0 \"\$WATCHDOG_PID\" 2>/dev/null; then")
-        appendLine("      WATCHDOG_STOPPED=1")
-        appendLine("    else")
-        appendLine("      WATCHDOG_STOPPED=0")
-        appendLine("    fi")
-        appendLine("    ;;")
-        appendLine("esac")
-        appendLine("echo '$STOP_SENTINEL watchdog='\"\$WATCHDOG_STOPPED\"")
-    }
-
-    internal fun stopCommandSucceeded(output: String): Boolean =
-        sentinelValues(output, STOP_SENTINEL)?.get("watchdog") == "1"
 
     internal fun runAsync(
         context: Context,
@@ -261,6 +195,7 @@ internal object SelfArmController {
         reason: String,
         restartWatchdog: Boolean,
         sessionId: String?,
+        deferOffline: Boolean = false,
     ): SelfArmWatchdogEnsureResult {
         val scriptFile = ensureInternalWatchdog(context)
         val bridgeFile = ensureInternalCommandBridge(context)
@@ -270,7 +205,15 @@ internal object SelfArmController {
         val bootstrapComplete = SelfArmLocalAdbBootstrapper.isBootstrapComplete(context)
         var tlsSessionUnreachable = false
 
-        if (bootstrapComplete) {
+        // An enabled radio without an associated network cannot start wireless debugging.
+        // Android immediately rolls the setting back, generating another apparent retry signal.
+        // Keep direct accessibility repair above this gate and preserve a live classic session.
+        val waitingForNetwork = bootstrapComplete && deferOffline && sessionId == null &&
+            !SelfArmWirelessAdbController.isWifiNetworkReady(context) &&
+            !SelfArmWirelessAdbController.isEnabled(context) &&
+            SelfArmWirelessAdbController.readWirelessPort() <= 0
+
+        if (bootstrapComplete && !waitingForNetwork) {
             SelfArmWirelessAdbController.ensureEnabledForMaintenance(context)
             val initialTlsSession = runCatching {
                 SelfArmLocalAdbBootstrapper.openPairedSession(context)
@@ -302,6 +245,7 @@ internal object SelfArmController {
 
         val key = AdbKeyStore.loadExisting(context)
         if (!bootstrapComplete || key == null || !adbLoopbackListening()) {
+            if (waitingForNetwork) return SelfArmWatchdogEnsureResult.WAITING_FOR_NETWORK
             log(
                 "Self-arm no-op reason=$reason directRepair=$repairedDirectly " +
                     "bootstrapComplete=$bootstrapComplete classicKey=${key != null}",
@@ -481,19 +425,6 @@ internal object SelfArmController {
         }.getOrDefault(false).also {
             runCatching { socket.close() }
         }
-    }
-
-    private fun sentinelValues(output: String, sentinel: String): Map<String, String>? {
-        val line = output.lineSequence().lastOrNull { it.contains(sentinel) } ?: return null
-        return line.substringAfter(sentinel)
-            .trim()
-            .split(Regex("\\s+"))
-            .mapNotNull { part ->
-                val key = part.substringBefore("=", missingDelimiterValue = "")
-                val value = part.substringAfter("=", missingDelimiterValue = "")
-                if (key.isBlank()) null else key to value
-            }
-            .toMap()
     }
 }
 

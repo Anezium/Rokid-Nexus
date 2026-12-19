@@ -114,13 +114,4 @@ class KeptOffGlassesHubTest {
         descriptor = PluginDescriptor(id, id, 3, setOf(PluginCapability.SURFACES), listOf("/plugin/$id"), null, true),
     )
 
-    private class MemoryStorage : PluginGrantStorage {
-        var value: String? = null
-
-        override fun read(): String? = value
-
-        override fun write(value: String) {
-            this.value = value
-        }
-    }
 }

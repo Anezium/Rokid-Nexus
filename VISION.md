@@ -73,7 +73,7 @@ Public release makes this non-negotiable:
   pattern: request, then explicit user grant.
 - **Granular consent** approved separately per plugin. The current vocabulary is
   `surfaces`, `ink_surface`, `microphone`, `stt`, `tts`, `http_proxy`, `camera`,
-  `mediasync`, `assistant`, `wireless_debugging`, `skills_provider`, and
+  `assistant`, `wireless_debugging`, `skills_provider`, and
   `skills_client`. A richer layout does not ride the ordinary surface grant:
   compiled Ink pages require their own visible `ink_surface` approval, and a
   skill operation needs its own approval per caller on top of both skills

@@ -69,12 +69,14 @@ object FrozenImageChunkContract {
         if (chunkSize != expectedChunkSize) return null
         if (width !in 1..MAX_IMAGE_EDGE || height !in 1..MAX_IMAGE_EDGE) return null
         if (rotation !in setOf(0, 90, 180, 270)) return null
-        if (!sha256.matches(Regex("[0-9a-f]{64}"))) return null
+        if (!SHA256_HEX.matches(sha256)) return null
         return Metadata(
             sessionId, requestId, transferId, chunkIndex, chunkCount, totalBytes,
             width, height, rotation, sha256,
         )
     }
+
+    private val SHA256_HEX = Regex("[0-9a-f]{64}")
 
     fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
         .digest(bytes)

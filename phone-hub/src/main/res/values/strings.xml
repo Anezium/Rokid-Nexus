@@ -43,7 +43,6 @@
     <string name="onb_glasses_title">Set up your glasses</string>
     <string name="onb_glasses_body">Put the glasses on and tap Automatic setup. With ADB debugging on in Hi Rokid (step 4), Nexus opens the one switch left to flip on the lens and finishes the rest on its own.</string>
     <string name="onb_glasses_action">Automatic setup</string>
-    <string name="onb_glasses_action_open_app">Open glasses app</string>
     <string name="onb_glasses_action_guided">Manual setup</string>
     <string name="onb_how_it_works">HOW IT WORKS  ›</string>
     <string name="onb_glasses_status_starting">Opening setup on the glasses…</string>
@@ -115,8 +114,6 @@
     <string name="guided_check_developer">Developer options available</string>
     <string name="guided_check_developer_fail">Nexus unlocks this during the next step, as long as ADB debugging is on in Hi Rokid.</string>
     <string name="guided_adb_reminder">Before anything else: ADB debugging has to be on in the Hi Rokid app, developer section. Nexus cannot read that switch, and with it off your glasses pair normally and setup goes nowhere.</string>
-    <string name="guided_check_pending">Checking…</string>
-    <string name="guided_check_skipped">Already done</string>
 
     <string name="guided_action_prepare">Prepare pairing</string>
     <string name="guided_action_continue">Continue</string>
@@ -125,17 +122,9 @@
 
     <string name="guided_status_waiting">Waiting for the glasses…</string>
     <string name="guided_status_opening_app">Opening Nexus on the glasses…</string>
-    <string name="guided_status_acked">The glasses opened it.</string>
-    <string name="guided_status_pairing">Pairing…</string>
     <string name="guided_status_success">Your glasses are set up.</string>
-    <string name="guided_status_blocked">The glasses did not open that screen. Follow the step below on the lens.</string>
 
-    <!-- One instruction at a time. The labeled variant wins whenever the glasses told us the
-         exact wording they resolved, so a French phone can guide an English lens. -->
-    <string name="guided_step_open_labeled">On the glasses, open “%1$s”.</string>
-    <string name="guided_step_developer_generic">On the glasses, open Settings and go to the developer options screen.</string>
     <string name="guided_step_wireless_generic">On the glasses, open the wireless debugging screen inside developer options.</string>
-    <string name="guided_step_pairing_generic">On the glasses, choose the option that pairs the device with a pairing code.</string>
     <string name="guided_step_confirm">Tap Continue once that screen is open on the lens.</string>
 
     <string name="guided_advanced_title">Advanced manual entry</string>
@@ -154,10 +143,6 @@
 
     <string name="guided_error_link_down">Lost the link to the glasses. Reconnect, then try again.</string>
     <string name="guided_error_pair_refused">The pairing request could not be started. Check that your phone is connected to the glasses, then try again.</string>
-    <string name="guided_error_rejected">The glasses refused that step.</string>
-    <string name="guided_error_timeout">The glasses did not answer in time.</string>
-    <string name="guided_error_pairing_refused">The pairing code was not accepted. Read it again from the lens.</string>
-    <string name="guided_error_generic">That step did not go through.</string>
     <string name="guided_support_code">Support code: %1$s</string>
 
     <string name="guided_wordmark">MANUAL SETUP</string>
@@ -228,7 +213,6 @@
     <string name="remote_input_prompt_body">Tap to type it on your phone.</string>
     <string name="remote_input_enter">Enter</string>
     <string name="remote_input_close">Close</string>
-    <string name="remote_input_previous">Previous</string>
     <string name="remote_input_next">Next</string>
     <string name="remote_input_select">Select</string>
     <string name="remote_input_back">Back</string>
@@ -237,8 +221,6 @@
     <string name="remote_input_down">Down</string>
     <string name="remote_input_left">Left</string>
     <string name="remote_input_right">Right</string>
-    <string name="remote_input_trackpad_section">Trackpad</string>
-    <string name="remote_input_trackpad_help">Drag to move the pointer on the glasses. Tap to click, hold to long-press.</string>
     <string name="remote_input_trackpad_description">Trackpad. Drag to move the glasses pointer, tap to click.</string>
     <string name="remote_input_status_connecting">Checking the glasses link</string>
     <string name="remote_input_status_connecting_body">Nexus is asking the glasses for the active field.</string>

@@ -244,53 +244,19 @@ internal class ComposeKeyboardActivity : Activity(), ComposeKeyboardScreen {
 
         setContentView(
             NexusUi.fixedRoot(this).apply {
-                addView(titleHeader(), NexusUi.block())
+                addView(
+                    phoneTitleHeader(
+                        title = "PHONE KEYBOARD",
+                        trailing = NexusUi.wordmark(this@ComposeKeyboardActivity, "NEXUS"),
+                        useDivider = true,
+                        backContentDescription = "Cancel",
+                        onBack = { end(commit = false) },
+                    ),
+                    NexusUi.block(),
+                )
                 addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             },
         )
     }
 
-    private fun titleHeader(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(
-            LinearLayout(this@ComposeKeyboardActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(
-                    NexusUi.dp(this@ComposeKeyboardActivity, 10),
-                    NexusUi.dp(this@ComposeKeyboardActivity, 12),
-                    NexusUi.dp(this@ComposeKeyboardActivity, 22),
-                    NexusUi.dp(this@ComposeKeyboardActivity, 12),
-                )
-                addView(backButton())
-                addView(
-                    NexusUi.metaLabel(this@ComposeKeyboardActivity, "PHONE KEYBOARD", NexusUi.INK).apply {
-                        textSize = 12f
-                        letterSpacing = 0.2f
-                    },
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                )
-                addView(NexusUi.wordmark(this@ComposeKeyboardActivity, "NEXUS"))
-            },
-            NexusUi.block(),
-        )
-        addView(NexusUi.divider(this@ComposeKeyboardActivity))
-    }
-
-    private fun backButton(): TextView = TextView(this).apply {
-        text = "‹"
-        textSize = 26f
-        includeFontPadding = false
-        gravity = Gravity.CENTER
-        setTextColor(NexusUi.INK)
-        background = NexusUi.pressed(this@ComposeKeyboardActivity, Color.TRANSPARENT, 22)
-        isClickable = true
-        isFocusable = true
-        contentDescription = "Cancel"
-        setOnClickListener { end(commit = false) }
-        layoutParams = LinearLayout.LayoutParams(
-            NexusUi.dp(this@ComposeKeyboardActivity, 44),
-            NexusUi.dp(this@ComposeKeyboardActivity, 44),
-        )
-    }
 }

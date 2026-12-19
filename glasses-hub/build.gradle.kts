@@ -12,15 +12,19 @@ android {
         applicationId = "com.anezium.rokidbus.glasses"
         minSdk = 31
         targetSdk = 32
-        versionCode = 20604
-        versionName = "2.6.4"
+        versionCode = 20605
+        versionName = "2.6.5"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            val optimize = providers.gradleProperty("nexusOptimizeHubs")
+                .map { it.toBooleanStrict() }.getOrElse(false)
+            isMinifyEnabled = optimize
+            isShrinkResources = optimize
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
+                rootProject.file("gradle/hub-r8.pro"),
                 "proguard-rules.pro",
             )
         }
@@ -49,7 +53,6 @@ dependencies {
     implementation("com.google.android.flexbox:flexbox:3.0.0")
     implementation("com.airbnb.android:lottie:6.7.1")
     implementation("com.rokid.cxr:cxr-service-bridge:1.0-20260522.063600-105")
-    implementation("dev.mobile:dadb:1.2.10")
     implementation(project(":kadb-compat"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     testImplementation("junit:junit:4.13.2")

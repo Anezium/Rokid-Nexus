@@ -32,7 +32,6 @@ internal data class DisplayStandbyConditions(
     val speechCaptureActive: Boolean,
     val ttsUtteranceActive: Boolean,
     val setupFlowActive: Boolean,
-    val mediaSyncActive: Boolean,
 )
 
 internal data class DisplayStandbyPolicyState(
@@ -55,7 +54,6 @@ internal enum class DisplayStandbyRefusal(val logValue: String) {
     SPEECH_CAPTURE_ACTIVE("speech_capture_active"),
     TTS_UTTERANCE_ACTIVE("tts_utterance_active"),
     SETUP_FLOW_ACTIVE("setup_flow_active"),
-    MEDIA_SYNC_ACTIVE("media_sync_active"),
 }
 
 internal sealed interface DisplayStandbyDecision {
@@ -127,7 +125,6 @@ internal object DisplayStandbyPolicy {
         conditions.speechCaptureActive -> DisplayStandbyRefusal.SPEECH_CAPTURE_ACTIVE
         conditions.ttsUtteranceActive -> DisplayStandbyRefusal.TTS_UTTERANCE_ACTIVE
         conditions.setupFlowActive -> DisplayStandbyRefusal.SETUP_FLOW_ACTIVE
-        conditions.mediaSyncActive -> DisplayStandbyRefusal.MEDIA_SYNC_ACTIVE
         else -> null
     }
 }

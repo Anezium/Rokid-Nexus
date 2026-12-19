@@ -79,5 +79,7 @@ object PatcherContract {
 
     fun jobState(value: String?): String? = value?.takeIf { it in JOB_STATES }
 
-    fun isTargetId(id: String): Boolean = id.matches(Regex("[a-z][a-z0-9._-]{0,63}"))
+    private val TARGET_ID = Regex("[a-z][a-z0-9._-]{0,63}")
+
+    fun isTargetId(id: String): Boolean = TARGET_ID.matches(id)
 }

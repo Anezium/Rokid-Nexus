@@ -44,9 +44,9 @@ internal fun stripSpokenSources(text: String): String {
     return spoken
         .replace(BULLET_ONLY_LINE, "")
         .replace(SPACE_BEFORE_PUNCTUATION, "")
-        .replace(Regex("[ \t]{2,}"), " ")
-        .replace(Regex("[ \t]+\n"), "\n")
-        .replace(Regex("\n{3,}"), "\n\n")
+        .replace(MULTI_SPACE, " ")
+        .replace(TRAILING_LINE_SPACE, "\n")
+        .replace(MULTI_NEWLINE, "\n\n")
         .trim()
 }
 
@@ -87,7 +87,7 @@ private fun withoutWebSourceSections(text: String): String {
 }
 
 private fun referenceKey(value: String): String =
-    value.trim().replace(Regex("[ \t]+"), " ").lowercase()
+    value.trim().replace(REF_SPACES, " ").lowercase()
 
 private fun spokenLinkLabel(match: MatchResult): String {
     val label = match.groupValues[3].trim()
@@ -101,6 +101,10 @@ private fun spokenLinkLabel(match: MatchResult): String {
     }
 }
 
+private val MULTI_SPACE = Regex("[ \t]{2,}")
+private val TRAILING_LINE_SPACE = Regex("[ \t]+\n")
+private val MULTI_NEWLINE = Regex("\n{3,}")
+private val REF_SPACES = Regex("[ \t]+")
 private const val WEB_START = """(?:https?://|www\.)"""
 private const val URL_BODY = """$WEB_START(?:[^\s<>\[\]()]|\([^\s<>\[\]()]*\))+"""
 private const val AUTOLINK_BODY = """<$URL_BODY>"""

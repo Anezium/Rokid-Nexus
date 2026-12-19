@@ -13,36 +13,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexusTtsSessionTest {
-    private data class Sent(val path: String, val id: String, val payload: JSONObject)
-
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        val sends = mutableListOf<Sent>()
-        var features = BusCapabilityBits.TTS
-        var grants = "tts"
-        var sendSucceeds = true
-
-        override fun connect(listener: NexusPluginTransport.Listener) {
-            this.listener = listener
-        }
-
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += Sent(path, id, JSONObject(payload.toString()))
-            return sendSucceeds
-        }
-
-        override fun sendBinary(
-            path: String,
-            id: String,
-            payload: JSONObject,
-            data: ByteArray,
-        ): Boolean = false
-
-        override fun capabilities(): Int = features
-        override fun approvedCapabilities(): String = grants
-        override fun close() = Unit
-    }
-
     private class PluginCallbacks : NexusPluginCallbacks {
         val rawMessages = mutableListOf<String>()
         override fun onOpen() = Unit
@@ -68,7 +38,7 @@ class NexusTtsSessionTest {
 
     private data class Fixture(
         val client: NexusPluginClient,
-        val transport: FakeTransport,
+        val transport: FakeSessionTransport,
         val pluginCallbacks: PluginCallbacks,
     )
 
@@ -77,7 +47,7 @@ class NexusTtsSessionTest {
         features: Int = BusCapabilityBits.TTS,
         linkState: Int = LinkStateBits.CXR_CONTROL_UP,
     ): Fixture {
-        val transport = FakeTransport().apply {
+        val transport = FakeSessionTransport(features = BusCapabilityBits.TTS, grants = "tts", binaryAccepted = false).apply {
             this.grants = grants
             this.features = features
         }
@@ -207,7 +177,7 @@ class NexusTtsSessionTest {
 
     @Test
     fun `approval capability renderer and payload checks fail before sending`() {
-        val unregisteredTransport = FakeTransport()
+        val unregisteredTransport = FakeSessionTransport(features = BusCapabilityBits.TTS, grants = "tts", binaryAccepted = false)
         val unregistered = NexusPluginClient("hello", PluginCallbacks(), unregisteredTransport)
         unregistered.connect()
         assertEquals(

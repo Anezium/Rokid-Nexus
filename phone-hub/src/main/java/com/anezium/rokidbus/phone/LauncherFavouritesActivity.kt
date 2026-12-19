@@ -84,7 +84,7 @@ class LauncherFavouritesActivity : Activity() {
         }
         setContentView(
             NexusUi.fixedRoot(this).apply {
-                addView(titleHeader(), NexusUi.block())
+                addView(phoneTitleHeader("Favourites"), NexusUi.block())
                 addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             },
         )
@@ -324,37 +324,6 @@ class LauncherFavouritesActivity : Activity() {
         if (!apply()) return
         BusHubService.onLauncherFavouritesChanged()
         render()
-    }
-
-    private fun titleHeader(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(
-            LinearLayout(this@LauncherFavouritesActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(
-                    NexusUi.dp(this@LauncherFavouritesActivity, 10),
-                    NexusUi.dp(this@LauncherFavouritesActivity, 12),
-                    NexusUi.dp(this@LauncherFavouritesActivity, 22),
-                    NexusUi.dp(this@LauncherFavouritesActivity, 12),
-                )
-                addView(NexusUi.backButton(this@LauncherFavouritesActivity) { finish() })
-                addView(
-                    NexusUi.metaLabel(this@LauncherFavouritesActivity, "Favourites", NexusUi.INK).apply {
-                        textSize = 12f
-                        letterSpacing = 0.2f
-                    },
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                )
-            },
-            NexusUi.block(),
-        )
-        addView(
-            View(this@LauncherFavouritesActivity).apply {
-                setBackgroundColor(NexusUi.LINE)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, NexusUi.dp(this@LauncherFavouritesActivity, 1))
-            },
-        )
     }
 
     private companion object {

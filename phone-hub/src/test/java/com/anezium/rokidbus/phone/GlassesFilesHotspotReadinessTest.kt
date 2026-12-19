@@ -1,7 +1,10 @@
 package com.anezium.rokidbus.phone
 
+import android.net.wifi.SoftApConfiguration
 import com.anezium.rokidbus.shared.GlassesFilesClientNetwork
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.Inet4Address
@@ -35,6 +38,14 @@ class GlassesFilesHotspotReadinessTest {
         listOf("0.0.0.0", "127.0.0.1", "169.254.1.1", "224.0.0.1").forEach { ip ->
             assertFalse(GlassesFilesHotspotReadiness.isReady(emptyList(), listOf(address("wlan0", ip)), null))
         }
+    }
+
+    @Test fun `only public configurable LOHS APIs select a compatibility band`() {
+        assertNull(GlassesFilesHotspotCompatibility.configuredBand(35, true))
+        assertNull(GlassesFilesHotspotCompatibility.configuredBand(30, false))
+        assertEquals(SoftApConfiguration.BAND_5GHZ, GlassesFilesHotspotCompatibility.configuredBand(36, true))
+        assertEquals(SoftApConfiguration.BAND_2GHZ, GlassesFilesHotspotCompatibility.configuredBand(36, false))
+        assertEquals(SoftApConfiguration.BAND_5GHZ, GlassesFilesHotspotCompatibility.configuredBand(37, true))
     }
 
     private fun address(name: String, ip: String) = GlassesFilesHotspotReadiness.Interface(
