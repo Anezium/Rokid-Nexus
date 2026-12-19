@@ -12,8 +12,8 @@ android {
         applicationId = "com.anezium.rokidbus.glasses"
         minSdk = 31
         targetSdk = 32
-        versionCode = 20604
-        versionName = "2.6.4"
+        versionCode = 20605
+        versionName = "2.6.5"
     }
 
     buildTypes {

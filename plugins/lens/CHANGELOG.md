@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- With Nexus 2.6.5 on the phone and glasses, Lens can show a slower Bluetooth preview when a VPN blocks local Wi-Fi video. Lens starts requesting individual images after ten seconds and gives Wi-Fi video priority when it connects. Your VPN settings stay unchanged.
+- The decoder now processes the first Bluetooth image without waiting for another one.
+
 ## 1.2.0
 
 - New opt-in "Read frozen photos with Gemini" setting: with a Gemini key, Lens sends the frozen photo to Gemini, which reads and translates it in one call. This reads scripts the on-device recognizer cannot, such as Thai, Arabic, Cyrillic, Greek and Hebrew. Frozen photos only, never the live overlay, and never while the On-device engine is selected; if Gemini fails, Lens falls back to reading the photo on the phone.
