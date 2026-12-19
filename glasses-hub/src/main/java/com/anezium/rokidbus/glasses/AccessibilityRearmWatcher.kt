@@ -81,6 +81,12 @@ internal object AccessibilityRearmWatcher {
                 }
             },
         )
+        val stableDebugging = Runnable {
+            if (SelfArmWirelessAdbController.isEnabled(context)) {
+                bridgeLivenessPolicy.reset()
+                signalWatchdogReachability(context, "adb_wifi_enabled")
+            }
+        }
         adbWifiObservedEnabled = SelfArmWirelessAdbController.isEnabled(context)
         context.contentResolver.registerContentObserver(
             Settings.Global.getUriFor(ADB_WIFI_ENABLED),
@@ -94,9 +100,8 @@ internal object AccessibilityRearmWatcher {
                     val becameEnabled = enabled && !adbWifiObservedEnabled
                     adbWifiObservedEnabled = enabled
                     log("Wireless debugging setting changed enabled=$enabled edge=$becameEnabled")
-                    if (!becameEnabled) return
-                    bridgeLivenessPolicy.reset()
-                    signalWatchdogReachability(context, "adb_wifi_enabled")
+                    if (!enabled) handler.removeCallbacks(stableDebugging)
+                    if (becameEnabled) handler.postDelayed(stableDebugging, WATCHDOG_RETRY_DELAY_MS)
                 }
             },
         )
@@ -127,7 +132,7 @@ internal object AccessibilityRearmWatcher {
         reason: String,
         restartWatchdog: Boolean = true,
         onComplete: (() -> Unit)? = null,
-    ): Boolean = SelfArmController.ensureWatchdog(context, reason, restartWatchdog) { result ->
+    ): Boolean = SelfArmController.ensureWatchdog(context, reason, restartWatchdog, deferOffline = true) { result ->
         handler.post {
             handler.removeCallbacks(watchdogRetryRunnable)
             val shouldSchedule = watchdogRetryPolicy.onEnsureFinished(result)

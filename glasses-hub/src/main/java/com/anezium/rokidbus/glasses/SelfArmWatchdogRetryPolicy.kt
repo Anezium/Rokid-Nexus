@@ -2,6 +2,7 @@ package com.anezium.rokidbus.glasses
 
 internal enum class SelfArmWatchdogEnsureResult {
     READY,
+    WAITING_FOR_NETWORK,
     SESSION_UNREACHABLE,
     FAILED,
 }
@@ -30,7 +31,9 @@ internal class SelfArmWatchdogRetryPolicy {
     fun onEnsureFinished(result: SelfArmWatchdogEnsureResult): Boolean {
         retryRunning = false
         retryScheduled = false
-        if (result != SelfArmWatchdogEnsureResult.SESSION_UNREACHABLE) {
+        if (result != SelfArmWatchdogEnsureResult.SESSION_UNREACHABLE &&
+            result != SelfArmWatchdogEnsureResult.WAITING_FOR_NETWORK
+        ) {
             retryNeeded = false
             reachabilitySignalPending = false
             return false
