@@ -2948,7 +2948,7 @@ automatic send: the wearer must choose the preview's Send action separately.
 
 ### Live camera sessions
 
-The bus carries control only. The heavy data path is out-of-band: during a
+The continuous video stream is out-of-band. During a
 session the glasses encode the camera as H.264 and serve it over a link
 negotiated by `/camera/link/offer`; the consumer plugin joins with the
 credentials it carries, decodes on the phone, and runs its processing (Lens:
@@ -2977,7 +2977,8 @@ Glasses to phone:
 
 - `/camera/session/state` carries `sessionId`, `state` (`opened` or `closed`),
   and, when opened, `config` with `width`, `height`, `fps`, and
-  `protocolVersion`.
+  `protocolVersion`. Optional boolean `sppKeyFrameV1` advertises support for
+  single-frame pulls when `CAMERA_FROZEN_SPP` is available.
 - `/camera/link/offer` carries `sessionId`, `ssid`, `passphrase`, `port`,
   `token`, `goIp` (required for `p2p`, absent for `lohs_reverse`), and two
   fields that default when absent for backward compatibility: `mode` (`p2p` or
@@ -2989,6 +2990,16 @@ Glasses to phone:
   `mode`/`security` fields and the missing `goIp` distinguish it.
 - `/camera/freeze/image/chunk` carries the raw SPP frozen-image fallback as
   binary chunks.
+
+When both endpoints support it, the approved consumer may request a single
+preview over `/camera/link/offer` while Wi-Fi video is unauthenticated. The
+request contains `mode: "spp_keyframe_v1"`, the current `sessionId` and a
+unique `pullId` (1-64 characters). The binary SPP response echoes those
+fields and carries exactly two consecutive `CameraLinkProtocol` packets,
+`VIDEO_CONFIG` and one key `VIDEO_FRAME`, at most 192 KiB combined. Only the
+current outstanding pull is eligible. The glasses accept at most one pull
+every two seconds while live and in the foreground. Frozen capture and
+authenticated Wi-Fi video take precedence. No request means no preview.
 
 Phone to glasses:
 

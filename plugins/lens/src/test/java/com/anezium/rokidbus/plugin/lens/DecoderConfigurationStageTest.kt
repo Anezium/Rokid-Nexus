@@ -1,6 +1,8 @@
 package com.anezium.rokidbus.plugin.lens
 
 import com.anezium.rokidbus.shared.CameraFrameGeometry
+import com.anezium.rokidbus.shared.CameraLinkPacket
+import com.anezium.rokidbus.shared.CameraLinkPacketType
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +17,26 @@ class DecoderConfigurationStageTest {
         remainingRotationDegrees = 270,
         sensorToDisplayRotationDegrees = 270,
     )
+
+    @Test
+    fun `preview waits for codec setup and is superseded by regular video or rejection`() {
+        val stage = DecoderConfigurationStage()
+        val config = byteArrayOf(1)
+        val frame = CameraLinkPacket(CameraLinkPacketType.VIDEO_FRAME)
+        assertTrue(stage.offer(config, geometry, 20, frame))
+        val applying = stage.takePending()!!
+        assertNull(stage.takePreview())
+        stage.markApplied(applying)
+        assertEquals(frame, stage.takePreview())
+        assertNull(stage.takePreview())
+
+        assertTrue(stage.offer(config, geometry, 20, frame))
+        assertFalse(stage.offer(config, geometry, 20))
+        assertNull(stage.takePreview())
+        assertTrue(stage.offer(byteArrayOf(2), geometry, 20, frame))
+        stage.markRejected(stage.takePending()!!)
+        assertNull(stage.takePreview())
+    }
 
     @Test
     fun `same payload and geometry dedupe while pending applying and applied`() {

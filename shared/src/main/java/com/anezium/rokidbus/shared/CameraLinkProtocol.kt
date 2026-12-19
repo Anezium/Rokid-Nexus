@@ -1,5 +1,6 @@
 package com.anezium.rokidbus.shared
 
+import java.io.ByteArrayInputStream
 import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
@@ -88,6 +89,9 @@ object CameraLinkProtocol {
         val payloadLength = header.int
         require(metaLength in 0..MAX_META_BYTES) { "Invalid camera link metadata length: $metaLength" }
         require(payloadLength in 0..MAX_PAYLOAD_BYTES) { "Invalid camera link payload length: $payloadLength" }
+        if (input is ByteArrayInputStream && metaLength + payloadLength > input.available()) {
+            throw EOFException("Short camera link packet")
+        }
         return CameraLinkPacket(
             type = type,
             requestId = requestId,

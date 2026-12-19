@@ -30,10 +30,12 @@ import com.anezium.rokidbus.shared.CameraLinkEndpointOffer
 import com.anezium.rokidbus.shared.CameraLinkMode
 import com.anezium.rokidbus.shared.CameraLinkOfferContract
 import com.anezium.rokidbus.shared.CameraLinkPacket
+import com.anezium.rokidbus.shared.CameraLinkPacketFlags
 import com.anezium.rokidbus.shared.CameraLinkPacketType
 import com.anezium.rokidbus.shared.CameraLinkProtocol
 import com.anezium.rokidbus.shared.CameraOverlayContract
 import com.anezium.rokidbus.shared.CameraOverlayItem
+import com.anezium.rokidbus.shared.CameraSppPreview
 import com.anezium.rokidbus.shared.FrozenImageChunkContract
 import org.json.JSONObject
 import java.util.UUID
@@ -52,8 +54,10 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private var busClient: BusClient? = null
-    private var cameraLink: CameraLink? = null
+    @Volatile private var cameraLink: CameraLink? = null
     private var streamer: CameraH264Streamer? = null
+    @Volatile private var pendingPreview: String? = null
+    private var previewRequestedAtMs = 0L
     private var streamPlan: CameraStreamPlan? = null
     private var rotationFallbackAttempted = false
     private var previewSurface: Surface? = null
@@ -63,7 +67,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     private var resumed = false
     private var ready = false
     private var permissionsRequested = false
-    private var isFrozen = false
+    @Volatile private var isFrozen = false
     private var liveZoomLevel = LiveZoomLevel.ONE
     private var frozenZoomLevel = LiveZoomLevel.ONE
     private var liveFrameGeometry: CameraLiveFrameGeometry? = null
@@ -270,6 +274,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
                 onOfferReady = ::sendLinkOffer,
                 onAuthenticated = { authenticated ->
                     if (authenticated) {
+                        pendingPreview = null
                         streamer?.requestKeyFrame()
                         overlayView.updateStatus("LIVE / PHONE LINKED", currentZoomLabel())
                     } else {
@@ -287,6 +292,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     }
 
     private fun deactivateCameraSession(sendClosed: Boolean) {
+        pendingPreview = null
         stopStreamer()
         cameraLink?.close()
         cameraLink = null
@@ -328,9 +334,18 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
             previewView.display?.rotation ?: Surface.ROTATION_0,
         )
         previewConsumerGeometry = CameraPreviewGeometry.previewConsumerGeometry(plan)
+        var videoConfig: CameraLinkPacket? = null
         streamer = CameraH264Streamer(
             context = applicationContext,
-            packetSender = link::enqueue,
+            packetSender = { packet ->
+                if (packet.type == CameraLinkPacketType.VIDEO_CONFIG) videoConfig = packet
+                if (pendingPreview != null && packet.type == CameraLinkPacketType.VIDEO_FRAME &&
+                    packet.flags == CameraLinkPacketFlags.KEY_FRAME && !link.isAuthenticated
+                ) {
+                    videoConfig?.let { config -> runOnUiThread { sendPreview(link, config, packet) } }
+                }
+                link.enqueue(packet)
+            },
             stageElapsedMs = ::cameraSessionElapsedMs,
             displayRotationDegrees = displayRotationDegrees,
             streamPlan = plan,
@@ -484,6 +499,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
                         .put("width", streamPlan?.rasterSize?.width ?: CameraH264Streamer.PREFERRED_RASTER_SIZE.width)
                         .put("height", streamPlan?.rasterSize?.height ?: CameraH264Streamer.PREFERRED_RASTER_SIZE.height)
                         .put("fps", CameraH264Streamer.FPS)
+                        .put(CameraSppPreview.CAPABILITY, supportsPreview())
                         .put("protocolVersion", CameraLinkProtocol.VERSION),
                 ),
         )
@@ -499,7 +515,47 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         )
     }
 
+    private fun supportsPreview() =
+        (busClient?.capabilities() ?: 0) and BusCapabilityBits.CAMERA_FROZEN_SPP != 0
+
+    private fun canPreview() = ready && resumed && !isFrozen &&
+        cameraLink?.isAuthenticated == false && supportsPreview()
+
+    private fun sendPreview(link: CameraLink, config: CameraLinkPacket, frame: CameraLinkPacket) {
+        if (cameraLink !== link) return
+        val id = pendingPreview ?: return
+        pendingPreview = null
+        val session = sessionId ?: return
+        if (!canPreview()) return
+        val client = busClient ?: return
+        val deadline = previewRequestedAtMs + CameraSppPreview.MIN_INTERVAL_MS
+        frozenTransferExecutor.execute {
+            val data = CameraSppPreview.encode(config, frame) ?: return@execute
+            // A frozen transfer may have occupied this executor while the session changed.
+            if (cameraLink !== link || link.isAuthenticated || isFrozen ||
+                SystemClock.elapsedRealtime() > deadline
+            ) return@execute
+            val sent = client.trySendBinary(
+                BusPaths.CAMERA_LINK_OFFER, id, CameraSppPreview.request(session, id), data,
+            )
+            if (sent) runOnUiThread {
+                if (cameraLink === link && canPreview()) {
+                    overlayView.updateStatus("LIVE / BLUETOOTH", currentZoomLabel())
+                }
+            }
+        }
+    }
+
     private fun handleReverseLinkOffer(payload: JSONObject) {
+        CameraSppPreview.pullId(payload, sessionId ?: return)?.let { id ->
+            val now = SystemClock.elapsedRealtime()
+            if (canPreview() && now - previewRequestedAtMs >= CameraSppPreview.MIN_INTERVAL_MS) {
+                previewRequestedAtMs = now
+                pendingPreview = id
+                streamer?.requestKeyFrame()
+            }
+            return
+        }
         val offer = CameraLinkOfferContract.decode(payload) ?: return
         if (offer.mode != CameraLinkMode.LOHS_REVERSE || offer.sessionId != sessionId) return
         cameraLink?.acceptReverseOffer(offer)
@@ -551,6 +607,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
         val requestId = freezeSerial.incrementAndGet()
         currentFreezeRequestId = requestId
         lastFreezeSeq = Long.MIN_VALUE
+        pendingPreview = null
         isFrozen = true
         cameraLink?.beginFrozenTransfer(requestId)
         overlayView.setMode(CameraOverlayMode.FROZEN)
