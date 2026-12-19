@@ -54,7 +54,7 @@ dependencies {
     implementation(project(":shared"))
     implementation(project(":bus-client"))
     implementation(project(":ink-engine"))
-    implementation("androidx.activity:activity:1.10.1")
+    implementation("androidx.core:core:1.13.1")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
     implementation("com.example.cxrglobal:lib:0.3.0")
     implementation(project(":kadb-compat"))

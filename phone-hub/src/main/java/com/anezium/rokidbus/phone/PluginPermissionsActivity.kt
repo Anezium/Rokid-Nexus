@@ -11,12 +11,12 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.core.view.doOnLayout
 import com.anezium.rokidbus.client.ui.BusTheme
 import com.anezium.rokidbus.shared.ActivityDisplayMode
 import com.anezium.rokidbus.shared.AmbientPreferencesContract
@@ -109,7 +109,19 @@ class PluginPermissionsActivity : Activity() {
             content.addView(card, NexusUi.block())
             if (scrollToTarget) {
                 scrollToTarget = false
-                scroll.doOnLayout { scroll.scrollTo(0, card.top - content.paddingTop) }
+                if (scroll.isLaidOut && !scroll.isLayoutRequested) {
+                    scroll.scrollTo(0, card.top - content.paddingTop)
+                } else {
+                    scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                        override fun onLayoutChange(
+                            v: View, left: Int, top: Int, right: Int, bottom: Int,
+                            oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int,
+                        ) {
+                            v.removeOnLayoutChangeListener(this)
+                            scroll.scrollTo(0, card.top - content.paddingTop)
+                        }
+                    })
+                }
             }
         }
     }

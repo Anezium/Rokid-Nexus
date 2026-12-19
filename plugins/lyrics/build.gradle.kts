@@ -27,7 +27,6 @@ dependencies {
     implementation(project(":shared"))
     implementation(project(":bus-client"))
     implementation("androidx.activity:activity:1.10.1")
-    implementation("androidx.core:core:1.13.1")
     implementation("androidx.security:security-crypto:1.0.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
