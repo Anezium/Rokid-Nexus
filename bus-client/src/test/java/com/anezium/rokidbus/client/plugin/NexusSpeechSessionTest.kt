@@ -10,47 +10,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexusSpeechSessionTest {
-    private data class Sent(
-        val path: String,
-        val id: String,
-        val payload: JSONObject,
-    )
-
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        val sends = mutableListOf<Sent>()
-        var closed = false
-
-        override fun connect(listener: NexusPluginTransport.Listener) {
-            this.listener = listener
-        }
-
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += Sent(path, id, JSONObject(payload.toString()))
-            return true
-        }
-
-        override fun sendBinary(
-            path: String,
-            id: String,
-            payload: JSONObject,
-            data: ByteArray,
-        ): Boolean = true
-
-        override fun capabilities(): Int = 0
-
-
-        // Null, so these keep exercising the registration-message path: the direct
-
-        // call is the fast path, not the only one.
-
-        override fun approvedCapabilities(): String? = null
-
-        override fun close() {
-            closed = true
-        }
-    }
-
     private class PluginCallbacks : NexusPluginCallbacks {
         val genericMessages = mutableListOf<String>()
         var closeCalls = 0
@@ -105,12 +64,12 @@ class NexusSpeechSessionTest {
 
     private data class Fixture(
         val client: NexusPluginClient,
-        val transport: FakeTransport,
+        val transport: FakeSessionTransport,
         val pluginCallbacks: PluginCallbacks,
     )
 
     private fun fixture(capabilities: String = "stt"): Fixture {
-        val transport = FakeTransport()
+        val transport = FakeSessionTransport()
         val pluginCallbacks = PluginCallbacks()
         val client = NexusPluginClient("hello", pluginCallbacks, transport)
         client.connect()
@@ -126,7 +85,7 @@ class NexusSpeechSessionTest {
     }
 
     private fun accept(
-        transport: FakeTransport,
+        transport: FakeSessionTransport,
         id: String = "start-reply",
         sessionId: String = "session-1",
         realtime: Boolean = true,

@@ -6,6 +6,8 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Looper
+import com.anezium.rokidbus.shared.plugin.PluginCapability
+import com.anezium.rokidbus.shared.plugin.PluginDescriptor
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -125,6 +127,51 @@ class PluginGuardianCoordinatorTest {
         idleMain()
         shadowOf(Looper.getMainLooper()).idleFor(30, TimeUnit.SECONDS)
         assertEquals(1, context.unbindCount)
+    }
+
+    @Test
+    fun `only installed principals with an approved grant and guardian are selected`() {
+        val approved = guardianPrincipal("approved", hasGuardian = true)
+        val disabled = guardianPrincipal("disabled", hasGuardian = true)
+        val noGuardian = guardianPrincipal("plain", hasGuardian = false)
+
+        val selected = selectApprovedGuardianTargets(
+            principals = listOf(approved, disabled, noGuardian),
+            grantState = { principal ->
+                if (principal === approved || principal === noGuardian) {
+                    PluginGrantState.Approved(emptySet())
+                } else {
+                    PluginGrantState.Disabled
+                }
+            },
+        )
+
+        assertEquals(listOf(approved.grantKey()), selected.map(PluginGuardianTarget::grantKey))
+        assertEquals(approved.guardianServiceComponent, selected.single().component)
+    }
+
+    private fun guardianPrincipal(id: String, hasGuardian: Boolean): PhonePluginPrincipal {
+        val packageName = "dev.example.$id"
+        return PhonePluginPrincipal(
+            packageName = packageName,
+            serviceComponent = ComponentName(packageName, "$packageName.PluginService"),
+            uid = id.hashCode(),
+            signingDigestSha256 = "digest-$id",
+            descriptor = PluginDescriptor(
+                id = id,
+                displayName = id,
+                apiVersion = 3,
+                requestedCapabilities = setOf(PluginCapability.SURFACES),
+                receivePrefixes = listOf("/system/plugin", "/plugin/$id"),
+                settingsActivity = null,
+                launchable = true,
+            ),
+            guardianServiceComponent = if (hasGuardian) {
+                ComponentName(packageName, "$packageName.GuardianService")
+            } else {
+                null
+            },
+        )
     }
 
     private fun idleMain() {

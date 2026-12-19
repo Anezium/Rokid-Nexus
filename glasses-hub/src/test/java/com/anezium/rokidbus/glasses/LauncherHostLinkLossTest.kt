@@ -109,11 +109,6 @@ import java.util.concurrent.atomic.AtomicLong
 @Config(sdk = [32])
 @LooperMode(LooperMode.Mode.PAUSED)
 class LauncherHostLinkLossTest {
-    class OverlayService : AccessibilityService() {
-        override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-        override fun onInterrupt() = Unit
-    }
-
     private val app = RuntimeEnvironment.getApplication()
     private lateinit var service: OverlayService
     private val key = ByteArray(32) { (it * 7).toByte() }
