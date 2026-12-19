@@ -121,10 +121,7 @@ object GlassesHub {
     @Volatile private var filesHotspotTouchedAt = 0L
     @Volatile private var phoneFilesHotspotSupported = false
     @Volatile private var wifiOwnership: GlassesWifiOwnership? = null
-    // A lambda, not a method reference: the :camera process also loads this object, and a
-    // reference would drag MediaSyncEngine's class init (and its executor thread) in with it.
     private val cameraSessionTracker = CameraSessionTracker { active ->
-        MediaSyncEngine.onCameraSessionChanged(active)
         appContext?.let { context ->
             wifiRequestExecutor.execute {
                 if (active) {
@@ -248,7 +245,7 @@ object GlassesHub {
             // update. Every process entry point funnels through here — including the
             // launcher's boot auto-open — making this the reliable re-arm hook.
             AccessibilityRearmWatcher.start(context.applicationContext, "hub_start")
-            MediaSyncEngine.start(context.applicationContext)
+            startCameraLeaseChecks(applicationContext)
             GlassesFilesService.start(context.applicationContext)
             requestWifiOwnershipReconciliation(applicationContext, "hub_start")
             filesHotspotCleanupExecutor.execute {
@@ -325,8 +322,6 @@ object GlassesHub {
         // File chunks arrive dozens per second; the SPP reader already logs each frame.
         if (envelope.path != GlassesFilesContract.DATA_PATH) log("remote RX ${envelope.path} id=${envelope.id}")
         if (GlassesFilesContract.isFilesPath(envelope.path)) {
-            // A user-driven transfer is foreign traffic to photo sync, which backs off around it.
-            MediaSyncEngine.trafficMonitor.note(envelope.path)
             // Anything else in the subtree is dropped here, never handed to local subscribers.
             if (!GlassesFilesService.handle(envelope)) log("files route dropped path=${envelope.path}")
             return
@@ -520,19 +515,7 @@ object GlassesHub {
             handleWirelessAdbRequest(envelope)
             return
         }
-        MediaSyncEngine.trafficMonitor.note(envelope.path)
-        if (envelope.path == BusPaths.MEDIA_SYNC_CONFIG) {
-            MediaSyncEngine.onConfig(envelope.payload)
-            return
-        }
-        if (envelope.path == BusPaths.MEDIA_SYNC_TRIGGER) {
-            MediaSyncEngine.onTriggerRequest()
-            return
-        }
-        if (BusPaths.isMediaSyncTransferPath(envelope.path)) {
-            MediaSyncEngine.onTransferEnvelope(envelope.path, envelope.payload)
-            return
-        }
+        if (BusPaths.isProtectedMediaSyncPath(envelope.path)) return
         if (PhoneBatteryController.handleEnvelope(envelope)) return
         appContext?.let { context ->
             if (TtsController.handleEnvelope(context, envelope)) return
@@ -897,13 +880,10 @@ object GlassesHub {
             log("blocked untrusted protected camera send uid=$senderUid")
             return
         }
-        if (BusPaths.isProtectedMediaSyncPath(envelope.path) && !isTrustedUid(senderUid)) {
-            log("blocked untrusted protected media sync send uid=$senderUid")
-            return
-        }
+        if (BusPaths.isProtectedMediaSyncPath(envelope.path)) return
         if (envelope.path == BusPaths.CAMERA_SESSION_STATE) {
             // The camera session lives in the :camera process; this envelope is the only way the
-            // main process can know a session is live, which photo sync must never fight.
+            // main process can track which sessions still need the radio.
             cameraSessionTracker.onSessionState(
                 envelope.payload.optString("sessionId"),
                 envelope.payload.optString("state"),
@@ -1395,8 +1375,6 @@ object GlassesHub {
     }
 
     private fun sendRemote(envelope: BusEnvelope): String? {
-        // Everything that is not our own bulk transfer buys the link a quiet window.
-        MediaSyncEngine.trafficMonitor.note(envelope.path)
         if (envelope.binary != null) {
             if (!SppServerManager.isConnected()) return "NO_DATA_PLANE"
             return if (SppServerManager.send(envelope)) null else "NO_DATA_PLANE"
@@ -1426,10 +1404,7 @@ object GlassesHub {
 
     private fun notifyLinkState() {
         val state = linkState()
-        // CXR is enough for control JSON, but every photo session needs the SPP data plane. Using
-        // the aggregate CXR-or-SPP state loses the rising edge when SPP returns while CXR stayed up.
-        MediaSyncEngine.onLinkStateChanged(MediaSyncLinkPolicy.isDataPlaneUp(state))
-        GlassesFilesService.onLinkStateChanged(MediaSyncLinkPolicy.isDataPlaneUp(state))
+        GlassesFilesService.onLinkStateChanged(state and LinkStateBits.SPP_DATA_UP != 0)
         if (state == 0) filesHotspotBatch?.let(::releaseFilesHotspot)
         registrations.forEach { registration ->
             runCatching { registration.callback.onLinkState(state) }
@@ -1509,13 +1484,19 @@ object GlassesHub {
             .onFailure { logError("manual setup screen release failed", it) }
     }
 
-    /**
-     * Releases a camera session the `:camera` process never closed — it crashed or was
-     * force-stopped. Callers must have established that the process is genuinely gone; this only
-     * clears the main process' belief and never reaches into `:camera`.
-     */
-    internal fun resetCameraSession() {
-        if (cameraSessionTracker.reset()) log("camera session reset: :camera process is gone")
+    private fun startCameraLeaseChecks(context: Context) {
+        // A crashed :camera process may leave a durable Wi-Fi lease even after a hub restart.
+        wifiRequestExecutor.scheduleWithFixedDelay({
+            runCatching {
+                cameraSessionTracker.recoverIfGone {
+                    val manager = context.getSystemService(android.app.ActivityManager::class.java)
+                    manager?.runningAppProcesses?.any { it.processName == context.packageName + ":camera" }
+                }
+                if (isWifiHubOwned()) {
+                    reconcileWifiOwnership(context, "camera_lease_check", cameraGraceRequested = false)
+                }
+            }.onFailure { logError("camera lease check failed", it) }
+        }, 1, 1, TimeUnit.MINUTES)
     }
 
     /**
@@ -1970,7 +1951,6 @@ object GlassesHub {
             setupWifiOwned = SelfArmSetupWifiOwnershipStore.isNexusOwned(context),
             cameraSessionActive = cameraSessionTracker.isActive(),
             setupSessionActive = SelfArmOnboardingStore.isWifiStillNeededBySetup(context),
-            mediaSyncSessionActive = MediaSyncEngine.isSessionActive(),
             selfArmOperationActive = SelfArmController.isOperationRunning(),
             setupEnableRequestActive = setupEnableRequestActive,
             cameraGraceRequested = cameraGraceRequested,

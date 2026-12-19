@@ -73,11 +73,6 @@ jobs:
               changelog_path="plugins/media/CHANGELOG.md"
               release_name="Media Deck"
               ;;
-            photosync)
-              module_dir="plugins/photosync"
-              changelog_path="plugins/photosync/CHANGELOG.md"
-              release_name="Photo Sync"
-              ;;
             relay)
               module_dir="plugins/relay"
               changelog_path="plugins/relay/CHANGELOG.md"

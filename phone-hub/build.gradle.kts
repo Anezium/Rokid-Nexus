@@ -30,9 +30,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            val optimize = providers.gradleProperty("nexusOptimizeHubs")
+                .map { it.toBooleanStrict() }.getOrElse(false)
+            isMinifyEnabled = optimize
+            isShrinkResources = optimize
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
+                rootProject.file("gradle/hub-r8.pro"),
                 "proguard-rules.pro",
             )
         }
@@ -55,7 +59,6 @@ dependencies {
     implementation(project(":bus-client"))
     implementation(project(":ink-engine"))
     implementation("androidx.core:core:1.13.1")
-    implementation("androidx.exifinterface:exifinterface:1.4.2")
     implementation("com.example.cxrglobal:lib:0.3.0")
     implementation(project(":kadb-compat"))
     implementation("com.android.tools.build:apksig:9.2.0")

@@ -199,7 +199,6 @@ internal object AccessibilityRearmWatcher {
         !SelfArmLocalAdbBootstrapper.isBootstrapComplete(context) -> "bootstrap_incomplete"
         !SelfArmOnboardingStore.isWifiReady(context) -> "wifi_not_ready"
         SelfArmOnboardingStore.currentActiveSessionId(context).isNotBlank() -> "setup_session_active"
-        MediaSyncEngine.isSessionActive() -> "media_sync_session_active"
         GlassesHub.isWifiHubOwned() -> "wifi_hub_owned"
         else -> null
     }

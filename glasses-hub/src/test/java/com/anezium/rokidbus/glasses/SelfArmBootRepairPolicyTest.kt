@@ -54,14 +54,12 @@ class SelfArmBootRepairPolicyTest {
         wifiEnabledNow: Boolean = true,
         wifiHubOwned: Boolean = false,
         setupSessionActive: Boolean = false,
-        mediaSyncSessionActive: Boolean = false,
         cameraSessionActive: Boolean = false,
     ): SelfArmBootRepairPolicy.WifiRestore = SelfArmBootRepairPolicy.restoreWifi(
         repairOwesWifiOff = repairOwesWifiOff,
         wifiEnabledNow = wifiEnabledNow,
         wifiHubOwned = wifiHubOwned,
         setupSessionActive = setupSessionActive,
-        mediaSyncSessionActive = mediaSyncSessionActive,
         cameraSessionActive = cameraSessionActive,
     )
 
@@ -91,7 +89,6 @@ class SelfArmBootRepairPolicyTest {
         listOf(
             restore(wifiHubOwned = true),
             restore(setupSessionActive = true),
-            restore(mediaSyncSessionActive = true),
             // The camera never claims ownership of a radio it found already up.
             restore(cameraSessionActive = true),
         ).forEach { assertEquals(SelfArmBootRepairPolicy.WifiRestore.YIELDED, it) }

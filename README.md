@@ -88,6 +88,9 @@ operation allowed by the wearer on its own.
 
 ## Plugins
 
+[Photos Sync has been retired](plugins/photosync/README.md). Use Hi Rokid
+for automatic transfer of captures from the glasses.
+
 | Plugin | What it puts on the HUD |
 |---|---|
 | **[Assistant](plugins/assistant/)** | Hold the touchpad and ask out loud: your words appear as you speak them, then the answer arrives on the band, in your ear, or as a native Ink page with charts and interactive controls — and it can look through the glasses camera to tell you what you are seeing. Ask it to remind you, set a timer, or take a note, and it does: the phone rings at the hour and the glasses raise it. It can also add, read, and safely delete phone-calendar events, answer from a folder of documents on the phone — PDFs and images included, cited by file and page — and ask other plugins, such as Transit's departures or Media Deck's pause, through operations you approve. Runs on your own ChatGPT plan, or any AI provider you bring a key for — OpenAI, OpenRouter, MiniMax, DeepSeek, GLM, Hermes, or your own server |
@@ -100,7 +103,6 @@ operation allowed by the wearer on its own.
 | **[Transit](plugins/transit/)** | Nearby stops and live departures (Transitous/MOTIS), with favourites — and "take me home" guidance and departures Assistant can ask for |
 | **[Lyrics](plugins/lyrics/)** | Time-synced lyrics for whatever is playing on the phone, from Spotify/Musixmatch/Netease/LrcLib |
 | **[Media Deck](plugins/media/)** | Whatever plays on the phone as an activity: cover and scrolling title on its island, Previous / Play-Pause / Next on its launcher card, and a player page with progress; Assistant can ask what is playing and pause it |
-| **[Photos Sync](plugins/photosync/)** | **Deprecated**: the Hi Rokid app now syncs glasses captures to the phone itself. Copied the photos and videos you shoot on the glasses into the phone gallery |
 | **[Patcher](plugins/patcher/)** | Phone-only APK patching for YouTube and Reddit (Preview), with both guided setups in Patcher. Runs locally and returns verified output to the hub for installation |
 | **[Wireless ADB](plugins/wireless-adb/)** | Enables Android's real wireless debugging service and creates a short-lived pairing command, so a trusted computer can connect to the glasses over the LAN without a cable or Settings automation |
 | **[Tasker](plugins/tasker/)** | Your named Tasker tasks on the HUD — swipe, tap, and the phone runs the automation. The glasses are the remote, Tasker does the work |
@@ -240,7 +242,7 @@ Store.
 
 - **Nothing is granted by installation.** Any APK may ask for bus access, but
   every capability (`surfaces`, `ink_surface`, `http_proxy`, `microphone`,
-  `stt`, `tts`, `camera`, `mediasync`, `assistant`, `wireless_debugging`,
+  `stt`, `tts`, `camera`, `assistant`, `wireless_debugging`,
   `skills_provider`, `skills_client`) is granted per plugin by the user, keyed
   to package, plugin id and signing certificate. Each skill operation needs one
   more approval per caller, and a changed operation starts disabled again.
@@ -319,6 +321,18 @@ Use JDK 17 and the checked-in Gradle wrapper:
 
 The local `CxrGlobal` composite is used only when its sibling directory exists.
 SDK publication and the published-coordinate sample build do not require it.
+
+To compare optimized release APKs, run the following command with the local
+`CxrGlobal` checkout available. The flag enables R8 and resource shrinking for
+the two hubs only. Normal release builds keep their existing settings.
+
+```powershell
+.\gradlew.bat :phone-hub:assembleRelease :glasses-hub:assembleRelease -PnexusOptimizeHubs=true
+```
+
+Save the APKs and their matching `build/outputs/mapping/release/mapping.txt`
+before rebuilding. Follow the [device checks](TESTPLAN.md#hub-upgrade-and-optimized-release-validation)
+before distributing optimized builds.
 
 ## More
 
