@@ -1704,12 +1704,6 @@ internal fun snapshotErrorMessage(error: NexusSnapshotError): String = when (err
     NexusSnapshotError.ERROR -> "Camera request failed. Try again."
 }
 
-internal fun snapshotStartErrorMessage(result: NexusSdkResult): String = when (result) {
-    NexusSdkResult.CAPABILITY_NOT_GRANTED -> "Grant Camera access in Nexus settings."
-    NexusSdkResult.NOT_REGISTERED -> "Assistant is not connected to Nexus."
-    else -> "Glasses camera is unavailable."
-}
-
 private fun normalizeTranscript(text: String): String =
     text.replace(Regex("\\s+"), " ").trim()
 
