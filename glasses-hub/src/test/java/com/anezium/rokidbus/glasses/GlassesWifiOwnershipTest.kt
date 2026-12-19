@@ -191,10 +191,6 @@ class GlassesWifiOwnershipTest {
         )
         assertEquals(
             WifiOwnershipReconciliationAction.NONE,
-            reconcile(mediaSyncSessionActive = true),
-        )
-        assertEquals(
-            WifiOwnershipReconciliationAction.NONE,
             reconcile(selfArmOperationActive = true),
         )
         assertEquals(
@@ -244,7 +240,6 @@ class GlassesWifiOwnershipTest {
         setupWifiOwned: Boolean = false,
         cameraSessionActive: Boolean = false,
         setupSessionActive: Boolean = false,
-        mediaSyncSessionActive: Boolean = false,
         selfArmOperationActive: Boolean = false,
         setupEnableRequestActive: Boolean = false,
         cameraGraceRequested: Boolean = false,
@@ -255,7 +250,6 @@ class GlassesWifiOwnershipTest {
         setupWifiOwned = setupWifiOwned,
         cameraSessionActive = cameraSessionActive,
         setupSessionActive = setupSessionActive,
-        mediaSyncSessionActive = mediaSyncSessionActive,
         selfArmOperationActive = selfArmOperationActive,
         setupEnableRequestActive = setupEnableRequestActive,
         cameraGraceRequested = cameraGraceRequested,

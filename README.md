@@ -100,7 +100,6 @@ operation allowed by the wearer on its own.
 | **[Transit](plugins/transit/)** | Nearby stops and live departures (Transitous/MOTIS), with favourites — and "take me home" guidance and departures Assistant can ask for |
 | **[Lyrics](plugins/lyrics/)** | Time-synced lyrics for whatever is playing on the phone, from Spotify/Musixmatch/Netease/LrcLib |
 | **[Media Deck](plugins/media/)** | Whatever plays on the phone as an activity: cover and scrolling title on its island, Previous / Play-Pause / Next on its launcher card, and a player page with progress; Assistant can ask what is playing and pause it |
-| **[Photos Sync](plugins/photosync/)** | **Deprecated**: the Hi Rokid app now syncs glasses captures to the phone itself. Copied the photos and videos you shoot on the glasses into the phone gallery |
 | **[Patcher](plugins/patcher/)** | Phone-only APK patching for YouTube and Reddit (Preview), with both guided setups in Patcher. Runs locally and returns verified output to the hub for installation |
 | **[Wireless ADB](plugins/wireless-adb/)** | Enables Android's real wireless debugging service and creates a short-lived pairing command, so a trusted computer can connect to the glasses over the LAN without a cable or Settings automation |
 | **[Tasker](plugins/tasker/)** | Your named Tasker tasks on the HUD — swipe, tap, and the phone runs the automation. The glasses are the remote, Tasker does the work |
@@ -240,7 +239,7 @@ Store.
 
 - **Nothing is granted by installation.** Any APK may ask for bus access, but
   every capability (`surfaces`, `ink_surface`, `http_proxy`, `microphone`,
-  `stt`, `tts`, `camera`, `mediasync`, `assistant`, `wireless_debugging`,
+  `stt`, `tts`, `camera`, `assistant`, `wireless_debugging`,
   `skills_provider`, `skills_client`) is granted per plugin by the user, keyed
   to package, plugin id and signing certificate. Each skill operation needs one
   more approval per caller, and a changed operation starts disabled again.

@@ -70,7 +70,7 @@ page, and none of its pages or its activity card gets the hub's `Open app`.
 Older glasses do not list it; see [Pages](#pages).
 
 Plugin IDs use `[a-z][a-z0-9._-]{2,63}`. Requested capabilities are `surfaces`,
-`ink_surface`, `http_proxy`, `microphone`, `stt`, `tts`, `camera`, `mediasync`,
+`ink_surface`, `http_proxy`, `microphone`, `stt`, `tts`, `camera`,
 `assistant`, and `wireless_debugging`. The skills grants, `skills_provider` and
 `skills_client`, are requested through their own metadata keys instead (§3.6).
 `ink_surface` is distinct from `surfaces`:

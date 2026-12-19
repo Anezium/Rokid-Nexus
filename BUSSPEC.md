@@ -42,7 +42,7 @@ Round A/API v1 and API v2 details are retained only in the historical appendix.
 | `:glasses-hub` | app | `com.anezium.rokidbus.glasses` | a11y anchor, CXR-S owner, SPP server, AIDL server, supervisor |
 | `:phone-client-probe` | app | `com.anezium.rokidbus.phoneprobe` | sample client using `:bus-client` |
 | `:glasses-client-probe` | app | `com.anezium.rokidbus.clientprobe` | sample client using `:bus-client` |
-| `:plugin-assistant`, `:plugin-relay`, `:plugin-tasker`, `:plugin-feeds`, `:plugin-lens`, `:plugin-transit`, `:plugin-lyrics`, `:plugin-media`, `:plugin-photosync`, `:plugin-wireless-adb`, `:plugin-sample` | apps | `com.anezium.rokidbus.plugin.*` | external headless plugin APKs built on `:bus-client` (sources under `plugins/` and `plugin-feeds/`) |
+| `:plugin-assistant`, `:plugin-relay`, `:plugin-tasker`, `:plugin-feeds`, `:plugin-lens`, `:plugin-transit`, `:plugin-lyrics`, `:plugin-media`, `:plugin-wireless-adb`, `:plugin-sample` | apps | `com.anezium.rokidbus.plugin.*` | external headless plugin APKs built on `:bus-client` (sources under `plugins/` and `plugin-feeds/`) |
 
 ## Wire envelope and binary frames
 
@@ -142,7 +142,7 @@ without reading commands. An old phone therefore retains only the existing CXR
 path; a new phone connecting to old glasses likewise never sends legacy SPP
 frames. Small JSON can still use CXR; binary and large JSON require authenticated
 SPP and return `NO_DATA_PLANE` until first key delivery and authentication. This
-includes media sync and Wireless ADB data-plane traffic. Existing CXR delivery
+includes Files and Wireless ADB data-plane traffic. Existing CXR delivery
 limitations still apply.
 
 ### Mutual handshake
@@ -243,7 +243,7 @@ Descriptor metadata keys are `com.anezium.rokidbus.plugin.ID`,
 `.SETTINGS_ACTIVITY`, and `.LAUNCHABLE`, plus the optional `.SKILLS` and
 `.SKILLS_CLIENT` keys that request the skills grants (see *Skills v1*). Plugin IDs match
 `[a-z][a-z0-9._-]{2,63}`. Capability values are `surfaces`, `ink_surface`,
-`microphone`, `stt`, `tts`, `http_proxy`, `camera`, `mediasync`, `assistant`,
+`microphone`, `stt`, `tts`, `http_proxy`, `camera`, `assistant`,
 and `wireless_debugging`; unknown values invalidate the
 descriptor. Current hubs also know `skills_provider` and `skills_client`,
 which plugins request through the skills keys instead, so that older hubs
@@ -3028,145 +3028,12 @@ startup path instead of standing up a Wi-Fi Direct group that would only be
 torn down). Grant, package, and link changes recompute the bits. Bit `1` is
 retired and is no longer advertised by either hub.
 
-## Photo sync contract (`/mediasync/*`)
+## Retired photo sync protocol
 
-Photo sync copies the captures the native camera button writes to the glasses'
-`/sdcard/DCIM/Camera` into the phone gallery, under `Download/Hi Rokid/` with the
-original filenames (the same MediaStore bucket Hi Rokid's own manual imports land
-in). Every `/mediasync/...` path is protected: it requires an approved, enabled
-`mediasync` grant, and the grant is also the *consent* — the hub engine stays
-dormant until at least one approved plugin holds it.
-
-**Transport: the Bluetooth bus itself.** Bytes ride in `BusEnvelope.binary`, the
-same SPP binary frame the HUD image channel uses, so there is no separate data
-plane to negotiate and photo sync needs no Wi-Fi at all. Measured ceiling is
-~64 KiB per ~180 ms (~0.36 MB/s): a photo takes 4-5 s, a video minutes. That is
-the deliberate trade — photo sync is a passive, charge-anchored background
-feature, so it may be slow, but it must never be fragile and must never crowd out
-whatever else the link is carrying. (The Wi-Fi Direct transport v1 started with
-was abandoned; the hardware findings are preserved at the end of this section.)
-
-Plugin-facing paths:
-
-| Path | Direction | Payload |
-|---|---|---|
-| `/mediasync/status` | hub → plugin (receive-only) | `MediaSyncStatusContract`: `state` (`idle`/`preparing`/`transferring`), optional `blocker`, `syncMode`, `deleteAfterSync`, `progress`, `history` (≤ 8 runs), `syncedTotal`, optional `deletionSupported` |
-| `/mediasync/settings` | plugin → hub | partial update `{version, syncMode?, deleteAfterSync?}`; an empty request is a refresh, answered with a `/mediasync/status` push |
-| `/mediasync/now` | plugin → hub | `{version}`; relays a manual trigger to the glasses |
-
-Hub-to-hub paths, rejected outright when a plugin tries to originate them
-(`isHubOnlyMediaSyncPath`): `/mediasync/config` (phone → glasses: `syncMode` and
-`consented`), `/mediasync/config/request` (glasses → phone), `/mediasync/trigger`
-(phone → glasses), `/mediasync/state` (glasses → phone), and the data plane under
-`/mediasync/xfer/…`.
-
-**Sync modes.** `syncMode` is one of `always` (auto whenever the link is up and
-captures are pending), `charging` (auto only while the glasses charge — the
-default) and `manual` (no auto triggers). "Sync now" works in every mode, at any
-time. Triggers are evaluated glasses-side as one pure policy
-(`MediaSyncTriggerPolicy`): charging edge, bus connect, **new capture** (a
-debounced `FileObserver` on the capture directory), or manual — each gated on a
-non-empty stable catalog, no live camera session, and glasses storage access.
-
-A capture only enters the catalog once two scans at least 3 s apart agree on its
-size and mtime *and* the mtime is at least 5 s old, so an in-progress video
-recording can never be transferred.
-
-**The data plane** (`/mediasync/xfer/…`, `MediaSyncTransferContract`): the phone
-pulls. It asks for the catalog, diffs it against its ledger, then requests one
-file at a time **with the byte offset it already holds**, and acks each file only
-after the bytes are staged, hashed against the trailing whole-file SHA-256 and
-published out of `IS_PENDING`. Partial files are staged in the hub's private
-storage rather than into the pending MediaStore row — the staged file's length
-*is* the resume offset, so there is no second bookkeeping to drift, and a
-multi-minute video survives interruption instead of restarting.
-
-**The politeness layer** is the heart of the feature, because the link is shared:
-
-- Chunks are 32 KiB (half the image channel's proven 64 KiB), which halves how
-  long any other message can sit behind ours, for ~0.4% header overhead.
-- **Windowed acks, because the transport acknowledges too early.**
-  `SppServerManager.send` returns once the frame reaches the socket, not once it
-  reaches the air — measured on device as a ~41 ms enqueue cadence against a
-  ~90 ms wire time per chunk. The kernel queue therefore ran several chunks deep,
-  which broke two things at once: `FILE_END` (control channel) overtook chunks
-  still queued on SPP so the receiver verified a short file, and the politeness
-  layer was pacing *enqueues* while the radio kept draining a backlog for seconds
-  after a yield or an abort. The receiver now acks its staged offset every 2
-  chunks (`/mediasync/xfer/file/progress`), the sender may run at most
-  `ACK_WINDOW_BYTES` (128 KiB, four chunks ≈ 360 ms of air time) ahead of the
-  last ack, and **`FILE_END` is sent only once the whole file is acked** — so
-  `staged == expected` holds before the terminator is even written, and the
-  staged/expected log line at verification is an invariant check rather than a
-  diagnostic. Ordering guarantees per message type are documented in
-  `MediaSyncTransferContract`.
-- Before every chunk, `MediaSyncPolitenessPolicy` is consulted: a live camera
-  session aborts the session outright, a dropped link ends it, foreign traffic
-  seen in the last 400 ms yields for 1.5 s, and otherwise a chunk goes out
-  followed by a 40 ms idle gap. "Foreign" is every envelope crossing the link in
-  either direction whose path is not `/mediasync/xfer/…`, tracked by
-  `MediaSyncTrafficMonitor` from both hubs' send and receive paths.
-- Everything a pause interrupts is resumable, and status pushes are themselves
-  throttled (per file, otherwise at most every 2 s) so reporting never floods the
-  link the transfer is being careful with.
-
-Delete-after-sync is opt-in and off by default. The phone carries the flag in
-each file ack; the glasses attempt `File.delete()`, then a MediaStore delete,
-then the command bridge, and report `deleted`, `already_gone`, `not_permitted` or
-`failed`. The first two routes are refused on this hardware — the capture belongs
-to the camera app and scoped storage yields only to an all-files grant or an
-interactive consent dialog a headless hub has no screen for — so the bridge's
-`delete_capture` is what actually removes the file: a shell-uid process may, and
-the name is re-validated there against a fixed capture directory rather than
-trusted. When the bridge is absent the outcome stays the honest `not_permitted`,
-which surfaces as `deletionSupported: false` in the status rather than being
-silently swallowed. Adding another privileged command follows the recipe in
-`docs/SELF_ARM_ONBOARDING.md`.
-
-Because the `:camera` process can die without ever sending `closed`, the main
-process reconciles a stale session lazily: the moment a sync would skip with
-`camera_active` it checks whether a `:camera` process actually exists and, only
-if it provably does not, releases the flag and re-evaluates. An unreadable
-process list counts as "still alive" — an unknown answer must never cancel a real
-camera session.
-
-A glasses hub restart wipes its in-memory consent while the CXR transport keeps
-running, so the phone would see no edge on which to re-push it. The glasses
-therefore ask (`/mediasync/config/request`) on engine start and on every link-up,
-and the phone also re-pushes config whenever the glasses re-announce
-`/system/hub/capabilities`. Fail-closed throughout: no consent, no sync.
-
-### Wi-Fi Direct on this hardware — findings (not used by photo sync v1)
-
-Photo sync originally moved bytes over an app-owned Wi-Fi Direct group, and that
-transport was abandoned after three stacked ROM landmines. None of this affects
-photo sync any more, but it will bite any future P2P feature on these glasses:
-
-1. **Config-based `createGroup` is rejected** (caller-chosen SSID/passphrase),
-   `reason=0`. The camera link only ever works here through the no-config
-   `createGroup(channel, listener)` overload, taking framework-generated
-   credentials. Any P2P feature needs that fallback, not just the builder.
-2. **The P2P framework powers up lazily and drops when idle.** It came up ~288 ms
-   *after* station Wi-Fi in measurement, and `createGroup` into
-   `P2pDisabledState` returns `reason=0` even with station Wi-Fi on, location on
-   and no existing group. Creation must be gated on the
-   `WIFI_P2P_STATE_CHANGED_ACTION` → `WIFI_P2P_STATE_ENABLED` broadcast, never on
-   `isWifiEnabled`.
-3. **Background callers need the location appop, not just the permission.**
-   `FINE_LOCATION` granted is not enough: the appop mode is `foreground`, so
-   `WifiP2pService` rejects `createGroup` from a background process with generic
-   `ERROR`. Confirmed by the same call succeeding with the hub's activity in the
-   foreground, and by `appops get FINE_LOCATION` showing a `rejectTime` matching
-   the failures. The camera link never hit this because `CameraActivity` is always
-   foreground while it creates its group. `appops set <pkg> FINE_LOCATION allow`
-   (plus `COARSE_LOCATION`) is the lever.
-4. Even with all three addressed, a final probe still returned `reason=2` (BUSY).
-
-Because framework-generated SSIDs make prefix-based ownership meaningless, such a
-feature must also never remove a group it did not create — the camera link's
-parked group (kept ~40 s so warm reopens cost 1.4 s instead of 5-7 s) is
-indistinguishable from a stranger's.
-
+The `/mediasync` namespace and `mediasync` capability remain reserved for
+compatibility with older clients. Both hubs discard this traffic, including
+requests from previously approved senders. Use Hi Rokid for capture sync.
+Files uses its own routes and continues to share the window policy.
 
 ## Wireless ADB control v1
 
@@ -3966,7 +3833,7 @@ MANAGE_EXTERNAL_STORAGE allow`); when that is unavailable they open Android's
 own switch for the wearer and answer `needsWearer: true`. Self-arm grants the same
 appop best effort.
 
-Transfers use the photo-sync discipline: the receiver acknowledges what it has
+The receiver acknowledges what it has
 durably written, the sender stays within a 128 KiB window, and the terminator is
 sent only after every byte is acknowledged, because control JSON and binary
 chunks ride different transports. A chunk at any offset other than the next

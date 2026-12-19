@@ -95,7 +95,6 @@ class DisplayStandbyPolicyTest {
             conditions(ttsUtteranceActive = true),
         )
         assertBlocked(DisplayStandbyRefusal.SETUP_FLOW_ACTIVE, conditions(setupFlowActive = true))
-        assertBlocked(DisplayStandbyRefusal.MEDIA_SYNC_ACTIVE, conditions(mediaSyncActive = true))
     }
 
     @Test
@@ -216,7 +215,6 @@ class DisplayStandbyPolicyTest {
         speechCaptureActive = mask hasGate 6,
         ttsUtteranceActive = mask hasGate 7,
         setupFlowActive = mask hasGate 8,
-        mediaSyncActive = mask hasGate 9,
         topWindow = topWindow,
     )
 
@@ -248,7 +246,6 @@ class DisplayStandbyPolicyTest {
         speechCaptureActive: Boolean = false,
         ttsUtteranceActive: Boolean = false,
         setupFlowActive: Boolean = false,
-        mediaSyncActive: Boolean = false,
     ): DisplayStandbyConditions = DisplayStandbyConditions(
         interactiveState = interactiveState,
         chargingState = chargingState,
@@ -262,11 +259,10 @@ class DisplayStandbyPolicyTest {
         speechCaptureActive = speechCaptureActive,
         ttsUtteranceActive = ttsUtteranceActive,
         setupFlowActive = setupFlowActive,
-        mediaSyncActive = mediaSyncActive,
     )
 
     private companion object {
-        const val BOOLEAN_GATE_COUNT = 10
+        const val BOOLEAN_GATE_COUNT = 9
         const val IDLE_WINDOW_MS = 180_000L
         val IDLE_TOP_WINDOWS = setOf(StandbyTopWindow.ROM_HOME, StandbyTopWindow.NEXUS_MAIN)
     }

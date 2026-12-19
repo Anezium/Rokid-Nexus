@@ -629,53 +629,23 @@ adb -s $phone uninstall com.anezium.rokidbus.phoneprobe
 - Deny the `POST_NOTIFICATIONS` runtime permission and confirm the periodic
   checks still run without crashing (notification post is silently skipped).
 
-## Photos Sync v1 on-device validation
+## Hub upgrade and optimized release validation
 
-Nothing below is covered by unit tests; all of it needs both devices. Photo sync
-runs over the Bluetooth bus — **no Wi-Fi is involved at any point**, on either
-device. If a test seems to need Wi-Fi, something is wrong.
+Run on a phone and glasses with matching signing identities. Compare a standard
+build with the same revision built using `-PnexusOptimizeHubs=true`.
 
-- Grant `READ_EXTERNAL_STORAGE` on the glasses (the hub asks on first open of its
-  own screen; `adb shell pm grant com.anezium.rokidbus.glasses
-  android.permission.READ_EXTERNAL_STORAGE` is the shortcut) and confirm the
-  status stops reporting "Allow storage access on the glasses".
-- Install Photos Sync, approve `mediasync` in Plugin access, and confirm the hub
-  only starts syncing after that approval (before it, the glasses log
-  `skip reason=not_consented`).
-- **Photos first**: with a few captures pending and the glasses charging, confirm
-  each lands in `Download/Hi Rokid/` with its original filename, beside Hi
-  Rokid's own imports, at roughly 4-5 s per photo.
-- **Then a video**: confirm it transfers to completion (minutes are expected) and
-  that progress in the plugin advances without flooding — status pushes should be
-  ~1 per file plus one every couple of seconds, not per chunk.
-- **Camera-open-during-sync**: start a video sync, then open the camera. The sync
-  must abort with `camera_active` within a chunk or two, the camera must behave
-  exactly as it does without photo sync, and the next trigger must **resume the
-  video from its offset** (glasses log `resuming name=… offset=…`), not restart
-  it. Verify the same for a mid-transfer link drop (walk out of range).
-- **Charge trigger**: with mode `While charging`, unplug, take a capture (nothing
-  should happen), then plug in and confirm the sync starts on the charging edge.
-- **Modes**: `Always` must sync a capture within a few seconds of taking it while
-  connected and off charge (this is the `FileObserver` trigger, ~2 s debounce
-  plus the stability settling window). `Manual only` must do nothing on any
-  automatic trigger while Sync now still works.
-- Re-trigger with nothing new: the run must end `up_to_date` with no transfer.
-- Delete a synced photo from the phone gallery, sync again: it must NOT come back
-  (the ledger is authoritative, not MediaStore presence).
-- Shoot a video and start a sync while it is still recording: the video must be
-  absent from that session's catalog and appear only in a later one.
-- **Politeness**: during a video sync, use the glasses normally — open a plugin
-  surface, scroll a feed. The HUD must stay responsive; the glasses log should
-  show the transfer yielding rather than the UI stuttering.
-- Enable delete-after-sync and sync one capture: check whether the file is
-  actually gone from `/sdcard/DCIM/Camera`. If the ROM refuses, the settings
-  screen must show the amber "The glasses refused the last delete" line — that is
-  the expected honest outcome, not a bug to hide.
-- Kill the Photos Sync process mid-sync (`am force-stop`): the transfer must keep
-  running (it lives in the hub) and the screen must recover on reopen.
-- **Consent after a glasses hub restart**: force-stop only the glasses hub. When
-  it comes back it must request config and resume working without touching the
-  phone hub (this is what previously needed a phone-side force-stop).
+- With a previously approved Photos Sync APK, confirm neither charging nor a
+  manual request starts a transfer or deletes captures. Verify Hi Rokid sync.
+- Reconnect over CXR and SPP. Open a plugin page, check icons, and transfer a
+  file in both directions. Verify the destination bytes.
+- Start Lens, close it, then repeat with an interrupted camera process.
+  Confirm the hub releases only Wi-Fi it enabled and never interrupts a new
+  session. Check Files after the interruption.
+- Check assistant takeover with the native assistant visible and with Nexus
+  already in front. Exercise audio capture through the privileged bridge.
+- Check plugin discovery, package signature validation, update notifications,
+  and wireless pairing. Inspect device logs for missing classes or resources
+  without recording device identifiers or pairing secrets.
 
 ## Assistant phone calendar validation
 

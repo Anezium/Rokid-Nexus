@@ -109,7 +109,6 @@ import com.example.cxrglobal.callbacks.ICXRLinkCbk
 import com.example.cxrglobal.callbacks.ICustomCmdCbk
 import com.example.cxrglobal.callbacks.IGlassAppCbk
 import com.rokid.cxr.Caps
-import com.anezium.rokidbus.phone.mediasync.MediaSyncCoordinator
 import com.anezium.rokidbus.shared.skills.SkillStatus
 import com.anezium.rokidbus.shared.skills.SkillsContract
 import kotlinx.coroutines.CancellationException
@@ -534,7 +533,6 @@ class BusHubService : Service() {
     private val skillRandom = SecureRandom()
     @Volatile private var skillPrincipalsCache: List<PhonePluginPrincipal>? = null
     private lateinit var pluginGuardianCoordinator: PluginGuardianCoordinator
-    private lateinit var mediaSyncCoordinator: MediaSyncCoordinator
     private lateinit var coreRemoteBridge: PhoneCoreRemoteBridge
     private lateinit var glassesFiles: GlassesFilesController
     private lateinit var repairHotspot: GlassesRepairHotspotBroker
@@ -1356,16 +1354,6 @@ class BusHubService : Service() {
             pageVersion = { entry -> entry.principal?.let { pageProviderFor(it.descriptor.id)?.descriptor?.pageSessionVersion } ?: 0 },
             pagesOnlyEntries = ::pagesOnlyEntriesListed,
         )
-        mediaSyncCoordinator = MediaSyncCoordinator(
-            context = applicationContext,
-            sendToGlasses = { path, payload ->
-                sendRemote(BusEnvelope(path = path, payload = payload)) == null
-            },
-            // Nothing photo sync sends from the phone is bulky; only the glasses stream bytes.
-            publishStatus = ::publishMediaSyncStatus,
-            logger = ::log,
-        )
-        refreshMediaSyncConsent()
         registerPluginPackageReceiver()
         registerWifiStateReceiver()
         phoneBatteryReporter = PhoneBatteryReporter(
@@ -1583,7 +1571,6 @@ class BusHubService : Service() {
         inkRouter.close()
         if (::cameraCompanionController.isInitialized) cameraCompanionController.close()
         skillsExecutor.shutdown()
-        if (::mediaSyncCoordinator.isInitialized) mediaSyncCoordinator.close()
         synchronized(phoneAssistedPairingLock) { activePhoneAssistedPairing = null }
         manualPairingEngineSubscription?.close()
         manualPairingEngineSubscription = null
@@ -1622,7 +1609,7 @@ class BusHubService : Service() {
         }
         if (!protectedPathAllowed(envelope.path, senderUid, sender.principal)) {
             val code = if (BusPaths.isProtectedMediaSyncPath(envelope.path)) {
-                "PROTECTED_MEDIASYNC_PATH"
+                "MEDIA_SYNC_RETIRED"
             } else {
                 "PROTECTED_CAMERA_PATH"
             }
@@ -1962,13 +1949,8 @@ class BusHubService : Service() {
                 advertised.pageSessionVersion,
                 GlassesHubCapabilitiesContract.negotiatedLauncherInteractiveVersion(advertised),
             )
-            // The glasses re-announce on every transport-up, including after a hub restart that
-            // wiped their photo-sync consent. Re-push it on the same edge.
-            if (::mediaSyncCoordinator.isInitialized) {
-                executor.execute { mediaSyncCoordinator.onLinkUp() }
-            }
             // The glasses persist the boot-repair switch, but a reinstall or a toggle flipped
-            // while the link was down leaves them stale; ride the same edge the consent does.
+            // while the link was down leaves them stale. Reapply on each link-up.
             executor.execute { pushGlassesRepairConfig() }
             return
         }
@@ -2033,10 +2015,7 @@ class BusHubService : Service() {
             return
         }
         if (handleManualSelfArmResponse(envelope)) return
-        if (::mediaSyncCoordinator.isInitialized && handleMediaSyncRemote(envelope)) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
-            return
-        }
+        if (BusPaths.isProtectedMediaSyncPath(envelope.path)) return
         if (::cameraCompanionController.isInitialized &&
             cameraCompanionController.onRemoteEnvelope(envelope)
         ) {
@@ -2295,14 +2274,6 @@ class BusHubService : Service() {
             BusPaths.CAMERA_SNAPSHOT_REQUEST -> {
                 if (replyRemote || principal == null) return false
                 requestCameraSnapshot(envelope, principal)
-            }
-            BusPaths.MEDIA_SYNC_SETTINGS -> executor.execute {
-                if (::mediaSyncCoordinator.isInitialized) {
-                    mediaSyncCoordinator.applySettings(envelope.payload)
-                }
-            }
-            BusPaths.MEDIA_SYNC_NOW -> executor.execute {
-                if (::mediaSyncCoordinator.isInitialized) mediaSyncCoordinator.requestSyncNow()
             }
             BusPaths.WIRELESS_ADB_REQUEST -> {
                 if (replyRemote || principal == null) return false
@@ -2754,7 +2725,6 @@ class BusHubService : Service() {
                 envelope.path,
                 registration.uid,
                 registration.principal,
-                ProtectedPathDirection.RECEIVE,
             )
         ) return false
         val addressed = registration.principal
@@ -2774,79 +2744,12 @@ class BusHubService : Service() {
         path: String,
         uid: Int,
         principal: PhonePluginPrincipal?,
-        direction: ProtectedPathDirection = ProtectedPathDirection.SEND,
     ): Boolean = ProtectedPathAccessPolicy.isAllowed(
         path = path,
         isHubUid = uid == Process.myUid(),
         principal = principal,
         grantState = principal?.let(pluginGrantStore::stateFor),
-        direction = direction,
     )
-
-    /**
-     * Photo-sync status, delivered one registration at a time.
-     *
-     * The plugin SDK drops any message whose payload lacks its own pluginId, so a single broadcast
-     * copy was swallowed before it ever reached the settings screen — the screen sat on
-     * "Connecting to Rokid Nexus" forever while the hub synced perfectly. Stamping each recipient's
-     * id in is what makes status visible; [registrationMatches] still decides who may receive it.
-     */
-    private fun publishMediaSyncStatus(payload: JSONObject) {
-        registrations.forEach { registration ->
-            val pluginId = registration.principal?.descriptor?.id ?: return@forEach
-            val stamped = runCatching { JSONObject(payload.toString()).put("pluginId", pluginId) }
-                .getOrNull() ?: return@forEach
-            deliverLocal(
-                BusEnvelope(path = BusPaths.MEDIA_SYNC_STATUS, payload = stamped),
-                targetBinder = registration.callbackBinder,
-            )
-        }
-    }
-
-    /** Hub-to-hub photo-sync traffic: engine state, the config request, and the data plane. */
-    private fun handleMediaSyncRemote(envelope: BusEnvelope): Boolean = when {
-        envelope.path == BusPaths.MEDIA_SYNC_STATE -> {
-            executor.execute { mediaSyncCoordinator.onGlassesState(envelope.payload) }
-            true
-        }
-        envelope.path == BusPaths.MEDIA_SYNC_CONFIG_REQUEST -> {
-            // A restarted glasses hub has lost its consent and the transport never bounced, so
-            // nothing would have re-pushed it. Answer instead of leaving it dormant.
-            executor.execute { mediaSyncCoordinator.onLinkUp() }
-            true
-        }
-        BusPaths.isMediaSyncTransferPath(envelope.path) -> {
-            // Deliberately NOT `executor`: that is a cached thread pool, and dispatching an
-            // ordered byte stream onto it lets chunks race each other into the staging file.
-            // Every chunk still lands exactly once, so lengths stay right while content is
-            // scrambled - which is precisely how this failed on device. The coordinator owns a
-            // single-threaded data plane; handing it envelopes from this one reader thread is
-            // what preserves wire order.
-            mediaSyncCoordinator.onTransferEnvelope(
-                envelope.path,
-                envelope.payload,
-                envelope.binary,
-            )
-            true
-        }
-        else -> false
-    }
-
-    /**
-     * Photo sync stays dormant until the wearer approves a `mediasync` plugin: the capability
-     * grant is the consent, so the hub never moves private captures on its own initiative.
-     */
-    private fun refreshMediaSyncConsent() {
-        if (!::mediaSyncCoordinator.isInitialized || !::pluginGrantReconciler.isInitialized) return
-        val consented = runCatching {
-            pluginGrantReconciler.reconcile().validPrincipals.any { principal ->
-                val state = pluginGrantStore.stateFor(principal)
-                state is PluginGrantState.Approved &&
-                    PluginCapability.MEDIA_SYNC in state.capabilities
-            }
-        }.getOrDefault(false)
-        mediaSyncCoordinator.onConsentChanged(consented)
-    }
 
     private fun handleLocalTts(
         envelope: BusEnvelope,
@@ -3115,7 +3018,6 @@ class BusHubService : Service() {
             skillsExecutor.execute { skillsCoordinator.onAuthorizationChanged(key) }
         }
         cameraConsumerReadiness.recompute()
-        refreshMediaSyncConsent()
         notifyLinkState()
     }
 
@@ -3159,7 +3061,6 @@ class BusHubService : Service() {
         }
         handleSideloadNotification(packageName, action, replacing, reconciliation.candidates)
         cameraConsumerReadiness.recompute()
-        refreshMediaSyncConsent()
         // Keyed by owner id, not by registration: the pin's owner is usually dormant by
         // the time it is uninstalled, so there is no binder left to notice it going away.
         pinRouter.ownerPluginId()?.let { owner ->
@@ -5631,7 +5532,6 @@ class BusHubService : Service() {
             cameraCompanionController.onLinkLost()
         }
         if (state and (LinkStateBits.CXR_CONTROL_UP or LinkStateBits.SPP_DATA_UP) == 0) {
-            if (::mediaSyncCoordinator.isInitialized) mediaSyncCoordinator.onLinkLost()
             remoteImageSurfaceVersion = 0
             remoteInkSurfaceVersion = 0
             remoteMaxImageBytes = 0
@@ -5657,12 +5557,6 @@ class BusHubService : Service() {
         // Page support is a property of this connection: losing it ends every page and a
         // reconnect renegotiates it; losing SPP alone ends only the pages that needed it.
         pageBroker.onLinkState(previousTransportState, state)
-        if (::mediaSyncCoordinator.isInitialized &&
-            state and LinkStateBits.CXR_CONTROL_UP != 0 &&
-            previousTransportState and LinkStateBits.CXR_CONTROL_UP == 0
-        ) {
-            mediaSyncCoordinator.onLinkUp()
-        }
         updateStatusNotification(state)
         registrations.forEach { registration ->
             runCatching { registration.callback.onLinkState(state) }

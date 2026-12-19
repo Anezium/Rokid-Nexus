@@ -69,43 +69,22 @@ class CameraSessionTrackerTest {
     }
 
     @Test
-    fun `a camera-blocked sync recovers when the camera process is gone`() {
-        assertTrue(
-            CameraSessionLivenessPolicy.shouldResetTracker(
-                MediaSyncSkipReason.CAMERA_ACTIVE,
-                cameraProcessAlive = false,
-            ),
-        )
-    }
-
-    @Test
-    fun `a live camera process keeps its session`() {
-        assertFalse(
-            CameraSessionLivenessPolicy.shouldResetTracker(
-                MediaSyncSkipReason.CAMERA_ACTIVE,
-                cameraProcessAlive = true,
-            ),
-        )
-    }
-
-    @Test
-    fun `an unreadable process list never cancels a session`() {
-        assertFalse(
-            CameraSessionLivenessPolicy.shouldResetTracker(
-                MediaSyncSkipReason.CAMERA_ACTIVE,
-                cameraProcessAlive = null,
-            ),
-        )
-    }
-
-    @Test
-    fun `other skip reasons never touch the tracker`() {
-        MediaSyncSkipReason.entries
-            .filter { it != MediaSyncSkipReason.CAMERA_ACTIVE }
-            .forEach { reason ->
-                assertFalse(
-                    CameraSessionLivenessPolicy.shouldResetTracker(reason, cameraProcessAlive = false),
-                )
-            }
+    fun recoverOnlyTheObservedSessionWhenTheProcessIsKnownToBeGone() {
+        val edges = mutableListOf<Boolean>()
+        val tracker = CameraSessionTracker { edges.add(it) }
+        tracker.onSessionState("s1", "opened")
+        tracker.recoverIfGone { null }
+        tracker.recoverIfGone { true }
+        tracker.recoverIfGone { error("Unavailable") }
+        assertTrue(tracker.isActive())
+        tracker.recoverIfGone {
+            tracker.onSessionState("s2", "opened")
+            false
+        }
+        assertTrue(tracker.isActive())
+        tracker.recoverIfGone { false }
+        tracker.recoverIfGone { error("No active session") }
+        assertFalse(tracker.isActive())
+        assertEquals(listOf(true, false), edges)
     }
 }
