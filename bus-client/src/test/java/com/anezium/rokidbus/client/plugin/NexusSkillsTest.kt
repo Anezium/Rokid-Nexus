@@ -21,24 +21,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexusSkillsTest {
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        val sends = mutableListOf<Pair<String, JSONObject>>()
-        val sendIds = mutableListOf<String>()
-        override fun connect(listener: NexusPluginTransport.Listener) {
-            this.listener = listener
-        }
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += path to JSONObject(payload.toString())
-            sendIds += id
-            return true
-        }
-        override fun sendBinary(path: String, id: String, payload: JSONObject, data: ByteArray) = true
-        override fun capabilities(): Int = 0
-        override fun approvedCapabilities(): String? = null
-        override fun close() = Unit
-    }
-
     private class Callbacks : NexusPluginCallbacks {
         val invocations = mutableListOf<NexusSkillInvocation>()
         val cancelled = mutableListOf<String>()
@@ -68,8 +50,8 @@ class NexusSkillsTest {
     private fun fixture(
         capabilities: String,
         skillsVersion: Int? = SkillsContract.VERSION,
-    ): Triple<NexusPluginClient, FakeTransport, Callbacks> {
-        val transport = FakeTransport()
+    ): Triple<NexusPluginClient, RecordingPluginTransport, Callbacks> {
+        val transport = RecordingPluginTransport()
         val callbacks = Callbacks()
         val client = NexusPluginClient("transit", callbacks, transport) { 1_000L }
         client.connect()
@@ -82,11 +64,11 @@ class NexusSkillsTest {
         return Triple(client, transport, callbacks)
     }
 
-    private fun deliver(transport: FakeTransport, path: String, payload: JSONObject) {
+    private fun deliver(transport: RecordingPluginTransport, path: String, payload: JSONObject) {
         transport.listener.onMessage(path, "event-${eventCounter++}", payload)
     }
 
-    private fun invoke(transport: FakeTransport, invocationId: String = "inv_00000001", pluginId: String = "transit") {
+    private fun invoke(transport: RecordingPluginTransport, invocationId: String = "inv_00000001", pluginId: String = "transit") {
         deliver(
             transport,
             BusPaths.SKILLS_PROVIDER_INVOKE,

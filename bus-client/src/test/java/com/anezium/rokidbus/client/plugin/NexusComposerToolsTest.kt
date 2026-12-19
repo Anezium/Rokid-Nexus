@@ -26,23 +26,6 @@ import java.util.Base64
 
 /** The SDK side of launcher bundle v5: composer tools on the wire, and the open that names its tool. */
 class NexusComposerToolsTest {
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        val sends = mutableListOf<Pair<String, JSONObject>>()
-        override fun connect(listener: NexusPluginTransport.Listener) {
-            this.listener = listener
-        }
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += path to JSONObject(payload.toString())
-            return true
-        }
-        override fun sendImmediate(path: String, id: String, payload: JSONObject) = send(path, id, payload)
-        override fun sendBinary(path: String, id: String, payload: JSONObject, data: ByteArray) = true
-        override fun capabilities(): Int = 0
-        override fun approvedCapabilities(): String? = null
-        override fun close() = Unit
-    }
-
     private inner class Provider : NexusPluginCallbacks {
         val opens = mutableListOf<Pair<String, ComposerToolContext?>>()
         var page: NexusPage = thread()
@@ -59,7 +42,7 @@ class NexusComposerToolsTest {
 
     // Declared before the provider, whose first page already carries it.
     private val thumb = LauncherArtwork(8, 8, Base64.getEncoder().encodeToString(ByteArray(8) { 0x55 }))
-    private val transport = FakeTransport()
+    private val transport = RecordingPluginTransport(acceptImmediate = true)
     private val provider = Provider()
     private val client = NexusPluginClient("meta", provider, transport) { 1_000L }
     private var nextEvent = 0

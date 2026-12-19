@@ -19,23 +19,6 @@ import java.util.Base64
 
 /** The SDK side of launcher bundle v7: a row's own icon reaches the wire only where the pair draws it. */
 class NexusRowIconsTest {
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        val sends = mutableListOf<Pair<String, JSONObject>>()
-        override fun connect(listener: NexusPluginTransport.Listener) {
-            this.listener = listener
-        }
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += path to JSONObject(payload.toString())
-            return true
-        }
-        override fun sendImmediate(path: String, id: String, payload: JSONObject) = send(path, id, payload)
-        override fun sendBinary(path: String, id: String, payload: JSONObject, data: ByteArray) = true
-        override fun capabilities(): Int = 0
-        override fun approvedCapabilities(): String? = null
-        override fun close() = Unit
-    }
-
     private inner class Provider : NexusPluginCallbacks {
         override fun onOpen() = Unit
         override fun onClose() = Unit
@@ -46,7 +29,7 @@ class NexusRowIconsTest {
     }
 
     private val mark = LauncherArtwork(16, 16, Base64.getEncoder().encodeToString(ByteArray(32) { 0x3C }))
-    private val transport = FakeTransport()
+    private val transport = RecordingPluginTransport(acceptImmediate = true)
     private val client = NexusPluginClient("meta", Provider(), transport) { 1_000L }
     private var nextEvent = 0
 

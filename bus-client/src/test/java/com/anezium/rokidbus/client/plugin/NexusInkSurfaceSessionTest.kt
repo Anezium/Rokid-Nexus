@@ -16,32 +16,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexusInkSurfaceSessionTest {
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        var featureBits = 0
-        val sends = mutableListOf<Pair<String, JSONObject>>()
-
-        override fun connect(listener: NexusPluginTransport.Listener) {
-            this.listener = listener
-        }
-
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += path to JSONObject(payload.toString())
-            return true
-        }
-
-        override fun sendBinary(
-            path: String,
-            id: String,
-            payload: JSONObject,
-            data: ByteArray,
-        ): Boolean = true
-
-        override fun capabilities(): Int = featureBits
-        override fun approvedCapabilities(): String? = null
-        override fun close() = Unit
-    }
-
     private class RecordingCallbacks : NexusPluginCallbacks {
         val ready = mutableListOf<String>()
         val actions = mutableListOf<Triple<String, String, JSONObject>>()
@@ -162,21 +136,21 @@ class NexusInkSurfaceSessionTest {
         assertEquals(NexusSdkResult.SURFACE_BUSY, callbacks.errors.single().second.single().sdkResult)
     }
 
-    private fun fixture(): Triple<NexusPluginClient, FakeTransport, RecordingCallbacks> {
-        val transport = FakeTransport()
+    private fun fixture(): Triple<NexusPluginClient, RecordingPluginTransport, RecordingCallbacks> {
+        val transport = RecordingPluginTransport()
         val callbacks = RecordingCallbacks()
         val client = NexusPluginClient("hello", callbacks, transport)
         client.connect()
         return Triple(client, transport, callbacks)
     }
 
-    private fun approveInk(transport: FakeTransport) {
+    private fun approveInk(transport: RecordingPluginTransport) {
         transport.featureBits = BusCapabilityBits.INK_SURFACE
         approve(transport, capabilities = "ink_surface")
         transport.listener.onLinkState(LinkStateBits.SPP_DATA_UP)
     }
 
-    private fun approve(transport: FakeTransport, capabilities: String) {
+    private fun approve(transport: RecordingPluginTransport, capabilities: String) {
         transport.listener.onMessage(
             BusPaths.PLUGIN_REGISTRATION,
             "registration-$capabilities",
@@ -188,7 +162,7 @@ class NexusInkSurfaceSessionTest {
     }
 
     private fun event(
-        transport: FakeTransport,
+        transport: RecordingPluginTransport,
         id: String,
         type: String,
         extra: JSONObject = JSONObject(),
