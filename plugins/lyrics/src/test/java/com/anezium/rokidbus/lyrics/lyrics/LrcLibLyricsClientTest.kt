@@ -1,7 +1,6 @@
 package com.anezium.rokidbus.lyrics.lyrics
 
-import com.google.gson.JsonArray
-import com.google.gson.JsonParser
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -48,8 +47,8 @@ class LrcLibLyricsClientTest {
 
         val picked = client.pickSearchCandidate(candidates, request)
 
-        assertEquals("Jolagreen23", picked?.get("artistName")?.asString)
-        assertEquals("23 jours plus tard", picked?.get("albumName")?.asString)
+        assertEquals("Jolagreen23", picked?.optString("artistName"))
+        assertEquals("23 jours plus tard", picked?.optString("albumName"))
     }
 
     @Test
@@ -84,6 +83,13 @@ class LrcLibLyricsClientTest {
         assertNull(picked)
     }
 
-    private fun candidates(rawJson: String): JsonArray =
-        JsonParser.parseString(rawJson).asJsonArray
+    @Test
+    fun onlyOneJsonDocumentMaySatisfyALookup() {
+        assertNull(parseJsonObjectOrNull("""{} {"syncedLyrics":"unexpected"}"""))
+        assertNull(parseJsonArrayOrNull("[] []"))
+        assertEquals(1, parseJsonObjectOrNull("{\"id\":1} \r\n")?.getInt("id"))
+        assertEquals(0, parseJsonArrayOrNull("[]\t")?.length())
+    }
+
+    private fun candidates(rawJson: String): JSONArray = JSONArray(rawJson)
 }

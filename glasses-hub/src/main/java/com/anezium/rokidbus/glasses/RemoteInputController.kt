@@ -1,7 +1,5 @@
 package com.anezium.rokidbus.glasses
 
-import android.os.Handler
-import android.os.Looper
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import java.util.UUID
@@ -15,7 +13,6 @@ import java.util.concurrent.CopyOnWriteArrayList
  * current session and an exact sequence number so retries cannot type a character twice.
  */
 internal object RemoteInputController {
-    private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<(RemoteInputSessionState) -> Unit>()
     private val gate = RemoteInputSessionGate()
 
@@ -210,7 +207,4 @@ internal object RemoteInputController {
         listeners.forEach { listener -> listener(state) }
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
 }

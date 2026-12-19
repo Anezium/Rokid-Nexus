@@ -165,6 +165,7 @@ class LiveParagraphReconciliationTest {
                 listOf(observation("other", left = 300f)),
                 nowMs = 200L + miss * 100L,
             )
+            assertEquals(miss < 2, result.state.anchors.any { it.stableId == stableId })
         }
 
         val revived = reconcile(

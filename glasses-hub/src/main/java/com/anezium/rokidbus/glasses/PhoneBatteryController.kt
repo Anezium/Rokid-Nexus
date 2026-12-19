@@ -1,7 +1,5 @@
 package com.anezium.rokidbus.glasses
 
-import android.os.Handler
-import android.os.Looper
 import com.anezium.rokidbus.shared.BusEnvelope
 import com.anezium.rokidbus.shared.BusPaths
 import com.anezium.rokidbus.shared.PhoneBatteryContract
@@ -22,7 +20,6 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 internal object PhoneBatteryController {
 
-    private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private var latestSeq = Long.MIN_VALUE
     private var current: PhoneBatteryContract.Reading? = null
@@ -58,7 +55,4 @@ internal object PhoneBatteryController {
         }
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
 }

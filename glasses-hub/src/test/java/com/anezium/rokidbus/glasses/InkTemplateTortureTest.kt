@@ -1,6 +1,9 @@
 package com.anezium.rokidbus.glasses
 
 import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -8,6 +11,7 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import com.anezium.rokidbus.ink.InkEngine
 import com.anezium.rokidbus.ink.InkSource
+import com.anezium.rokidbus.ink.RenderNode
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -110,6 +114,39 @@ class InkTemplateTortureTest {
         )
         put("legend", items(4) { JSONObject().put("label", text(16)) })
         put("caption", text(40))
+    }
+
+    @Test
+    fun `a reused canvas starts each frame with fresh paint, paths and gradients`() {
+        val palette = InkColorPalette(Color.GREEN, Color.WHITE, Color.GRAY, Color.DKGRAY, Color.RED, Color.BLACK)
+        fun view() = InkNxCanvasView(activity.get(), palette, InkFrameGate()).apply { layout(0, 0, 24, 8) }
+        fun command(name: String, vararg args: Any) = mapOf("name" to name, "args" to args.toList())
+        fun draw(view: InkNxCanvasView, vararg commands: Map<String, Any>): Bitmap {
+            view.updateNode(RenderNode("canvas", "nx-canvas", attributes = mapOf("commands" to commands.toList())))
+            return Bitmap.createBitmap(24, 8, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+
+        val reused = view()
+        val first = draw(
+            reused,
+            command("createLinearGradient", 0, 0, 24, 0) + ("id" to "danger"),
+            command("fillStyle", "danger"),
+            command("rect", 16, 0, 8, 8),
+            command("fill"),
+        )
+        assertTrue(first.getPixel(20, 4) != Color.BLACK)
+        fun nextFrame(target: InkNxCanvasView) = draw(
+            target,
+            command("fill"),
+            command("fillRect", 0, 0, 8, 8),
+            command("fillStyle", "danger"),
+            command("fillRect", 8, 0, 8, 8),
+        )
+        val second = nextFrame(reused)
+        assertTrue(second.sameAs(nextFrame(view())))
+        assertTrue(second.getPixel(4, 4) == Color.GREEN)
+        assertTrue(second.getPixel(12, 4) == Color.RED)
+        assertTrue(second.getPixel(20, 4) == Color.BLACK)
     }
 
     private fun check(template: String, fits: Boolean, data: JSONObject.() -> Unit) {

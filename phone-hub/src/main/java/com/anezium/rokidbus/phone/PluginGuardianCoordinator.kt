@@ -66,12 +66,6 @@ internal class PluginGuardianCoordinator(
         }
     }
 
-    fun refreshEligibility() {
-        dispatch {
-            reconcileTargets(allowNewBindings = lifetimePolicy.isLinkUp)
-        }
-    }
-
     fun close() {
         if (closed) return
         closed = true

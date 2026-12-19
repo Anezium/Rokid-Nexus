@@ -345,9 +345,11 @@ class RegistryClient(
             }
         }
 
+        private val LOWER_SHA256 = Regex("[0-9a-f]{64}")
+
         private fun JSONObject.requiredSha256(key: String, path: String): String {
             val value = requiredString(key, path).lowercase()
-            if (!value.matches(Regex("[0-9a-f]{64}"))) {
+            if (!LOWER_SHA256.matches(value)) {
                 throw RegistryParseException("$path.$key is not a SHA-256 digest")
             }
             return value
@@ -355,7 +357,7 @@ class RegistryClient(
 
         private fun JSONObject.requiredLowercaseSha256(key: String, path: String): String {
             val value = requiredString(key, path)
-            if (!value.matches(Regex("[0-9a-f]{64}"))) {
+            if (!LOWER_SHA256.matches(value)) {
                 throw RegistryParseException("$path.$key is not a lowercase SHA-256 digest")
             }
             return value

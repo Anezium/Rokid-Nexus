@@ -16,38 +16,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexusActivityTest {
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        var featureBits = 0
-        val sends = mutableListOf<Pair<String, JSONObject>>()
-
-        override fun connect(listener: NexusPluginTransport.Listener) {
-            this.listener = listener
-        }
-
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += path to JSONObject(payload.toString())
-            return true
-        }
-
-        override fun sendBinary(
-            path: String,
-            id: String,
-            payload: JSONObject,
-            data: ByteArray,
-        ): Boolean = true
-
-        override fun capabilities(): Int = featureBits
-
-
-        // Null, so these keep exercising the registration-message path: the direct
-
-        // call is the fast path, not the only one.
-
-        override fun approvedCapabilities(): String? = null
-        override fun close() = Unit
-    }
-
     private class RecordingCallbacks : NexusPluginCallbacks {
         val events = mutableListOf<String>()
 
@@ -69,7 +37,7 @@ class NexusActivityTest {
 
     private data class Fixture(
         val client: NexusPluginClient,
-        val transport: FakeTransport,
+        val transport: RecordingPluginTransport,
         val callbacks: RecordingCallbacks,
     )
 
@@ -510,7 +478,7 @@ class NexusActivityTest {
     }
 
     private fun fixture(): Fixture {
-        val transport = FakeTransport()
+        val transport = RecordingPluginTransport()
         val callbacks = RecordingCallbacks()
         val client = NexusPluginClient("hello", callbacks, transport)
         client.connect()

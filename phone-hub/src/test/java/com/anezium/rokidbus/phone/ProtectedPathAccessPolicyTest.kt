@@ -9,11 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProtectedPathAccessPolicyTest {
-    private class MemoryStorage : PluginGrantStorage {
-        var value: String? = null
-        override fun read(): String? = value
-        override fun write(value: String) { this.value = value }
-    }
 
     private fun principal(
         packageName: String,

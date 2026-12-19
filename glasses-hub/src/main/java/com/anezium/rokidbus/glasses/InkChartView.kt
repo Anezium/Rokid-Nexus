@@ -18,7 +18,16 @@ internal class InkChartView(
     private val palette: InkColorPalette,
 ) : View(context), InkAnimatedLeaf {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = android.graphics.Typeface.MONOSPACE
+        textAlign = Paint.Align.CENTER
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
     private val path = Path()
+    private val areaPath = Path()
+    private val pieOval = RectF()
     private var target = InkChartLogic.parse(emptyMap())
     private var start = target
     private var displayed = target
@@ -80,41 +89,32 @@ internal class InkChartView(
 
     private fun drawTextMarks(canvas: Canvas, geometry: InkChartGeometry) {
         if (geometry.valueLabels.isEmpty() && geometry.axisLabels.isEmpty()) return
-        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = android.graphics.Typeface.MONOSPACE
-            textAlign = Paint.Align.CENTER
-            textSize = (height * 0.11f).coerceIn(12f, 22f)
-        }
-        text.color = palette.text
-        geometry.valueLabels.forEach { mark -> canvas.drawText(mark.text, mark.x, mark.y, text) }
-        text.color = palette.muted
-        text.textSize = (height * 0.095f).coerceIn(11f, 19f)
-        geometry.axisLabels.forEach { mark -> canvas.drawText(mark.text, mark.x, mark.y, text) }
+        textPaint.textSize = (height * 0.11f).coerceIn(12f, 22f)
+        textPaint.color = palette.text
+        geometry.valueLabels.forEach { mark -> canvas.drawText(mark.text, mark.x, mark.y, textPaint) }
+        textPaint.color = palette.muted
+        textPaint.textSize = (height * 0.095f).coerceIn(11f, 19f)
+        geometry.axisLabels.forEach { mark -> canvas.drawText(mark.text, mark.x, mark.y, textPaint) }
     }
 
     private fun drawCartesian(canvas: Canvas, geometry: InkChartGeometry) {
-        geometry.series.forEach { series ->
-            if (series.points.isEmpty()) return@forEach
+        geometry.series.forEachIndexed { seriesIndex, series ->
+            if (series.points.isEmpty()) return@forEachIndexed
             configureSeries(series)
-            buildLinePath(series.points, displayed.series.getOrNull(geometry.series.indexOf(series))?.smooth == true)
+            buildLinePath(series.points, displayed.series.getOrNull(seriesIndex)?.smooth == true)
             if (displayed.type == InkChartType.AREA) {
-                val fill = Paint(paint).apply {
-                    style = Paint.Style.FILL
-                    color = palette.dim
-                    pathEffect = null
-                }
-                val area = Path(path).apply {
-                    lineTo(series.points.last().x, geometry.plotBottom)
-                    lineTo(series.points.first().x, geometry.plotBottom)
-                    close()
-                }
-                canvas.drawPath(area, fill)
+                fillPaint.color = palette.dim
+                areaPath.set(path)
+                areaPath.lineTo(series.points.last().x, geometry.plotBottom)
+                areaPath.lineTo(series.points.first().x, geometry.plotBottom)
+                areaPath.close()
+                canvas.drawPath(areaPath, fillPaint)
             }
             canvas.drawPath(path, paint)
-            series.points.forEach { drawMarker(canvas, it, series.marker, series.strokeWidth + 2f) }
+            series.points.forEach { drawMarker(canvas, it.x, it.y, series.marker, series.strokeWidth + 2f) }
             series.averageY?.let { y ->
                 paint.resetStroke(palette.muted, 1f)
-                paint.pathEffect = DashPathEffect(floatArrayOf(6f, 5f), 0f)
+                paint.pathEffect = AVERAGE_DASH_EFFECT
                 canvas.drawLine(geometry.plotLeft, y, geometry.plotRight, y, paint)
             }
         }
@@ -132,25 +132,25 @@ internal class InkChartView(
                 val baseline = geometry.plotBottom
                 paint.style = Paint.Style.STROKE
                 canvas.drawRect(left, min(point.y, baseline), left + barWidth, baseline, paint)
-                drawMarker(canvas, InkChartCoordinate(left + barWidth / 2f, point.y), series.marker, series.strokeWidth + 2f)
+                drawMarker(canvas, left + barWidth / 2f, point.y, series.marker, series.strokeWidth + 2f)
             }
         }
     }
 
     private fun drawPie(canvas: Canvas, geometry: InkChartGeometry) {
         val radius = min(width, height) * 0.38f
-        val oval = RectF(width / 2f - radius, height / 2f - radius, width / 2f + radius, height / 2f + radius)
+        val halfWidth = width / 2f
+        val halfHeight = height / 2f
+        pieOval.set(halfWidth - radius, halfHeight - radius, halfWidth + radius, halfHeight + radius)
         geometry.slices.forEach { slice ->
             paint.resetStroke(palette.phosphor, slice.strokeWidth)
             paint.pathEffect = slice.dash.takeIf(List<Float>::isNotEmpty)?.toFloatArray()?.let { DashPathEffect(it, 0f) }
-            canvas.drawArc(oval, slice.startDegrees, slice.sweepDegrees, true, paint)
+            canvas.drawArc(pieOval, slice.startDegrees, slice.sweepDegrees, true, paint)
             val angle = (slice.startDegrees + slice.sweepDegrees / 2f) * PI / 180.0
             drawMarker(
                 canvas,
-                InkChartCoordinate(
-                    (width / 2f + cos(angle) * radius * 0.72f).toFloat(),
-                    (height / 2f + sin(angle) * radius * 0.72f).toFloat(),
-                ),
+                (halfWidth + cos(angle) * radius * 0.72f).toFloat(),
+                (halfHeight + sin(angle) * radius * 0.72f).toFloat(),
                 slice.marker,
                 slice.strokeWidth + 2f,
             )
@@ -164,11 +164,14 @@ internal class InkChartView(
             if (series.points.size < 3) return@forEach
             configureSeries(series)
             path.reset()
-            path.moveTo(series.points.first().x, series.points.first().y)
-            series.points.drop(1).forEach { path.lineTo(it.x, it.y) }
+            path.moveTo(series.points[0].x, series.points[0].y)
+            for (index in 1 until series.points.size) {
+                val point = series.points[index]
+                path.lineTo(point.x, point.y)
+            }
             path.close()
             canvas.drawPath(path, paint)
-            series.points.forEach { drawMarker(canvas, it, series.marker, series.strokeWidth + 2f) }
+            series.points.forEach { drawMarker(canvas, it.x, it.y, series.marker, series.strokeWidth + 2f) }
         }
     }
 
@@ -179,9 +182,12 @@ internal class InkChartView(
 
     private fun buildLinePath(points: List<InkChartCoordinate>, smooth: Boolean) {
         path.reset()
-        path.moveTo(points.first().x, points.first().y)
+        path.moveTo(points[0].x, points[0].y)
         if (!smooth || points.size < 3) {
-            points.drop(1).forEach { path.lineTo(it.x, it.y) }
+            for (index in 1 until points.size) {
+                val point = points[index]
+                path.lineTo(point.x, point.y)
+            }
             return
         }
         for (index in 1 until points.size) {
@@ -192,26 +198,26 @@ internal class InkChartView(
         }
     }
 
-    private fun drawMarker(canvas: Canvas, point: InkChartCoordinate, marker: InkChartMarker, size: Float) {
+    private fun drawMarker(canvas: Canvas, x: Float, y: Float, marker: InkChartMarker, size: Float) {
         paint.pathEffect = null
         paint.style = Paint.Style.STROKE
         when (marker) {
-            InkChartMarker.CIRCLE -> canvas.drawCircle(point.x, point.y, size, paint)
-            InkChartMarker.SQUARE -> canvas.drawRect(point.x - size, point.y - size, point.x + size, point.y + size, paint)
+            InkChartMarker.CIRCLE -> canvas.drawCircle(x, y, size, paint)
+            InkChartMarker.SQUARE -> canvas.drawRect(x - size, y - size, x + size, y + size, paint)
             InkChartMarker.DIAMOND -> {
                 path.reset()
-                path.moveTo(point.x, point.y - size)
-                path.lineTo(point.x + size, point.y)
-                path.lineTo(point.x, point.y + size)
-                path.lineTo(point.x - size, point.y)
+                path.moveTo(x, y - size)
+                path.lineTo(x + size, y)
+                path.lineTo(x, y + size)
+                path.lineTo(x - size, y)
                 path.close()
                 canvas.drawPath(path, paint)
             }
             InkChartMarker.TRIANGLE -> {
                 path.reset()
-                path.moveTo(point.x, point.y - size)
-                path.lineTo(point.x + size, point.y + size)
-                path.lineTo(point.x - size, point.y + size)
+                path.moveTo(x, y - size)
+                path.lineTo(x + size, y + size)
+                path.lineTo(x - size, y + size)
                 path.close()
                 canvas.drawPath(path, paint)
             }
@@ -226,5 +232,9 @@ internal class InkChartView(
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         this.color = color
+    }
+
+    private companion object {
+        val AVERAGE_DASH_EFFECT = DashPathEffect(floatArrayOf(6f, 5f), 0f)
     }
 }

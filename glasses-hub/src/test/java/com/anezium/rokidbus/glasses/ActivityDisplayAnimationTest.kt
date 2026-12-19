@@ -24,11 +24,6 @@ import java.time.Duration
 @Config(sdk = [32], qualifiers = "w320dp-h640dp-hdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 class ActivityDisplayAnimationTest {
-    class OverlayService : AccessibilityService() {
-        override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-        override fun onInterrupt() = Unit
-    }
-
     @Test fun `another hidden publish cannot tear down an expiry animation in flight`() {
         val previousMotion = HudMotion.enabled
         HudMotion.enabled = true

@@ -306,24 +306,6 @@ internal object SelfArmCommandBridgeClient {
         }
     }
 
-    fun forgetWifiNetwork(context: Context, ssid: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): Boolean {
-        val bytes = ssid.toByteArray(Charsets.UTF_8)
-        if (android.os.Build.VERSION.SDK_INT != 32 || ssid.isBlank() || bytes.size !in 1..32 ||
-            ssid.any { it.isISOControl() } || timeoutMs <= 0L
-        ) return false
-        return submit(context.applicationContext, SelfArmCommandBridgeProtocol.WIFI_FORGET,
-            listOf(Base64.encodeToString(bytes, Base64.NO_WRAP)), timeoutMs) { receipt ->
-            val deadline = SystemClock.elapsedRealtime() + timeoutMs
-            while (SystemClock.elapsedRealtime() < deadline) {
-                val result = runCatching { receipt?.readText() }.getOrNull()
-                if (result == "ok\n") return@submit true
-                if (result == "error\n") return@submit false
-                Thread.sleep(RESPONSE_POLL_MS)
-            }
-            false
-        }
-    }
-
     /**
      * Removes one capture from the glasses' camera directory through the shell-uid bridge.
      *

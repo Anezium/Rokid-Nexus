@@ -238,7 +238,7 @@ internal object NotificationTextExtractor {
             .joinToString("\n")
 
     private fun String.normalizedForComparison(): String =
-        trim().replace(Regex("\\s+"), " ").lowercase(Locale.ROOT)
+        trim().replace(WHITESPACE, " ").lowercase(Locale.ROOT)
 
     private fun String.looksLikeCollapsedMessageSummary(): Boolean {
         val normalized = normalizedForComparison()
@@ -256,6 +256,7 @@ internal object NotificationTextExtractor {
             extras.getParcelableArray(Notification.EXTRA_MESSAGES)
         }
 
+    private val WHITESPACE = Regex("\\s+")
     private const val EXPANDED_LINES_DETAIL_MARGIN = 24
     private val COLLAPSED_MESSAGE_SUMMARY_PATTERNS = listOf(
         Regex("""\d+\s+new\s+messages?"""),

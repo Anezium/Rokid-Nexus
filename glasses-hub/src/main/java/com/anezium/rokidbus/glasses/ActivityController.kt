@@ -594,9 +594,6 @@ internal class ActivityStateMachine {
         return true
     }
 
-    fun hasActions(surfaceId: String): Boolean =
-        residents[surfaceId]?.content?.actions?.isNotEmpty() == true
-
     fun selectedAction(surfaceId: String) =
         residents[surfaceId]?.let { it.content.actions.getOrNull(it.selectedActionIndex) }
 
@@ -1120,7 +1117,4 @@ internal object ActivityController {
         return surfaceId to ownerPluginId
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
 }

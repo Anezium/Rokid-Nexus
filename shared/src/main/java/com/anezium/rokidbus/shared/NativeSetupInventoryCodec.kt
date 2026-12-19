@@ -40,13 +40,15 @@ internal class NativeSetupInventoryCodec(
             }
             if (version !in 0..9_007_199_254_740_991L) return null
             val signer = item.opt("signer") as? String ?: return null
-            if (signer.isNotEmpty() && !signer.matches(Regex("[a-f0-9]{64}"))) return null
+            if (signer.isNotEmpty() && !SIGNER_SHA256.matches(signer)) return null
             val launchable = item.opt("launchable") as? Boolean ?: return null
             if (version == 0L && (signer.isNotEmpty() || launchable)) return null
             YoutubePackage(expected, version, signer, launchable)
         }
         YoutubeInventory(id, sdk, entries)
     }.getOrNull()
+
+    private val SIGNER_SHA256 = Regex("[a-f0-9]{64}")
 
     private fun validId(json: JSONObject, type: String): String? {
         if (json.toString().toByteArray(Charsets.UTF_8).size > 2_000 ||

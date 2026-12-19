@@ -3,8 +3,9 @@ package com.anezium.rokidbus.media
 /** Text shaping for the HUD: one line, never cut through a character, an ellipsis when cut. */
 internal object MediaText {
     private const val ELLIPSIS = "…"
+    private val WHITESPACE = Regex("\\s+")
 
-    fun oneLine(value: String): String = value.replace(Regex("\\s+"), " ").trim()
+    fun oneLine(value: String): String = value.replace(WHITESPACE, " ").trim()
 
     /** [value] with every control character a space, so it can only ever draw as text. */
     fun printable(value: String): String = value.map { if (it.isISOControl()) ' ' else it }.joinToString("")

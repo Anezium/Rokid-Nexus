@@ -382,10 +382,6 @@ class CodexAuthStore internal constructor(
         return prefs.getString(KEY_AUTH_MODE, null)?.takeIf(String::isNotBlank)
     }
 
-    fun setModel(model: String) {
-        setProviderModel(ProviderCatalog.openAi.id, model)
-    }
-
     fun setChatGptModel(model: String) {
         prefs.edit()
             .putString(KEY_CHATGPT_MODEL, ChatGptCodexApiClient.supportedModel(model))

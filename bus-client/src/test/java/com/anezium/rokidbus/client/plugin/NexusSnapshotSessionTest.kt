@@ -11,33 +11,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexusSnapshotSessionTest {
-    private data class Sent(val path: String, val id: String, val payload: JSONObject)
-
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        val sends = mutableListOf<Sent>()
-
-        override fun connect(listener: NexusPluginTransport.Listener) {
-            this.listener = listener
-        }
-
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += Sent(path, id, JSONObject(payload.toString()))
-            return true
-        }
-
-        override fun sendBinary(
-            path: String,
-            id: String,
-            payload: JSONObject,
-            data: ByteArray,
-        ): Boolean = true
-
-        override fun capabilities(): Int = 0
-        override fun approvedCapabilities(): String? = null
-        override fun close() = Unit
-    }
-
     private class PluginCallbacks : NexusPluginCallbacks {
         val generic = mutableListOf<String>()
         override fun onOpen() = Unit
@@ -71,12 +44,12 @@ class NexusSnapshotSessionTest {
 
     private data class Fixture(
         val client: NexusPluginClient,
-        val transport: FakeTransport,
+        val transport: FakeSessionTransport,
         val pluginCallbacks: PluginCallbacks,
     )
 
     private fun fixture(capabilities: String = "camera"): Fixture {
-        val transport = FakeTransport()
+        val transport = FakeSessionTransport()
         val pluginCallbacks = PluginCallbacks()
         val client = NexusPluginClient("hello", pluginCallbacks, transport)
         client.connect()

@@ -75,12 +75,6 @@ class PatcherHandoffTest {
         assertEquals(PatcherContract.PLUGIN_ID, store.getStringExtra("plugin_id"))
     }
 
-    private class MemoryStorage : PluginGrantStorage {
-        private var value: String? = null
-        override fun read() = value
-        override fun write(value: String) { this.value = value }
-    }
-
     private fun principal(cert: ByteArray = byteArrayOf(1, 2, 3)) = PhonePluginPrincipal(
         packageName = PatcherContract.PACKAGE,
         serviceComponent = android.content.ComponentName(PatcherContract.PACKAGE, "PatcherService"),

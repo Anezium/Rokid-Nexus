@@ -746,10 +746,6 @@ class RelaySettingsActivity : Activity() {
             .any { it.packageName == packageName }
     }
 
-    private fun appLabel(packageName: String): String = runCatching {
-        packageManager.getApplicationLabel(packageManager.getApplicationInfo(packageName, 0)).toString()
-    }.getOrDefault(packageName)
-
     companion object {
         private val dataListeners = CopyOnWriteArrayList<() -> Unit>()
 

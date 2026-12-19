@@ -201,7 +201,6 @@ class RokidBusAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         SelfArmHotspotConsent.onEvent(this, event)
         displayStandbyWatchdog.noteAccessibilityEvent(event)
-        AccessibilityWindowRoots.noteEvent(event, packageName)
         wirelessDebuggingAutomator?.onAccessibilityEvent(event)
         developerOptionsEnabler?.onAccessibilityEvent(event)
         StatusBadgeOverlayRenderer.onAccessibilityEvent(event)
@@ -1167,8 +1166,6 @@ class RokidBusAccessibilityService : AccessibilityService() {
         private const val MANUAL_OPEN_INITIAL_DELAY_MS = 350L
         private const val MANUAL_OPEN_POLL_MS = 250L
         private const val MANUAL_OPEN_TIMEOUT_MS = 30_000L
-        private const val MANUAL_WIFI_NETWORK_POLL_MS = 500L
-        private const val MANUAL_WIFI_NETWORK_TIMEOUT_MS = 30_000L
         // The phone's CXR sendExit closes the native scene in ~150 ms
         // (measured 2026-08-02); this burst is the fallback for when that
         // race is lost, so it no longer needs to hunt for seconds. The ROM
@@ -1934,10 +1931,6 @@ internal object NexusSession {
         runOnMain { runner.dispatch(event) }
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
-
     private object Sink : SessionEffectSink {
         override fun execute(effect: SessionEffect) {
             when (effect) {
@@ -2362,10 +2355,6 @@ internal object NexusInput {
             SurfaceController.activeSurface() != null -> SurfaceController.handleRingKey(keyCode, eventTimeMs)
             else -> Unit
         }
-    }
-
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
     }
 
     private object AndroidInputContext : InputContext {

@@ -199,7 +199,16 @@ class GlassesFilesActivity : Activity() {
         }
         setContentView(
             NexusUi.fixedRoot(this).apply {
-                addView(titleHeader(), NexusUi.block())
+                addView(
+                    phoneTitleHeader(
+                        title = "GLASSES FILES",
+                        trailing = NexusUi.wordmark(this@GlassesFilesActivity, "NEXUS"),
+                        useDivider = true,
+                        backContentDescription = "Back",
+                        onBack = { navigateBack() },
+                    ),
+                    NexusUi.block(),
+                )
                 addView(stripHost, NexusUi.block())
                 addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
                 addView(bottomHost, NexusUi.block())
@@ -1030,42 +1039,6 @@ class GlassesFilesActivity : Activity() {
         if (state != ViewState.Listed || !snapshot.connected) return false
         if (GlassesFilesContract.isProtected(path)) return false
         return access != GlassesFilesAccess.LIMITED || GlassesFilesFormat.isWritableWithLimitedAccess(path)
-    }
-
-    private fun titleHeader(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(
-            LinearLayout(this@GlassesFilesActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(12), dp(22), dp(12))
-                addView(
-                    TextView(this@GlassesFilesActivity).apply {
-                        text = "‹"
-                        textSize = 26f
-                        includeFontPadding = false
-                        gravity = Gravity.CENTER
-                        setTextColor(NexusUi.INK)
-                        background = NexusUi.pressed(this@GlassesFilesActivity, Color.TRANSPARENT, 22)
-                        isClickable = true
-                        isFocusable = true
-                        contentDescription = "Back"
-                        setOnClickListener { navigateBack() }
-                        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
-                    },
-                )
-                addView(
-                    NexusUi.metaLabel(this@GlassesFilesActivity, "GLASSES FILES", NexusUi.INK).apply {
-                        textSize = 12f
-                        letterSpacing = 0.2f
-                    },
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                )
-                addView(NexusUi.wordmark(this@GlassesFilesActivity, "NEXUS"))
-            },
-            NexusUi.block(),
-        )
-        addView(NexusUi.divider(this@GlassesFilesActivity))
     }
 
     private fun dp(value: Int): Int = NexusUi.dp(this, value)

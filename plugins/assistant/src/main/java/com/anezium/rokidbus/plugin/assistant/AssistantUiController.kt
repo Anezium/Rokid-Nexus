@@ -1265,7 +1265,7 @@ internal class AssistantUiController(
      */
     private fun truncateAnswerBody(text: String): String {
         val normalizedLines = text
-            .split(Regex("\\n+"))
+            .split(NEWLINE_RUN)
             .map(::normalizeNoticeText)
             .filter(String::isNotEmpty)
             .ifEmpty { return ELLIPSIS }
@@ -1285,7 +1285,7 @@ internal class AssistantUiController(
     }
 
     private fun normalizeNoticeText(text: String): String =
-        text.replace(Regex("\\s+"), " ").trim()
+        text.replace(NOTICE_WHITESPACE, " ").trim()
 
     /**
      * A long answer earns its reading time: roughly a character's worth of
@@ -1296,6 +1296,8 @@ internal class AssistantUiController(
         (body.length * ANSWER_TTL_PER_CHAR_MS).coerceIn(ANSWER_TTL_MIN_MS, ANSWER_TTL_MAX_MS)
 
     internal companion object {
+        private val NEWLINE_RUN = Regex("\\n+")
+        private val NOTICE_WHITESPACE = Regex("\\s+")
         const val LAUNCHER_HINT_DELAY_MS = 400L
         const val ERROR_NOTICE_DURATION_MS = 2_500L
         const val TRANSCRIPT_UPDATE_INTERVAL_MS = 300L

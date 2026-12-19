@@ -614,21 +614,3 @@ internal class LiveOcrRunner(
         const val LIVE_OCR_MIN_INTERVAL_MS = 300L
     }
 }
-
-internal class OverlayEmissionPolicy {
-    private var previous: String? = null
-
-    fun shouldEmit(recognizedText: String): Boolean {
-        val normalized = recognizedText.lineSequence()
-            .map { it.trim().replace(Regex("\\s+"), " ") }
-            .filter(String::isNotBlank)
-            .joinToString("\n")
-        if (normalized.isBlank() || normalized == previous) return false
-        previous = normalized
-        return true
-    }
-
-    fun reset() {
-        previous = null
-    }
-}

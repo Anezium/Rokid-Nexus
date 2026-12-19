@@ -6426,12 +6426,6 @@ class BusHubService : Service() {
                 ?.cancel()
         }
 
-        internal fun isSpeechDictationTestActive(): Boolean =
-            activeInstance
-                ?.takeIf { it::speechSessionManager.isInitialized }
-                ?.speechSessionManager
-                ?.isActive == true
-
         internal fun requestSpeechMicrophoneForeground(): SttError? {
             val service = activeInstance
                 ?: return SttError(
