@@ -88,6 +88,9 @@ operation allowed by the wearer on its own.
 
 ## Plugins
 
+[Photos Sync has been retired](plugins/photosync/README.md). Use Hi Rokid
+for automatic transfer of captures from the glasses.
+
 | Plugin | What it puts on the HUD |
 |---|---|
 | **[Assistant](plugins/assistant/)** | Hold the touchpad and ask out loud: your words appear as you speak them, then the answer arrives on the band, in your ear, or as a native Ink page with charts and interactive controls — and it can look through the glasses camera to tell you what you are seeing. Ask it to remind you, set a timer, or take a note, and it does: the phone rings at the hour and the glasses raise it. It can also add, read, and safely delete phone-calendar events, answer from a folder of documents on the phone — PDFs and images included, cited by file and page — and ask other plugins, such as Transit's departures or Media Deck's pause, through operations you approve. Runs on your own ChatGPT plan, or any AI provider you bring a key for — OpenAI, OpenRouter, MiniMax, DeepSeek, GLM, Hermes, or your own server |
@@ -318,6 +321,18 @@ Use JDK 17 and the checked-in Gradle wrapper:
 
 The local `CxrGlobal` composite is used only when its sibling directory exists.
 SDK publication and the published-coordinate sample build do not require it.
+
+To compare optimized release APKs, run the following command with the local
+`CxrGlobal` checkout available. The flag enables R8 and resource shrinking for
+the two hubs only. Normal release builds keep their existing settings.
+
+```powershell
+.\gradlew.bat :phone-hub:assembleRelease :glasses-hub:assembleRelease -PnexusOptimizeHubs=true
+```
+
+Save the APKs and their matching `build/outputs/mapping/release/mapping.txt`
+before rebuilding. Follow the [device checks](TESTPLAN.md#hub-upgrade-and-optimized-release-validation)
+before distributing optimized builds.
 
 ## More
 

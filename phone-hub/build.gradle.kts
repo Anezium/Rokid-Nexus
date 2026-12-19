@@ -30,9 +30,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            val optimize = providers.gradleProperty("nexusOptimizeHubs")
+                .map { it.toBooleanStrict() }.getOrElse(false)
+            isMinifyEnabled = optimize
+            isShrinkResources = optimize
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
+                rootProject.file("gradle/hub-r8.pro"),
                 "proguard-rules.pro",
             )
         }
