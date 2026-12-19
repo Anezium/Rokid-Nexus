@@ -175,7 +175,7 @@ class MusixmatchLyricsProvider(
             ?.objectOrNull("macro_result_list")
             ?.arrayOrNull("track_list")
             ?: return emptyList()
-        return trackList.objectList().mapNotNull { wrapper ->
+        return trackList.mapObjectsNotNull { wrapper ->
             (wrapper.objectOrNull("track") ?: wrapper).toMusixmatchTrack()
         }
     }
@@ -363,7 +363,7 @@ class MusixmatchLyricsProvider(
 
     private fun parseJsonObjectLenient(bodyString: String): JSONObject {
         if (bodyString.isBlank()) return JSONObject()
-        return parseJsonObjectOrNull(bodyString)
+        return runCatching { JSONObject(bodyString) }.getOrNull()
             ?: JSONObject().put("raw_body_excerpt", bodyString.take(200))
     }
 

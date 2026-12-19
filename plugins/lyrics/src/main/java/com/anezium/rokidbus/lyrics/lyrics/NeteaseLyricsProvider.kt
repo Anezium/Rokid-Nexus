@@ -233,8 +233,7 @@ class NeteaseLyricsProvider(
         if (payload.intOrNull("code") != 200) return null
         return payload.objectOrNull("result")
             ?.arrayOrNull("songs")
-            ?.objectList()
-            ?.mapNotNull { it.toNeteaseTrack() }
+            ?.mapObjectsNotNull { it.toNeteaseTrack() }
             ?: emptyList()
     }
 
@@ -253,8 +252,7 @@ class NeteaseLyricsProvider(
         if (payload.intOrNull("code") != 200) return emptyList()
         return payload.objectOrNull("result")
             ?.arrayOrNull("songs")
-            ?.objectList()
-            ?.mapNotNull { it.toNeteaseTrack() }
+            ?.mapObjectsNotNull { it.toNeteaseTrack() }
             ?: emptyList()
     }
 
@@ -527,8 +525,7 @@ class NeteaseLyricsProvider(
     private fun JSONObject.toNeteaseTrack(): NeteaseTrack? {
         val trackId = longOrNull("id") ?: return null
         val artistNames = (arrayOrNull("artists") ?: arrayOrNull("ar"))
-            ?.objectList()
-            ?.mapNotNull { it.stringOrNull("name")?.takeIf(String::isNotBlank) }
+            ?.mapObjectsNotNull { it.stringOrNull("name")?.takeIf(String::isNotBlank) }
             .orEmpty()
         val album = objectOrNull("album") ?: objectOrNull("al")
         return NeteaseTrack(

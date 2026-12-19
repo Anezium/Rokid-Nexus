@@ -71,8 +71,7 @@ class LrcLibLyricsClient(
 
     internal fun pickSearchCandidate(candidates: JSONArray, request: LyricsLookupRequest): JSONObject? =
         candidates
-            .objectList()
-            .mapNotNull { candidate ->
+            .mapObjectsNotNull { candidate ->
                 candidateScore(candidate, request)?.let { score -> candidate to score }
             }
             .maxByOrNull { (_, score) -> score }

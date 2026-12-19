@@ -83,5 +83,13 @@ class LrcLibLyricsClientTest {
         assertNull(picked)
     }
 
+    @Test
+    fun onlyOneJsonDocumentMaySatisfyALookup() {
+        assertNull(parseJsonObjectOrNull("""{} {"syncedLyrics":"unexpected"}"""))
+        assertNull(parseJsonArrayOrNull("[] []"))
+        assertEquals(1, parseJsonObjectOrNull("{\"id\":1} \r\n")?.getInt("id"))
+        assertEquals(0, parseJsonArrayOrNull("[]\t")?.length())
+    }
+
     private fun candidates(rawJson: String): JSONArray = JSONArray(rawJson)
 }

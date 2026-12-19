@@ -394,8 +394,8 @@ internal object SpotifyColorLyricsParser {
             ?: root.strictStringOrNull("syncType")
             ?: "UNKNOWN"
         val rawLines = lyrics.arrayOrNull("lines") ?: root.arrayOrNull("lines") ?: JSONArray()
-        val lines = rawLines.objectList().mapNotNull { line ->
-            val startTimeMs = line.longOrNull("startTimeMs") ?: return@mapNotNull null
+        val lines = rawLines.mapObjectsNotNull { line ->
+            val startTimeMs = line.longOrNull("startTimeMs") ?: return@mapObjectsNotNull null
             val text = line.strictStringOrNull("words")
                 .orEmpty()
                 .ifBlank { line.strictStringOrNull("text").orEmpty() }

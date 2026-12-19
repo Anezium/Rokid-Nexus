@@ -69,11 +69,14 @@ internal object LyricsMatching {
     }
 }
 
-internal fun parseJsonObjectOrNull(raw: String): JSONObject? =
-    runCatching { JSONTokener(raw).nextValue() as? JSONObject }.getOrNull()
+private fun parseJsonDocument(raw: String): Any? = runCatching {
+    val reader = JSONTokener(raw)
+    reader.nextValue().takeIf { reader.nextClean() == '\u0000' }
+}.getOrNull()
 
-internal fun parseJsonArrayOrNull(raw: String): JSONArray? =
-    runCatching { JSONTokener(raw).nextValue() as? JSONArray }.getOrNull()
+internal fun parseJsonObjectOrNull(raw: String): JSONObject? = parseJsonDocument(raw) as? JSONObject
+
+internal fun parseJsonArrayOrNull(raw: String): JSONArray? = parseJsonDocument(raw) as? JSONArray
 
 internal fun JSONObject.objectOrNull(key: String): JSONObject? =
     opt(key) as? JSONObject
@@ -120,8 +123,10 @@ internal fun JSONObject.truthyOrFalse(key: String): Boolean = when (val value = 
     else -> false
 }
 
-internal fun JSONArray.objectList(): List<JSONObject> = buildList(length()) {
-    for (index in 0 until length()) {
-        optJSONObject(index)?.let(::add)
+internal inline fun <T : Any> JSONArray.mapObjectsNotNull(transform: (JSONObject) -> T?): List<T> =
+    buildList(length()) {
+        for (index in 0 until length()) {
+            val item = optJSONObject(index) ?: continue
+            transform(item)?.let(::add)
+        }
     }
-}
