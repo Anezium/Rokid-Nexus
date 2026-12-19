@@ -1,12 +1,10 @@
 package com.anezium.rokidbus.lyrics.lyrics
 
 import android.util.Log
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import com.anezium.rokidbus.lyrics.contracts.LyricsLine
 import com.anezium.rokidbus.lyrics.settings.SpotifySpDcSource
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
 import java.security.MessageDigest
@@ -44,7 +42,7 @@ object SpotifySpDcCookie {
         }
 
         val whitespaceParts = normalized
-            .split(Regex("""\s+"""))
+            .split(WHITESPACE_REGEX)
             .map { it.stripSurroundingQuotesAndWhitespace() }
             .filter { it.isNotBlank() }
         val nameIndex = whitespaceParts.indexOfFirst { it.equals("sp_dc", ignoreCase = true) }
@@ -67,6 +65,8 @@ object SpotifySpDcCookie {
         }
         return value
     }
+
+    private val WHITESPACE_REGEX = Regex("""\s+""")
 }
 
 object SpotifyTrackIdentifier {
@@ -222,15 +222,15 @@ class SpotifyLyricsProvider(
             if (!it.isSuccessful) {
                 throw SpotifyLyricsException("Spotify token request failed with HTTP ${it.code}.")
             }
-            val root = parseJsonObject(body, "Spotify token")
-            val accessToken = root.stringOrNull("accessToken")
+            val root = parseSpotifyJsonObject(body, "Spotify token")
+            val accessToken = root.strictStringOrNull("accessToken")
                 .orEmpty()
-                .ifBlank { root.stringOrNull("access_token").orEmpty() }
+                .ifBlank { root.strictStringOrNull("access_token").orEmpty() }
                 .trim()
             if (accessToken.isBlank()) {
                 throw SpotifyLyricsException("Spotify token response did not include an access token.")
             }
-            if (root.truthy("isAnonymous")) {
+            if (root.truthyOrFalse("isAnonymous")) {
                 throw SpotifyLyricsException(
                     "Spotify returned an anonymous web token. Refresh sp_dc from a logged-in Spotify web session.",
                 )
@@ -264,15 +264,21 @@ class SpotifyLyricsProvider(
             if (!response.isSuccessful) {
                 throw SpotifyLyricsException("Spotify TOTP secret request failed with HTTP ${response.code}.")
             }
-            val root = parseJsonObject(body, "Spotify TOTP secret")
-            val version = root.keySet()
+            val root = parseSpotifyJsonObject(body, "Spotify TOTP secret")
+            val version = root.keys().asSequence()
                 .mapNotNull(String::toIntOrNull)
                 .maxOrNull()
                 ?.toString()
                 ?: throw SpotifyLyricsException("Spotify TOTP secret response did not include a numeric version.")
-            val values = root.arrayOrNull(version)
-                ?.map { element -> element.intOrNull() }
+            val rawArray = root.arrayOrNull(version)
                 ?: throw SpotifyLyricsException("Spotify TOTP secret version $version was invalid.")
+            val values = (0 until rawArray.length()).map { index ->
+                when (val element = rawArray.opt(index)) {
+                    is Number -> element.toInt()
+                    is String -> element.toIntOrNull()
+                    else -> null
+                }
+            }
             if (values.any { it == null }) {
                 throw SpotifyLyricsException("Spotify TOTP secret version $version contained invalid values.")
             }
@@ -290,7 +296,7 @@ class SpotifyLyricsProvider(
             if (!it.isSuccessful) {
                 throw SpotifyLyricsException("Spotify server-time request failed with HTTP ${it.code}.")
             }
-            val serverTimeSeconds = parseJsonObject(body, "Spotify server-time")
+            val serverTimeSeconds = parseSpotifyJsonObject(body, "Spotify server-time")
                 .doubleOrNull("serverTime")
                 ?: throw SpotifyLyricsException("Spotify server-time response was invalid.")
             return (serverTimeSeconds * 1_000.0).toLong()
@@ -373,27 +379,26 @@ internal object SpotifyColorLyricsParser {
         trackId: String,
         request: LyricsLookupRequest,
     ): LyricsFetchResult = parse(
-        root = parseJsonObject(rawJson, "Spotify color-lyrics"),
+        root = parseSpotifyJsonObject(rawJson, "Spotify color-lyrics"),
         trackId = trackId,
         request = request,
     )
 
     fun parse(
-        root: JsonObject,
+        root: JSONObject,
         trackId: String,
         request: LyricsLookupRequest,
     ): LyricsFetchResult {
         val lyrics = root.objectOrNull("lyrics") ?: root
-        val syncType = lyrics.stringOrNull("syncType")
-            ?: root.stringOrNull("syncType")
+        val syncType = lyrics.strictStringOrNull("syncType")
+            ?: root.strictStringOrNull("syncType")
             ?: "UNKNOWN"
-        val rawLines = lyrics.arrayOrNull("lines") ?: root.arrayOrNull("lines") ?: JsonArray()
-        val lines = rawLines.mapNotNull { element ->
-            val line = element.objectOrNull() ?: return@mapNotNull null
+        val rawLines = lyrics.arrayOrNull("lines") ?: root.arrayOrNull("lines") ?: JSONArray()
+        val lines = rawLines.objectList().mapNotNull { line ->
             val startTimeMs = line.longOrNull("startTimeMs") ?: return@mapNotNull null
-            val text = line.stringOrNull("words")
+            val text = line.strictStringOrNull("words")
                 .orEmpty()
-                .ifBlank { line.stringOrNull("text").orEmpty() }
+                .ifBlank { line.strictStringOrNull("text").orEmpty() }
                 .trim()
                 .replace(MULTISPACE_REGEX, " ")
                 .ifBlank { "(instrumental)" }
@@ -409,25 +414,25 @@ internal object SpotifyColorLyricsParser {
             )
         }
 
-        val trackTitle = root.stringOrNull("trackTitle")
+        val trackTitle = root.strictStringOrNull("trackTitle")
             .orEmpty()
-            .ifBlank { root.stringOrNull("title").orEmpty() }
+            .ifBlank { root.strictStringOrNull("title").orEmpty() }
             .ifBlank { request.title }
             .ifBlank { "Spotify track $trackId" }
-        val artistName = root.stringOrNull("artistName")
+        val artistName = root.strictStringOrNull("artistName")
             .orEmpty()
-            .ifBlank { root.stringOrNull("artist").orEmpty() }
+            .ifBlank { root.strictStringOrNull("artist").orEmpty() }
             .ifBlank { request.artist }
-        val albumName = root.stringOrNull("albumName")
+        val albumName = root.strictStringOrNull("albumName")
             .orEmpty()
-            .ifBlank { root.stringOrNull("album").orEmpty() }
+            .ifBlank { root.strictStringOrNull("album").orEmpty() }
             .ifBlank { request.album }
 
         return LyricsFetchResult(
             trackTitle = trackTitle,
             artistName = artistName,
             albumName = albumName,
-            durationSeconds = root.intOrNull("durationSeconds") ?: request.durationSeconds,
+            durationSeconds = root.longOrNull("durationSeconds")?.toInt() ?: request.durationSeconds,
             provider = "SPOTIFY",
             synced = true,
             lines = lines,
@@ -441,51 +446,11 @@ internal object SpotifyColorLyricsParser {
 
 private class SpotifyLyricsException(message: String) : IOException(message)
 
-private fun parseJsonObject(
+private fun parseSpotifyJsonObject(
     rawJson: String,
     label: String,
-): JsonObject = runCatching {
-    JsonParser.parseString(rawJson).asJsonObject
-}.getOrElse {
-    throw SpotifyLyricsException("$label returned an invalid JSON response.")
-}
-
-private fun JsonElement.objectOrNull(): JsonObject? =
-    takeIf { isJsonObject }?.asJsonObject
-
-private fun JsonObject.objectOrNull(key: String): JsonObject? =
-    get(key)?.objectOrNull()
-
-private fun JsonObject.arrayOrNull(key: String): JsonArray? =
-    get(key)?.takeIf { it.isJsonArray }?.asJsonArray
-
-private fun JsonObject.stringOrNull(key: String): String? =
-    get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
-
-private fun JsonObject.longOrNull(key: String): Long? =
-    get(key)?.takeIf { it.isJsonPrimitive }?.let { value ->
-        runCatching { value.asLong }.getOrNull()
-            ?: runCatching { value.asString.toLong() }.getOrNull()
-    }
-
-private fun JsonObject.intOrNull(key: String): Int? =
-    longOrNull(key)?.toInt()
-
-private fun JsonObject.doubleOrNull(key: String): Double? =
-    get(key)?.takeIf { it.isJsonPrimitive }?.let { value ->
-        runCatching { value.asDouble }.getOrNull()
-            ?: runCatching { value.asString.toDouble() }.getOrNull()
-    }
-
-private fun JsonObject.truthy(key: String): Boolean {
-    val value = get(key)?.takeIf { it.isJsonPrimitive }?.asJsonPrimitive ?: return false
-    if (value.isBoolean) return value.asBoolean
-    if (value.isNumber) return runCatching { value.asDouble != 0.0 }.getOrDefault(false)
-    return value.asString == "1" || value.asString.equals("true", ignoreCase = true)
-}
-
-private fun JsonElement.intOrNull(): Int? =
-    takeIf { isJsonPrimitive }?.let { value -> runCatching { value.asInt }.getOrNull() }
+): JSONObject = parseJsonObjectOrNull(rawJson)
+    ?: throw SpotifyLyricsException("$label returned an invalid JSON response.")
 
 private val SPOTIFY_WEB_HEADERS = linkedMapOf(
     "Accept" to "application/json",

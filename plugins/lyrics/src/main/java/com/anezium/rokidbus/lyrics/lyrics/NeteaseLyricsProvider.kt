@@ -1,9 +1,5 @@
 package com.anezium.rokidbus.lyrics.lyrics
 
-import com.google.gson.JsonArray
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
 import com.anezium.rokidbus.lyrics.contracts.LyricsLine
 import java.math.BigInteger
 import java.security.SecureRandom
@@ -13,15 +9,14 @@ import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 
 class NeteaseLyricsProvider(
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -238,7 +233,8 @@ class NeteaseLyricsProvider(
         if (payload.intOrNull("code") != 200) return null
         return payload.objectOrNull("result")
             ?.arrayOrNull("songs")
-            ?.mapNotNull { it.asJsonObjectOrNull()?.toNeteaseTrack() }
+            ?.objectList()
+            ?.mapNotNull { it.toNeteaseTrack() }
             ?: emptyList()
     }
 
@@ -257,7 +253,8 @@ class NeteaseLyricsProvider(
         if (payload.intOrNull("code") != 200) return emptyList()
         return payload.objectOrNull("result")
             ?.arrayOrNull("songs")
-            ?.mapNotNull { it.asJsonObjectOrNull()?.toNeteaseTrack() }
+            ?.objectList()
+            ?.mapNotNull { it.toNeteaseTrack() }
             ?: emptyList()
     }
 
@@ -299,7 +296,7 @@ class NeteaseLyricsProvider(
     private fun executeWeapiRequest(
         url: String,
         formPayload: Map<String, Any>,
-    ): JsonObject? = runCatching {
+    ): JSONObject? = runCatching {
         val requestJson = formPayload.toJsonObject().toString()
         val secretKey = createSecretKey(SECRET_KEY_LENGTH)
         val params = aesEncode(
@@ -323,7 +320,7 @@ class NeteaseLyricsProvider(
     private fun executeGetJsonRequest(
         url: String,
         extraHeaders: Map<String, String> = emptyMap(),
-    ): JsonObject? = runCatching {
+    ): JSONObject? = runCatching {
         val builder = Request.Builder()
             .url(url)
             .header("Referer", MUSIC_163_REFERER)
@@ -332,11 +329,11 @@ class NeteaseLyricsProvider(
         executeJsonRequest(builder.get().build())
     }.getOrNull()
 
-    private fun executeJsonRequest(request: Request): JsonObject? =
+    private fun executeJsonRequest(request: Request): JSONObject? =
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val body = response.body?.string()?.takeIf { it.isNotBlank() } ?: return null
-            runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
+            parseJsonObjectOrNull(body)
         }
 
     private fun candidateScore(
@@ -391,33 +388,11 @@ class NeteaseLyricsProvider(
         return score
     }
 
-    private fun textMatchScore(request: String, candidate: String): Int {
-        val normalizedRequest = normalizedComparable(request)
-        val normalizedCandidate = normalizedComparable(candidate)
-        if (normalizedRequest.isBlank() || normalizedCandidate.isBlank()) return 0
-        if (normalizedRequest == normalizedCandidate) return 100
-        if (normalizedCandidate.contains(normalizedRequest) || normalizedRequest.contains(normalizedCandidate)) {
-            return 88
-        }
-
-        val requestTokens = normalizedRequest.split(' ').filter { it.isNotBlank() }
-        val candidateTokens = normalizedCandidate.split(' ').filter { it.isNotBlank() }
-        if (requestTokens.isEmpty() || candidateTokens.isEmpty()) return 0
-
-        val sharedTokens = requestTokens.toSet().intersect(candidateTokens.toSet()).size
-        if (sharedTokens == 0) return 0
-
-        return ((sharedTokens.toDouble() / max(requestTokens.size, candidateTokens.size)) * 100.0).roundToInt()
-    }
+    private fun textMatchScore(request: String, candidate: String): Int =
+        LyricsMatching.textMatchScore(request, candidate, unicode = true)
 
     private fun normalizedComparable(value: String): String =
-        value
-            .lowercase(Locale.ROOT)
-            .replace(PARENTHESIS_REGEX, " ")
-            .replace(FEATURING_REGEX, " ")
-            .replace(NON_TEXT_REGEX, " ")
-            .trim()
-            .replace(MULTISPACE_REGEX, " ")
+        LyricsMatching.normalizedComparable(value, unicode = true)
 
     private fun normalizedStrictComparable(value: String): String =
         value
@@ -511,10 +486,8 @@ class NeteaseLyricsProvider(
         }
     }
 
-    private fun durationDeltaSeconds(requestDurationSeconds: Int?, candidateDurationSeconds: Int?): Int? {
-        if (requestDurationSeconds == null || candidateDurationSeconds == null) return null
-        return abs(requestDurationSeconds - candidateDurationSeconds)
-    }
+    private fun durationDeltaSeconds(requestDurationSeconds: Int?, candidateDurationSeconds: Int?): Int? =
+        LyricsMatching.durationDeltaSeconds(requestDurationSeconds, candidateDurationSeconds)
 
     private fun createSecretKey(length: Int): String {
         val chars = SECRET_KEY_ALPHABET
@@ -541,51 +514,21 @@ class NeteaseLyricsProvider(
         return encoded.padStart(RSA_HEX_LENGTH, '0').takeLast(RSA_HEX_LENGTH)
     }
 
-    private fun Map<String, Any>.toJsonObject(): JsonObject =
-        JsonObject().also { json ->
+    private fun Map<String, Any>.toJsonObject(): JSONObject =
+        JSONObject().also { json ->
             forEach { (key, value) ->
                 when (value) {
-                    is String -> json.addProperty(key, value)
-                    is Number -> json.addProperty(key, value)
-                    is Boolean -> json.addProperty(key, value)
-                    else -> json.addProperty(key, value.toString())
+                    is String, is Number, is Boolean -> json.put(key, value)
+                    else -> json.put(key, value.toString())
                 }
             }
         }
 
-    private fun JsonElement.asJsonObjectOrNull(): JsonObject? =
-        runCatching { asJsonObject }.getOrNull()
-
-    private fun JsonObject.objectOrNull(key: String): JsonObject? =
-        get(key)?.takeIf { !it.isJsonNull }?.asJsonObject
-
-    private fun JsonObject.arrayOrNull(key: String): JsonArray? =
-        get(key)?.takeIf { !it.isJsonNull }?.asJsonArray
-
-    private fun JsonObject.stringOrNull(key: String): String? =
-        get(key)?.takeIf { !it.isJsonNull }?.asString
-
-    private fun JsonObject.intOrNull(key: String): Int? =
-        get(key)?.takeIf { !it.isJsonNull }?.asInt
-
-    private fun JsonObject.longOrNull(key: String): Long? =
-        get(key)?.takeIf { !it.isJsonNull }?.asLong
-
-    private fun JsonObject.truthyOrFalse(key: String): Boolean {
-        val value = get(key)?.takeIf { !it.isJsonNull } ?: return false
-        val primitive = value.takeIf { it.isJsonPrimitive }?.asJsonPrimitive ?: return false
-        return when {
-            primitive.isBoolean -> primitive.asBoolean
-            primitive.isNumber -> primitive.asInt != 0
-            primitive.isString -> primitive.asString.equals("true", ignoreCase = true) || primitive.asString == "1"
-            else -> false
-        }
-    }
-
-    private fun JsonObject.toNeteaseTrack(): NeteaseTrack? {
+    private fun JSONObject.toNeteaseTrack(): NeteaseTrack? {
         val trackId = longOrNull("id") ?: return null
         val artistNames = (arrayOrNull("artists") ?: arrayOrNull("ar"))
-            ?.mapNotNull { it.asJsonObjectOrNull()?.stringOrNull("name")?.takeIf(String::isNotBlank) }
+            ?.objectList()
+            ?.mapNotNull { it.stringOrNull("name")?.takeIf(String::isNotBlank) }
             .orEmpty()
         val album = objectOrNull("album") ?: objectOrNull("al")
         return NeteaseTrack(
@@ -597,7 +540,7 @@ class NeteaseLyricsProvider(
         )
     }
 
-    private fun JsonObject.toNeteaseLyricPayload(): NeteaseLyricPayload? {
+    private fun JSONObject.toNeteaseLyricPayload(): NeteaseLyricPayload? {
         val lrc = objectOrNull("lrc")?.stringOrNull("lyric").orEmpty()
         val klyric = objectOrNull("klyric")?.stringOrNull("lyric").orEmpty()
         val unavailableHint = truthyOrFalse("nolyric") || truthyOrFalse("uncollected")
@@ -725,8 +668,6 @@ class NeteaseLyricsProvider(
         private val TIMESTAMP_REGEX = Regex("""\[(\d+):(\d{2}(?:\.\d+)?)\]""")
         private val KARAOKE_LINE_REGEX = Regex("""\[(\d+),(\d+)](.*)""")
         private val KARAOKE_WORD_REGEX = Regex("""\(\d+,\d+\)""")
-        private val PARENTHESIS_REGEX = Regex("""\([^)]*\)|\[[^\]]*]""")
-        private val FEATURING_REGEX = Regex("""\b(feat|ft|featuring)\.?\b.*""", RegexOption.IGNORE_CASE)
         private val NON_TEXT_REGEX = Regex("""[^\p{L}\p{N}]+""")
         private val MULTISPACE_REGEX = Regex("""\s+""")
         private val FEAT_PATTERN_WITH_PARENTHESES = Regex("""\s*\(feat(.+)\)""", RegexOption.IGNORE_CASE)

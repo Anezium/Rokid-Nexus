@@ -1,14 +1,9 @@
 package com.anezium.rokidbus.lyrics.lyrics
 
-import com.google.gson.JsonElement
-import com.google.gson.JsonObject
-import com.google.gson.JsonParser
-import com.google.gson.stream.JsonReader
 import com.anezium.rokidbus.lyrics.contracts.LyricsLine
 import com.anezium.rokidbus.lyrics.settings.MusixmatchCredentials
 import com.anezium.rokidbus.lyrics.settings.MusixmatchCredentialsSource
 import com.anezium.rokidbus.lyrics.settings.MusixmatchSessionCacheSource
-import java.io.StringReader
 import java.io.IOException
 import java.time.Instant
 import java.time.ZoneOffset
@@ -19,9 +14,6 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -29,6 +21,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MusixmatchLyricsProvider(
     private val credentialsSource: MusixmatchCredentialsSource,
@@ -99,23 +93,8 @@ class MusixmatchLyricsProvider(
         sessionCacheSource?.clearMusixmatchSessionToken()
     }
 
-    internal fun parseSyncedLyrics(raw: String): List<LyricsLine> {
-        if (raw.isBlank()) return emptyList()
-        return raw.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .mapNotNull { line ->
-                val match = TIMESTAMP_REGEX.matchEntire(line) ?: return@mapNotNull null
-                val minutes = match.groupValues[1].toLongOrNull() ?: return@mapNotNull null
-                val seconds = match.groupValues[2].toDoubleOrNull() ?: return@mapNotNull null
-                val text = match.groupValues[3].trim().ifEmpty { "(instrumental)" }
-                LyricsLine(
-                    startTimeMs = minutes * 60_000L + (seconds * 1000).toLong(),
-                    text = text,
-                )
-            }
-            .toList()
-    }
+    internal fun parseSyncedLyrics(raw: String): List<LyricsLine> =
+        LyricsMatching.parseLrcTimedLines(raw)
 
     internal fun pickSearchCandidate(
         candidates: List<MusixmatchTrack>,
@@ -194,12 +173,10 @@ class MusixmatchLyricsProvider(
         val trackList = response.objectOrNull("message")
             ?.objectOrNull("body")
             ?.objectOrNull("macro_result_list")
-            ?.getAsJsonArray("track_list")
+            ?.arrayOrNull("track_list")
             ?: return emptyList()
-        return trackList.mapNotNull { item ->
-            item.asJsonObjectOrNull()?.let { wrapper ->
-                (wrapper.objectOrNull("track") ?: wrapper).toMusixmatchTrack()
-            }
+        return trackList.objectList().mapNotNull { wrapper ->
+            (wrapper.objectOrNull("track") ?: wrapper).toMusixmatchTrack()
         }
     }
 
@@ -228,7 +205,7 @@ class MusixmatchLyricsProvider(
         params: Map<String, String>,
         method: String = "GET",
         body: String? = null,
-    ): JsonObject {
+    ): JSONObject {
         val initialSession = ensureSession(credentials)
         val firstAttempt = executeSignedRequest(endpoint, params, initialSession.userToken, method, body)
         if (firstAttempt.isAuthFailure) {
@@ -307,20 +284,19 @@ class MusixmatchLyricsProvider(
         credentials: MusixmatchCredentials,
         userToken: String,
     ) {
-        val body = """
-            {
-              "credential_list": [
-                {
-                  "credential": {
-                    "type": "mxm",
-                    "action": "login",
-                    "email": ${credentials.email.quoteJson()},
-                    "password": ${credentials.password.quoteJson()}
-                  }
-                }
-              ]
-            }
-        """.trimIndent()
+        val body = JSONObject().put(
+            "credential_list",
+            JSONArray().put(
+                JSONObject().put(
+                    "credential",
+                    JSONObject()
+                        .put("type", "mxm")
+                        .put("action", "login")
+                        .put("email", credentials.email)
+                        .put("password", credentials.password),
+                ),
+            ),
+        ).toString()
 
         val response = executeSignedRequest(
             endpoint = "credential.post",
@@ -385,24 +361,16 @@ class MusixmatchLyricsProvider(
         }
     }
 
-    private fun parseJsonObjectLenient(bodyString: String): JsonObject {
-        if (bodyString.isBlank()) return JsonObject()
-        return runCatching {
-            JsonReader(StringReader(bodyString)).use { reader ->
-                reader.isLenient = true
-                JsonParser.parseReader(reader).asJsonObject
-            }
-        }.getOrElse {
-            JsonObject().apply {
-                addProperty("raw_body_excerpt", bodyString.take(200))
-            }
-        }
+    private fun parseJsonObjectLenient(bodyString: String): JSONObject {
+        if (bodyString.isBlank()) return JSONObject()
+        return parseJsonObjectOrNull(bodyString)
+            ?: JSONObject().put("raw_body_excerpt", bodyString.take(200))
     }
 
     private fun requireSuccess(
         endpoint: String,
         response: ApiResponse,
-    ): JsonObject {
+    ): JSONObject {
         if (response.statusCode == 200) {
             return response.json
         }
@@ -447,8 +415,8 @@ class MusixmatchLyricsProvider(
         candidate: MusixmatchTrack,
         request: LyricsLookupRequest,
     ): Int? {
-        val titleScore = textMatchScore(request.title, candidate.trackName)
-        val artistScore = textMatchScore(request.artist, candidate.artistName)
+        val titleScore = LyricsMatching.textMatchScore(request.title, candidate.trackName)
+        val artistScore = LyricsMatching.textMatchScore(request.artist, candidate.artistName)
         if (titleScore < MIN_TITLE_MATCH_SCORE || artistScore < MIN_ARTIST_MATCH_SCORE) {
             return null
         }
@@ -456,7 +424,7 @@ class MusixmatchLyricsProvider(
         var score = titleScore * 3 + artistScore * 2
 
         if (request.album.isNotBlank()) {
-            score += textMatchScore(request.album, candidate.albumName) / 2
+            score += LyricsMatching.textMatchScore(request.album, candidate.albumName) / 2
         }
 
         score += when (candidate.hasSubtitles) {
@@ -465,7 +433,7 @@ class MusixmatchLyricsProvider(
             null -> 0
         }
 
-        val durationDelta = durationDeltaSeconds(request.durationSeconds, candidate.durationSeconds)
+        val durationDelta = LyricsMatching.durationDeltaSeconds(request.durationSeconds, candidate.durationSeconds)
         score += when {
             durationDelta == null -> 0
             durationDelta <= 1 -> 25
@@ -475,62 +443,17 @@ class MusixmatchLyricsProvider(
             else -> -10
         }
 
-        if (normalizedComparable(request.title) == normalizedComparable(candidate.trackName)) {
+        if (LyricsMatching.normalizedComparable(request.title) == LyricsMatching.normalizedComparable(candidate.trackName)) {
             score += 40
         }
-        if (normalizedComparable(request.artist) == normalizedComparable(candidate.artistName)) {
+        if (LyricsMatching.normalizedComparable(request.artist) == LyricsMatching.normalizedComparable(candidate.artistName)) {
             score += 30
         }
 
         return score
     }
 
-    private fun textMatchScore(request: String, candidate: String): Int {
-        val normalizedRequest = normalizedComparable(request)
-        val normalizedCandidate = normalizedComparable(candidate)
-        if (normalizedRequest.isBlank() || normalizedCandidate.isBlank()) return 0
-        if (normalizedRequest == normalizedCandidate) return 100
-        if (normalizedCandidate.contains(normalizedRequest) || normalizedRequest.contains(normalizedCandidate)) {
-            return 88
-        }
-
-        val requestTokens = normalizedRequest.split(' ').filter { it.isNotBlank() }
-        val candidateTokens = normalizedCandidate.split(' ').filter { it.isNotBlank() }
-        if (requestTokens.isEmpty() || candidateTokens.isEmpty()) return 0
-
-        val sharedTokens = requestTokens.toSet().intersect(candidateTokens.toSet()).size
-        if (sharedTokens == 0) return 0
-
-        return ((sharedTokens.toDouble() / max(requestTokens.size, candidateTokens.size)) * 100.0).roundToInt()
-    }
-
-    private fun normalizedComparable(value: String): String =
-        value
-            .lowercase(Locale.ROOT)
-            .replace(PARENTHESIS_REGEX, " ")
-            .replace(FEATURING_REGEX, " ")
-            .replace(NON_ALPHANUMERIC_REGEX, " ")
-            .trim()
-            .replace(MULTISPACE_REGEX, " ")
-
-    private fun durationDeltaSeconds(requestDurationSeconds: Int?, candidateDurationSeconds: Int?): Int? {
-        if (requestDurationSeconds == null || candidateDurationSeconds == null) return null
-        return abs(requestDurationSeconds - candidateDurationSeconds)
-    }
-
-    private fun JsonElement.asJsonObjectOrNull(): JsonObject? =
-        runCatching { asJsonObject }.getOrNull()
-
-    private fun JsonObject.objectOrNull(key: String): JsonObject? =
-        get(key)?.takeIf { !it.isJsonNull }?.asJsonObject
-
-    private fun JsonObject.stringOrNull(key: String): String? =
-        get(key)?.takeIf { !it.isJsonNull }?.asString
-
-    private fun JsonObject.intOrNull(key: String): Int? =
-        get(key)?.takeIf { !it.isJsonNull }?.asInt
-
-    private fun JsonObject.toMusixmatchTrack(): MusixmatchTrack? {
+    private fun JSONObject.toMusixmatchTrack(): MusixmatchTrack? {
         val trackId = intOrNull("track_id")?.toLong() ?: return null
         return MusixmatchTrack(
             trackId = trackId,
@@ -545,9 +468,6 @@ class MusixmatchLyricsProvider(
             },
         )
     }
-
-    private fun String.quoteJson(): String =
-        JsonObject().apply { addProperty("value", this@quoteJson) }.get("value").toString()
 
     internal data class MusixmatchTrack(
         val trackId: Long,
@@ -569,7 +489,7 @@ class MusixmatchLyricsProvider(
         val httpCode: Int,
         val statusCode: Int,
         val hint: String?,
-        val json: JsonObject,
+        val json: JSONObject,
     ) {
         val isAuthFailure: Boolean
             get() = httpCode == 401 || statusCode == 401
@@ -581,11 +501,6 @@ class MusixmatchLyricsProvider(
 
     private companion object {
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
-        private val TIMESTAMP_REGEX = Regex("""\[(\d+):(\d{2}(?:\.\d+)?)\](.*)""")
-        private val PARENTHESIS_REGEX = Regex("""\([^)]*\)|\[[^\]]*]""")
-        private val FEATURING_REGEX = Regex("""\b(feat|ft|featuring)\.?\b.*""")
-        private val NON_ALPHANUMERIC_REGEX = Regex("""[^a-z0-9]+""")
-        private val MULTISPACE_REGEX = Regex("""\s+""")
         private const val MIN_TITLE_MATCH_SCORE = 55
         private const val MIN_ARTIST_MATCH_SCORE = 40
         private const val NETWORK_TIMEOUT_SECONDS = 15L
