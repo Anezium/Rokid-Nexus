@@ -2,19 +2,11 @@ package com.anezium.rokidbus.glasses
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
-import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
 internal object AccessibilityWindowRoots {
     const val SETTINGS_PACKAGE = "com.android.settings"
-
-    private const val ROKID_SYSCONFIG_PACKAGE = "com.rokid.sysconfig"
-    private var lastApplicationPackage = ""
-
-    fun noteEvent(event: AccessibilityEvent?, ownPackage: String) {
-        if (event != null) rememberPackage(event.packageName, ownPackage)
-    }
 
     fun getNavigationRoot(
         service: AccessibilityService,
@@ -32,7 +24,6 @@ internal object AccessibilityWindowRoots {
             activeRootMatchesPreference &&
             !hasTinyFocusedSystemWindow(service)
         ) {
-            rememberRoot(activeRoot, service.packageName)
             return activeRoot
         }
 
@@ -43,7 +34,6 @@ internal object AccessibilityWindowRoots {
         }
 
         if (activeRootIsReadable && activeRootMatchesPreference) {
-            rememberRoot(activeRoot, service.packageName)
             return activeRoot
         }
         if (preferredPackage != null) {
@@ -126,9 +116,7 @@ internal object AccessibilityWindowRoots {
                 candidate.root.recycle()
             }
         }
-        val selected = selectedIndex?.let(candidates::get) ?: return null
-        rememberRoot(selected.root, service.packageName)
-        return selected.root
+        return selectedIndex?.let { candidates[it].root }
     }
 
     private data class OwnedWindowRootCandidate(
@@ -138,23 +126,6 @@ internal object AccessibilityWindowRoots {
 
     private fun isPackage(root: AccessibilityNodeInfo?, packageName: String): Boolean =
         root?.packageName != null && packageName.contentEquals(root.packageName)
-
-    private fun rememberRoot(root: AccessibilityNodeInfo?, ownPackage: String) {
-        if (root != null) rememberPackage(root.packageName, ownPackage)
-    }
-
-    private fun rememberPackage(packageName: CharSequence?, ownPackage: String) {
-        val value = packageName?.toString().orEmpty()
-        if (
-            value.isBlank() ||
-            value == ownPackage ||
-            value == ROKID_SYSCONFIG_PACKAGE ||
-            value == "com.anezium.rokidbus.glasses"
-        ) {
-            return
-        }
-        lastApplicationPackage = value
-    }
 
     private fun isTinyRoot(root: AccessibilityNodeInfo): Boolean {
         val bounds = Rect()

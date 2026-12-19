@@ -134,9 +134,6 @@ internal object GuidanceIslands {
         )
     }
 
-    private val CLOCK_FORMATTER: java.time.format.DateTimeFormatter =
-        java.time.format.DateTimeFormatter.ofPattern("HH:mm")
-
     private fun clockOf(wallMs: Long): String =
-        CLOCK_FORMATTER.format(java.time.Instant.ofEpochMilli(wallMs).atZone(java.time.ZoneId.systemDefault()))
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(wallMs))
 }
