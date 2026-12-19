@@ -229,7 +229,4 @@ internal object RouteLive {
         return owner.takeIf { surfaceId == "$owner:${ActivitySurfaceContract.LOCAL_SURFACE_ID}" }
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
 }

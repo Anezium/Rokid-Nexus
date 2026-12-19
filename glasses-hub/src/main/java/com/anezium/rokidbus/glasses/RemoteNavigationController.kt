@@ -2,8 +2,6 @@ package com.anezium.rokidbus.glasses
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
-import android.os.Handler
-import android.os.Looper
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -66,8 +64,6 @@ internal object RemoteNavigationPolicy {
  * ADB are intentionally absent. The existing glasses AccessibilityService attaches itself here.
  */
 internal object RemoteNavigationController {
-    private val main = Handler(Looper.getMainLooper())
-
     @Volatile
     private var service: AccessibilityService? = null
 
@@ -100,9 +96,6 @@ internal object RemoteNavigationController {
         }
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
 }
 
 private class AccessibilityNodeNavigator(

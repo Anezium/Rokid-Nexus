@@ -111,7 +111,7 @@ class VoiceSettingsActivity : Activity() {
 
         setContentView(
             NexusUi.fixedRoot(this).apply {
-                addView(titleHeader(getString(R.string.voice_title)), NexusUi.block())
+                addView(phoneTitleHeader(getString(R.string.voice_title)), NexusUi.block())
                 addView(
                     scroll,
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
@@ -122,58 +122,6 @@ class VoiceSettingsActivity : Activity() {
 
     private fun host(): LinearLayout =
         LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-    private fun titleHeader(title: String): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(
-                LinearLayout(this@VoiceSettingsActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(
-                        NexusUi.dp(this@VoiceSettingsActivity, 10),
-                        NexusUi.dp(this@VoiceSettingsActivity, 12),
-                        NexusUi.dp(this@VoiceSettingsActivity, 22),
-                        NexusUi.dp(this@VoiceSettingsActivity, 12),
-                    )
-                    addView(backButton())
-                    addView(
-                        NexusUi.metaLabel(this@VoiceSettingsActivity, title, NexusUi.INK).apply {
-                            textSize = 12f
-                            letterSpacing = 0.2f
-                        },
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                    )
-                },
-                NexusUi.block(),
-            )
-            addView(
-                View(this@VoiceSettingsActivity).apply {
-                    setBackgroundColor(NexusUi.LINE)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        NexusUi.dp(this@VoiceSettingsActivity, 1),
-                    )
-                },
-            )
-        }
-
-    private fun backButton(): TextView =
-        TextView(this).apply {
-            text = "‹"
-            textSize = 26f
-            includeFontPadding = false
-            gravity = Gravity.CENTER
-            setTextColor(NexusUi.INK)
-            background = NexusUi.pressed(this@VoiceSettingsActivity, Color.TRANSPARENT, 22)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { finish() }
-            layoutParams = LinearLayout.LayoutParams(
-                NexusUi.dp(this@VoiceSettingsActivity, 44),
-                NexusUi.dp(this@VoiceSettingsActivity, 44),
-            )
-        }
 
     private fun sectionHeaderRow(label: String, metaView: TextView): LinearLayout =
         LinearLayout(this).apply {

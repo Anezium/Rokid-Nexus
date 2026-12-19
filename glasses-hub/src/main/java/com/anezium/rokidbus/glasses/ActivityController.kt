@@ -1117,7 +1117,4 @@ internal object ActivityController {
         return surfaceId to ownerPluginId
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
 }

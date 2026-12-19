@@ -1334,10 +1334,6 @@ internal object NoticeController {
         )
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
-
     private const val LOCK_SETTLE_RETRY_MS = 75L
     private const val LOCK_SETTLE_TIMEOUT_MS = 2_000L
 }

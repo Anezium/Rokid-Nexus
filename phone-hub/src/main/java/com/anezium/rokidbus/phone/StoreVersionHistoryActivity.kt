@@ -72,16 +72,7 @@ class StoreVersionHistoryActivity : Activity() {
     private fun backRow(pluginName: String): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(NexusUi.dp(context, 22), NexusUi.dp(context, 16), NexusUi.dp(context, 22), NexusUi.dp(context, 8))
-        addView(
-            NexusUi.metaLabel(this@StoreVersionHistoryActivity, "‹ $pluginName", NexusUi.INK3).apply {
-                letterSpacing = 0.2f
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { finish() }
-                background = NexusUi.pressed(this@StoreVersionHistoryActivity, Color.TRANSPARENT, 12)
-                setPadding(0, NexusUi.dp(context, 8), NexusUi.dp(context, 8), NexusUi.dp(context, 8))
-            },
-        )
+        addView(phoneBackLink("‹ $pluginName"))
     }
 
     private fun releaseList(plugin: RegistryPlugin): LinearLayout = LinearLayout(this).apply {

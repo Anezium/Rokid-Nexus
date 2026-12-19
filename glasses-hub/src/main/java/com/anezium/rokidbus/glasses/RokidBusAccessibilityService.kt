@@ -1932,10 +1932,6 @@ internal object NexusSession {
         runOnMain { runner.dispatch(event) }
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
-
     private object Sink : SessionEffectSink {
         override fun execute(effect: SessionEffect) {
             when (effect) {
@@ -2360,10 +2356,6 @@ internal object NexusInput {
             SurfaceController.activeSurface() != null -> SurfaceController.handleRingKey(keyCode, eventTimeMs)
             else -> Unit
         }
-    }
-
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
     }
 
     private object AndroidInputContext : InputContext {
