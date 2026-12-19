@@ -189,9 +189,6 @@ internal class WorkspaceRetriever(
         return render(chosen, budget, false, preamble, ranked.size)
     }
 
-    /** How many retained passages [documentId] has. */
-    fun documentPassages(documentId: String): Int = passages.count { it.documentId == documentId }
-
     private fun render(
         selected: List<Passage>,
         budget: Int,

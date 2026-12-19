@@ -502,8 +502,6 @@ class SkillsCoordinator(
     /** Live invocations, for diagnostics and tests. */
     fun liveInvocationCount(): Int = synchronized(lock) { invocations.size }
 
-    fun isLeased(principal: PhonePluginPrincipal): Boolean = synchronized(lock) { principal.grantKey() in leased }
-
     // Internals.
 
     private fun onDeadline(invocationId: String) = synchronized(lock) {

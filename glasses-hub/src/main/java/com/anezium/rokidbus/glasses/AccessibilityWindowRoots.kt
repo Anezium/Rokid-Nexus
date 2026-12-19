@@ -53,16 +53,6 @@ internal object AccessibilityWindowRoots {
         return activeRoot
     }
 
-    fun isPackageActive(service: AccessibilityService, packageName: String): Boolean {
-        val root = service.rootInActiveWindow
-        if (isPackage(root, packageName)) return true
-        if (!shouldUseWindowFallback(service, root)) return false
-        val windowRoot = bestApplicationRoot(service, packageName)
-        if (windowRoot == null) return packageName == lastApplicationPackage
-        windowRoot.recycle()
-        return true
-    }
-
     fun anyReadableRoot(
         service: AccessibilityService,
         visitor: (AccessibilityNodeInfo) -> Boolean,
@@ -81,12 +71,6 @@ internal object AccessibilityWindowRoots {
         }
         return false
     }
-
-    private fun shouldUseWindowFallback(
-        service: AccessibilityService,
-        root: AccessibilityNodeInfo?,
-    ): Boolean =
-        root == null || isTinyRoot(root) || hasTinyFocusedSystemWindow(service)
 
     private fun hasTinyFocusedSystemWindow(service: AccessibilityService): Boolean {
         val windows = service.windows ?: return false

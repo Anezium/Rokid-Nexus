@@ -1607,7 +1607,6 @@ class AssistantPluginService : NexusPluginService() {
         private const val FALLBACK_CAPTURE_DURATION_MS = 6_000L
         private const val HUD_UPDATE_INTERVAL_MS = 250L
         private const val MAX_HUD_LINES = 6
-        private const val MAX_HUD_LINE_CHARS = 42
         private const val MAX_CARD_LINE_CHARS = 240
         private const val MAX_ERROR_CHARS = 180
         private val HTTP_STATUS = Regex("\\((\\d{3})\\)")

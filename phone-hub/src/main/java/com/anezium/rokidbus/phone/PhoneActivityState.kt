@@ -427,13 +427,6 @@ internal class PhoneActivityState(
     }
 
     @Synchronized
-    fun ownerForRenderedMap(surfaceId: String, seq: Long): String? {
-        val owner = ownerForActivity(surfaceId) ?: return null
-        val activity = residents[owner]?.takeUnless { it.offline } ?: return null
-        return owner.takeIf { activity.seq == seq }
-    }
-
-    @Synchronized
     fun activitySequence(ownerPluginId: String): Long? = residents[ownerPluginId]?.seq
 
     /**

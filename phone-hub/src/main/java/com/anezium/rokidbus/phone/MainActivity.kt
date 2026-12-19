@@ -1272,28 +1272,6 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(size, size)
         }
 
-    private fun setupCard(
-        title: String,
-        body: String,
-        action: String,
-        onClick: () -> Unit,
-    ): LinearLayout =
-        NexusUi.card(this).apply {
-            addView(NexusUi.cardTitle(this@MainActivity, title))
-            addView(BusTheme.gap(this@MainActivity, 6))
-            addView(NexusUi.cardBody(this@MainActivity, body))
-            addView(BusTheme.gap(this@MainActivity, 8))
-            addView(
-                NexusUi.textButton(this@MainActivity, action).apply {
-                    setOnClickListener { onClick() }
-                },
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { gravity = Gravity.END },
-            )
-        }
-
     private fun toggleHub() {
         if (BusHubService.isEnabled(this) && BusHubService.canRunHub(this)) {
             logLine("Stopping hub")

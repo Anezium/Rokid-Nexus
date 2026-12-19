@@ -515,16 +515,6 @@ class RemoteInputActivity : Activity() {
         }
     }
 
-    private fun remoteButtonRow(
-        first: Pair<String, String>,
-        second: Pair<String, String>,
-    ): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        addView(remoteButton(first.first, first.second), weightedButtonParams())
-        addView(BusTheme.hgap(this@RemoteInputActivity, 8))
-        addView(remoteButton(second.first, second.second), weightedButtonParams())
-    }
-
     private fun remoteButton(label: String, key: String): Button =
         NexusUi.outlinePillButton(this, label).apply {
             setOnClickListener { publisher.navigate(UUID.randomUUID().toString(), key) }

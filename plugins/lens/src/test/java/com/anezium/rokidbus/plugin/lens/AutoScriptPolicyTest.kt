@@ -281,110 +281,11 @@ class AutoScriptPolicyTest {
     }
 
     @Test
-    fun frozenSweepEarlyExitsOnFirstCredibleScript() {
-        var state = FrozenScriptState(
-            primaryScript = OcrScript.LATIN,
-            retryScript = OcrScript.KOREAN,
-        )
-        state = resolveFrozen(state, OcrScript.LATIN, "short").nextState
-        state = resolveFrozen(state, OcrScript.KOREAN, "latin noise only").nextState
-
-        val devanagari = resolveFrozen(state, OcrScript.DEVANAGARI, "\u0915\u0916\u0917\u0918\u0919\u091a\u091b\u091c")
-        assertEquals(OcrScript.DEVANAGARI, devanagari.winnerScript)
-        assertNull(AutoScriptPolicy.planFrozenRecognition(devanagari.nextState))
-        assertEquals(listOf(OcrScript.LATIN, OcrScript.KOREAN, OcrScript.DEVANAGARI), devanagari.nextState.attemptedScripts)
-    }
-
-    @Test
-    fun frozenPrimaryWithEnoughTextDoesNotStartSweep() {
-        val initial = FrozenScriptState(
-            primaryScript = OcrScript.KOREAN,
-            retryScript = OcrScript.LATIN,
-        )
-        val result = resolveFrozen(initial, OcrScript.KOREAN, "readable primary text")
-        assertEquals(OcrScript.KOREAN, result.winnerScript)
-        assertNull(AutoScriptPolicy.planFrozenRecognition(result.nextState))
-    }
-
-    @Test
-    fun frozenSweepFinishesAndKeepsTheLargestResult() {
-        var state = FrozenScriptState(
-            primaryScript = OcrScript.LATIN,
-            retryScript = OcrScript.CHINESE,
-        )
-        val texts = mapOf(
-            OcrScript.LATIN to "one",
-            OcrScript.CHINESE to "latin-noise",
-            OcrScript.KOREAN to "four",
-            OcrScript.DEVANAGARI to "five5",
-            OcrScript.JAPANESE to "six666",
-        )
-        while (true) {
-            val script = AutoScriptPolicy.planFrozenRecognition(state) ?: break
-            val resolution = AutoScriptPolicy.resolveFrozenResult(state, script, texts.getValue(script))
-            state = resolution.nextState
-            if (resolution.winnerScript != null) break
-        }
-
-        assertEquals(OcrScript.CHINESE, state.winnerScript)
-        assertEquals(
-            listOf(
-                OcrScript.LATIN,
-                OcrScript.CHINESE,
-                OcrScript.KOREAN,
-                OcrScript.DEVANAGARI,
-                OcrScript.JAPANESE,
-            ),
-            state.attemptedScripts,
-        )
-    }
-
-    @Test
-    fun frozenSweepTieKeepsEarlierResult() {
-        var state = FrozenScriptState(
-            primaryScript = OcrScript.LATIN,
-            retryScript = OcrScript.KOREAN,
-        )
-        val texts = mapOf(
-            OcrScript.LATIN to "one",
-            OcrScript.KOREAN to "1234567",
-            OcrScript.DEVANAGARI to "7654321",
-            OcrScript.JAPANESE to "12",
-            OcrScript.CHINESE to "1",
-        )
-        while (true) {
-            val script = AutoScriptPolicy.planFrozenRecognition(state) ?: break
-            val resolution = AutoScriptPolicy.resolveFrozenResult(state, script, texts.getValue(script))
-            state = resolution.nextState
-            if (resolution.winnerScript != null) break
-        }
-        assertEquals(OcrScript.KOREAN, state.winnerScript)
-    }
-
-    @Test
-    fun nonLatinFrozenWinnerSeedsLiveStateOnUnfreeze() {
-        val seeded = AutoScriptPolicy.seedLiveState(
-            state = AutoScriptState(
-                effectiveScript = OcrScript.LATIN,
-                burstProbesRemaining = 2,
-                burstCooldownUntilMs = 20_000L,
-            ),
-            script = OcrScript.KOREAN,
-            nowMs = 5_000L,
-        )
-        assertEquals(OcrScript.KOREAN, seeded.effectiveScript)
-        assertEquals(OcrScript.KOREAN, seeded.nextProbeScript)
-        assertEquals(5_000L, seeded.lastSwitchAtMs)
-        assertEquals(0, seeded.burstProbesRemaining)
-        assertNull(seeded.burstCooldownUntilMs)
-    }
-
-    @Test
     fun lastNonLatinScriptBiasesTheNextBurstFirst() {
-        var state = AutoScriptPolicy.seedLiveState(
-            state = AutoScriptState(),
-            script = OcrScript.KOREAN,
-            nowMs = 0L,
+        var state = AutoScriptState(
+            effectiveScript = OcrScript.KOREAN,
+            nextProbeScript = OcrScript.KOREAN,
+            lastSwitchAtMs = 0L,
         )
         repeat(AUTO_REVERT_CONSECUTIVE_FRAMES) { index ->
             state = AutoScriptPolicy.observeLiveResult(
@@ -429,16 +330,6 @@ class AutoScriptPolicyTest {
             ).nextState
         }
         return state
-    }
-
-    private fun resolveFrozen(
-        state: FrozenScriptState,
-        expectedScript: OcrScript,
-        text: String,
-    ): FrozenScriptResolution {
-        val script = AutoScriptPolicy.planFrozenRecognition(state)
-        assertEquals(expectedScript, script)
-        return AutoScriptPolicy.resolveFrozenResult(state, expectedScript, text)
     }
 }
 

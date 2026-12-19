@@ -1167,8 +1167,6 @@ class RokidBusAccessibilityService : AccessibilityService() {
         private const val MANUAL_OPEN_INITIAL_DELAY_MS = 350L
         private const val MANUAL_OPEN_POLL_MS = 250L
         private const val MANUAL_OPEN_TIMEOUT_MS = 30_000L
-        private const val MANUAL_WIFI_NETWORK_POLL_MS = 500L
-        private const val MANUAL_WIFI_NETWORK_TIMEOUT_MS = 30_000L
         // The phone's CXR sendExit closes the native scene in ~150 ms
         // (measured 2026-08-02); this burst is the fallback for when that
         // race is lost, so it no longer needs to hunt for seconds. The ROM

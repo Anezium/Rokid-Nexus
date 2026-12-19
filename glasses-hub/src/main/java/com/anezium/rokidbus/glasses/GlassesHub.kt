@@ -141,7 +141,6 @@ object GlassesHub {
             }
         }
     }
-    private val autoEnrollAttempted = AtomicBoolean(false)
     private val wifiEnableA11yInFlight = AtomicBoolean(false)
     private val wifiEnableReleasePending = AtomicBoolean(false)
     private val wifiRequestExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -2025,17 +2024,6 @@ object GlassesHub {
             }
         }
         return runCatching { !wifiManager.isWifiEnabled }.getOrDefault(false)
-    }
-
-    private fun attemptWifiAutoEnroll(context: Context) {
-        if (SelfArmLocalAdbBootstrapper.isBootstrapComplete(context)) return
-        if (!SelfArmOnboardingStore.isSetupRequested(context)) {
-            log("glassesWifi auto-enroll skipped: wireless setup was not explicitly requested")
-            return
-        }
-        val attempted = autoEnrollAttempted.compareAndSet(false, true)
-        val serviceConnected = attempted && RokidBusAccessibilityService.requestWirelessBootstrap(context)
-        log("glassesWifi auto-enroll attempted=$attempted serviceConnected=$serviceConnected")
     }
 
     private const val WIFI_DISABLE_GRACE_MS = 40_000L

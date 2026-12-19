@@ -222,8 +222,6 @@ class ExternalPluginController(
 
     fun backgroundId(): String? = background?.descriptor?.id
 
-    fun backgroundDisplayName(): String? = background?.descriptor?.displayName
-
     /**
      * A plugin that shows a surface while the HUD is idle becomes the foreground
      * plugin. This remains a containment path for third-party plugins that violate
