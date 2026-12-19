@@ -173,9 +173,12 @@ internal fun workspaceWordPrefix(text: String, maxChars: Int): String {
     return if (boundary >= 0) candidate.take(boundary).trimEnd() else ""
 }
 
+private val WORKSPACE_CONTROL_CHARS = Regex("[\\p{Cc}\\p{Cf}]+")
+private val WORKSPACE_WHITESPACE = Regex("\\s+")
+
 internal fun workspaceLabel(text: String, maxChars: Int = 160): String =
-    text.replace(Regex("[\\p{Cc}\\p{Cf}]+"), " ")
-        .replace(Regex("\\s+"), " ").trim().let { value ->
+    text.replace(WORKSPACE_CONTROL_CHARS, " ")
+        .replace(WORKSPACE_WHITESPACE, " ").trim().let { value ->
             workspaceWordPrefix(value, maxChars).ifEmpty { value.take(maxChars) }
         }
 

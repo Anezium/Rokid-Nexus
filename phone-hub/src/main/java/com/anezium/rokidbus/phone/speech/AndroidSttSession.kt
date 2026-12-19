@@ -873,7 +873,7 @@ private fun mergeTranscriptWindow(current: String, incoming: String): String {
     if (containsTokenSequence(nextWords, baseWords)) return next
 
     val overlap = longestSuffixPrefixOverlap(baseWords, nextWords)
-    val incomingWords = next.split(Regex("\\s+")).filter { it.isNotBlank() }
+    val incomingWords = next.split(STT_WHITESPACE).filter { it.isNotBlank() }
     return if (overlap > 0 && overlap < incomingWords.size) {
         "$base ${incomingWords.drop(overlap).joinToString(" ")}".trim()
     } else {
@@ -881,8 +881,10 @@ private fun mergeTranscriptWindow(current: String, incoming: String): String {
     }
 }
 
+private val STT_WHITESPACE = Regex("\\s+")
+
 private fun normalizedWords(text: String): List<String> =
-    text.split(Regex("\\s+"))
+    text.split(STT_WHITESPACE)
         .map { word ->
             word.lowercase(Locale.ROOT)
                 .trim { char -> !char.isLetterOrDigit() }
@@ -900,8 +902,9 @@ private fun containsTokenSequence(haystack: List<String>, needle: List<String>):
 
 private fun longestSuffixPrefixOverlap(left: List<String>, right: List<String>): Int {
     val max = minOf(left.size, right.size)
+    val leftSize = left.size
     for (size in max downTo 1) {
-        if (left.takeLast(size) == right.take(size)) return size
+        if (left.subList(leftSize - size, leftSize) == right.subList(0, size)) return size
     }
     return 0
 }

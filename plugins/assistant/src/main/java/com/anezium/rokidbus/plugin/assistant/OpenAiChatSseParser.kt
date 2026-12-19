@@ -97,21 +97,23 @@ internal fun HttpURLConnection.safeErrorBody(): String = runCatching {
         .take(480)
 }.getOrDefault("no error body")
 
+private val PROVIDER_WHITESPACE = Regex("\\s+")
+private val BEARER_SECRET = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+""")
+private val API_KEY_SECRET = Regex("""\b(sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})\b""")
+private val QUERY_TOKEN_SECRET = Regex("""(?i)(access_token|refresh_token|id_token|token)=([^&\s]+)""")
+
 internal fun Throwable.conciseProviderMessage(fallback: String): String =
     message
         ?.redactProviderSecrets()
-        ?.replace(Regex("\\s+"), " ")
+        ?.replace(PROVIDER_WHITESPACE, " ")
         ?.trim()
         ?.take(240)
         ?.takeIf(String::isNotBlank)
         ?: fallback
 
 internal fun String.redactProviderSecrets(): String {
-    var output = replace(Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"""), "Bearer [redacted]")
-    output = output.replace(Regex("""\b(sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})\b"""), "[api-key]")
-    output = output.replace(
-        Regex("""(?i)(access_token|refresh_token|id_token|token)=([^&\s]+)"""),
-        "$1=[redacted]",
-    )
+    var output = replace(BEARER_SECRET, "Bearer [redacted]")
+    output = output.replace(API_KEY_SECRET, "[api-key]")
+    output = output.replace(QUERY_TOKEN_SECRET, "$1=[redacted]")
     return output
 }

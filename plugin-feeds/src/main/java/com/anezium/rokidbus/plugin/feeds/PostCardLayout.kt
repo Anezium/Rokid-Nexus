@@ -154,7 +154,7 @@ object PostCardLayout {
                 rows += ""
             } else {
                 var current = ""
-                paragraph.trim().split(Regex("\\s+")).forEach { word ->
+                paragraph.trim().split(WHITESPACE).forEach { word ->
                     var remainder = word
                     while (remainder.length > width) {
                         if (current.isNotEmpty()) {
@@ -200,12 +200,14 @@ object PostCardLayout {
             FeedMediaType.GIF -> "[GIF]"
             FeedMediaType.VIDEO -> "[video${duration(first.durationMs)?.let { " $it" }.orEmpty()}]"
         }
-        val alt = first.altText.trim().replace(Regex("\\s+"), " ")
+        val alt = first.altText.trim().replace(WHITESPACE, " ")
         if (alt.isBlank()) return marker
         val available = (LINE_CHARS * 2 - marker.length - 3).coerceAtLeast(0)
         val shortened = if (alt.length <= available) alt else ellipsize(alt, available)
         return "$marker ($shortened)"
     }
+
+    private val WHITESPACE = Regex("\\s+")
 
     private fun duration(durationMs: Long?): String? = durationMs
         ?.coerceAtLeast(0L)

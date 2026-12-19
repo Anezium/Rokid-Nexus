@@ -431,7 +431,13 @@ private fun balanced(value: String): Boolean {
     return depth == 0 && quote == null
 }
 
-private fun normalizeCss(value: String): String = value.trim().replace(Regex("\\s+"), " ")
+private val CSS_WHITESPACE = Regex("\\s+")
+private val COLOR_HEX_TOKEN = Regex("#[0-9a-fA-F]{3,8}(?![0-9a-fA-F])")
+private val RGB_TOKEN = Regex("rgba?\\([^)]*\\)", RegexOption.IGNORE_CASE)
+private val NUMBER_TOKEN = Regex("([-+]?(?:\\d+(?:\\.\\d+)?|\\.\\d+))(px|rpx|%|ms|s|deg)?", RegexOption.IGNORE_CASE)
+private val IDENTIFIER_TOKEN = Regex("--?[A-Za-z_][A-Za-z0-9_-]*|[A-Za-z_][A-Za-z0-9_-]*")
+
+private fun normalizeCss(value: String): String = value.trim().replace(CSS_WHITESPACE, " ")
 
 private fun stripComments(value: String): String {
     val result = StringBuilder(value)
@@ -457,26 +463,24 @@ private fun parseStyleTokens(value: String): List<InkStyleToken> {
             index++
             continue
         }
-        val color = Regex("#[0-9a-fA-F]{3,8}(?![0-9a-fA-F])").find(value, index)
-            ?.takeIf { it.range.first == index }
+        val color = COLOR_HEX_TOKEN.matchAt(value, index)
         if (color != null) {
             tokens += InkStyleToken.Color(color.value)
             index = color.range.last + 1
             continue
         }
-        val rgb = Regex("rgba?\\([^)]*\\)", RegexOption.IGNORE_CASE).find(value, index)
-            ?.takeIf { it.range.first == index }
+        val rgb = RGB_TOKEN.matchAt(value, index)
         if (rgb != null) {
             tokens += InkStyleToken.Color(rgb.value)
             index = rgb.range.last + 1
             continue
         }
-        val number = Regex("[-+]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px|rpx|%|ms|s|deg)?", RegexOption.IGNORE_CASE)
-            .find(value, index)
-            ?.takeIf { it.range.first == index }
+        val number = NUMBER_TOKEN.matchAt(value, index)
         if (number != null) {
-            val split = Regex("^([-+]?(?:\\d+(?:\\.\\d+)?|\\.\\d+))(.*)$").matchEntire(number.value)!!
-            tokens += InkStyleToken.Dimension(split.groupValues[1].toDouble(), split.groupValues[2].ifEmpty { null })
+            tokens += InkStyleToken.Dimension(
+                number.groupValues[1].toDouble(),
+                number.groupValues[2].ifEmpty { null },
+            )
             index = number.range.last + 1
             continue
         }
@@ -488,9 +492,7 @@ private fun parseStyleTokens(value: String): List<InkStyleToken> {
             if (index < value.length) index++
             continue
         }
-        val identifier = Regex("--?[A-Za-z_][A-Za-z0-9_-]*|[A-Za-z_][A-Za-z0-9_-]*")
-            .find(value, index)
-            ?.takeIf { it.range.first == index }
+        val identifier = IDENTIFIER_TOKEN.matchAt(value, index)
         if (identifier != null) {
             index = identifier.range.last + 1
             if (value.getOrNull(index) == '(') {

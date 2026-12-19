@@ -201,7 +201,7 @@ internal object SfcSplitter {
                 quote = char
             } else if (char == '>') {
                 val rawAttributes = text.substring(nameStart + name.length, index)
-                val attributes = Regex("(?:^|\\s)([A-Za-z][A-Za-z0-9_-]*)(?:\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+))?")
+                val attributes = OPENING_ATTR_REGEX
                     .findAll(rawAttributes)
                     .map { it.groupValues[1].lowercase() }
                     .toSet()
@@ -226,6 +226,8 @@ internal object SfcSplitter {
         }
         return index
     }
+
+    private val OPENING_ATTR_REGEX = Regex("(?:^|\\s)([A-Za-z][A-Za-z0-9_-]*)(?:\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+))?")
 
     private fun problem(source: String, index: Int, code: String, message: String, feature: String): InkProblem {
         val location = lineColumn(source, index)

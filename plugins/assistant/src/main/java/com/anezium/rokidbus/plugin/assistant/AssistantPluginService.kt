@@ -1704,7 +1704,7 @@ internal fun snapshotErrorMessage(error: NexusSnapshotError): String = when (err
 }
 
 private fun normalizeTranscript(text: String): String =
-    text.replace(Regex("\\s+"), " ").trim()
+    text.replace(HUD_WHITESPACE, " ").trim()
 
 /**
  * The HUD renders one green monospace face, so emphasis markers arrive as literal
@@ -1726,20 +1726,26 @@ internal fun stripCitationMarkup(text: String): String {
         if (parts.size > 1 && parts.first() == "cite" && '.' in source && !source.startsWith("turn")) " ($source)" else ""
     }
         .replace(PRIVATE_USE, "")
-        .replace(Regex("[ \t]+\n"), "\n")
+        .replace(TRAILING_HORIZONTAL_SPACE, "\n")
         .trimEnd()
 }
 
 private val CITATION_TOKEN = Regex("[ \\t]*\uE200([^\uE201]*)(?:\uE201|$)")
 private val PRIVATE_USE = Regex("[\uE200-\uE2FF]")
+private val TRAILING_HORIZONTAL_SPACE = Regex("[ \t]+\n")
+private val HUD_WHITESPACE = Regex("\\s+")
+private val MD_BOLD_STAR = Regex("(?<!\\*)\\*\\*(?!\\s)(.+?)(?<!\\s)\\*\\*(?!\\*)", RegexOption.DOT_MATCHES_ALL)
+private val MD_BOLD_UNDER = Regex("__(?!\\s)(.+?)(?<!\\s)__", RegexOption.DOT_MATCHES_ALL)
+private val MD_ITALIC_STAR = Regex("(?<![\\w*])\\*(?!\\s)([^*\\n]+?)(?<!\\s)\\*(?![\\w*])")
+private val MD_CODE = Regex("`{1,3}([^`]+)`{1,3}", RegexOption.DOT_MATCHES_ALL)
 
 internal fun stripHudMarkdown(text: String): String {
     if (text.indexOf('*') < 0 && text.indexOf('_') < 0 && text.indexOf('`') < 0) return text
     return text
-        .replace(Regex("(?<!\\*)\\*\\*(?!\\s)(.+?)(?<!\\s)\\*\\*(?!\\*)", RegexOption.DOT_MATCHES_ALL), "$1")
-        .replace(Regex("__(?!\\s)(.+?)(?<!\\s)__", RegexOption.DOT_MATCHES_ALL), "$1")
-        .replace(Regex("(?<![\\w*])\\*(?!\\s)([^*\\n]+?)(?<!\\s)\\*(?![\\w*])"), "$1")
-        .replace(Regex("`{1,3}([^`]+)`{1,3}", RegexOption.DOT_MATCHES_ALL), "$1")
+        .replace(MD_BOLD_STAR, "$1")
+        .replace(MD_BOLD_UNDER, "$1")
+        .replace(MD_ITALIC_STAR, "$1")
+        .replace(MD_CODE, "$1")
 }
 
 internal fun wrapHudText(
@@ -1754,7 +1760,7 @@ internal fun wrapHudText(
         .replace('\r', '\n')
         .split('\n')
         .forEach { paragraph ->
-            val words = paragraph.trim().split(Regex("\\s+")).filter(String::isNotBlank)
+            val words = paragraph.trim().split(HUD_WHITESPACE).filter(String::isNotBlank)
             if (words.isEmpty()) return@forEach
             var line = ""
             words.forEach { word ->
