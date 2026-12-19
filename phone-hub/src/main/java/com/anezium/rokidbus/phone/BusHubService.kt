@@ -109,7 +109,6 @@ import com.example.cxrglobal.callbacks.ICXRLinkCbk
 import com.example.cxrglobal.callbacks.ICustomCmdCbk
 import com.example.cxrglobal.callbacks.IGlassAppCbk
 import com.rokid.cxr.Caps
-import com.anezium.rokidbus.phone.mediasync.MediaSyncCoordinator
 import com.anezium.rokidbus.shared.skills.SkillStatus
 import com.anezium.rokidbus.shared.skills.SkillsContract
 import kotlinx.coroutines.CancellationException
@@ -140,11 +139,8 @@ import java.util.concurrent.atomic.AtomicLong
 private const val TAG = "ROKIDBUS-PHONE"
 private const val CHANNEL_ID = "rokidbus_phone"
 private const val DEVELOPER_CHANNEL_ID = "developer"
-private const val UPDATES_CHANNEL_ID = "updates"
 private const val NOTIFICATION_ID = 1
 private const val DEVELOPER_NOTIFICATION_ID = 2
-private const val APP_UPDATE_NOTIFICATION_ID = 3
-private const val PLUGIN_UPDATE_NOTIFICATION_ID = 4
 private const val ACTION_LOG = "com.anezium.rokidbus.phone.LOG"
 private const val ACTION_SET_TOKEN = "com.anezium.rokidbus.phone.SET_TOKEN"
 private const val ACTION_STOP = "com.anezium.rokidbus.phone.STOP"
@@ -164,12 +160,7 @@ private const val PREF_LAST_GLASSES_ADDRESS = "last_glasses_address"
 private const val GLASSES_HUB_PACKAGE = "com.anezium.rokidbus.glasses"
 private const val PREFS = "rokidbus_phone"
 private const val PREF_TOKEN = "cxrl_token"
-private const val UPDATE_NOTIFICATION_PREFERENCES = "update-notification-state"
-private const val PREF_LAST_NOTIFIED_APP_VERSION = "last-notified-app-version"
-private const val PREF_LAST_NOTIFIED_PLUGIN_UPDATES = "last-notified-plugin-updates"
-private const val LOCAL_BINARY_MAX_BYTES = 512 * 1024
 private const val GLASSES_RELEASE_CHECK_INTERVAL_MILLIS = 4L * 60L * 60L * 1000L
-private const val BACKGROUND_UPDATE_CHECK_INTERVAL_MILLIS = 60L * 60L * 1000L
 private const val AUDIO_LEASE_ACQUIRE = "/audio/lease/acquire"
 private const val AUDIO_LEASE_RELEASE = "/audio/lease/release"
 private const val AUDIO_FRAMES = "/audio/frames"
@@ -252,17 +243,7 @@ class BusHubService : Service() {
     private val assistantExitHandler = Handler(Looper.getMainLooper())
     private val noticeDrainHandler = Handler(Looper.getMainLooper())
     private val assistSessionHandler = Handler(Looper.getMainLooper())
-    private val updateCheckHandler = Handler(Looper.getMainLooper())
-    @Volatile private var updateCheckLoopStopped = true
-    private val updateCheckTick = object : Runnable {
-        override fun run() {
-            if (updateCheckLoopStopped) return
-            runBackgroundUpdateChecks()
-            if (!updateCheckLoopStopped) {
-                updateCheckHandler.postDelayed(this, BACKGROUND_UPDATE_CHECK_INTERVAL_MILLIS)
-            }
-        }
-    }
+    private val updateNotifications by lazy { HubUpdateNotifications(applicationContext) }
     private val registrations = CopyOnWriteArrayList<Registration>()
     private val assistSession = GlassesAssistSession()
     @Volatile private var cxrClosedByServer = false
@@ -287,12 +268,12 @@ class BusHubService : Service() {
             pluginId: String?,
             verdict: PluginBusJournal.Verdict,
             reason: String?,
-        ) = this@BusHubService.recordLocalRoute(envelope, senderUid, pluginId, verdict, reason)
+        ) = pluginBusJournal.recordLocalRoute(envelope, senderUid, pluginId, verdict, reason)
         override fun recordRemoteRoute(
             envelope: BusEnvelope,
             verdict: PluginBusJournal.Verdict,
             reason: String?,
-        ) = this@BusHubService.recordRemoteRoute(envelope, verdict, reason)
+        ) = pluginBusJournal.recordRemoteRoute(envelope, verdict, reason)
     }
     private val noticeRouter = PhoneNoticeRouter(
         state = PhoneNoticeState(nowMs = { SystemClock.elapsedRealtime() }),
@@ -534,7 +515,6 @@ class BusHubService : Service() {
     private val skillRandom = SecureRandom()
     @Volatile private var skillPrincipalsCache: List<PhonePluginPrincipal>? = null
     private lateinit var pluginGuardianCoordinator: PluginGuardianCoordinator
-    private lateinit var mediaSyncCoordinator: MediaSyncCoordinator
     private lateinit var coreRemoteBridge: PhoneCoreRemoteBridge
     private lateinit var glassesFiles: GlassesFilesController
     private lateinit var repairHotspot: GlassesRepairHotspotBroker
@@ -1356,16 +1336,6 @@ class BusHubService : Service() {
             pageVersion = { entry -> entry.principal?.let { pageProviderFor(it.descriptor.id)?.descriptor?.pageSessionVersion } ?: 0 },
             pagesOnlyEntries = ::pagesOnlyEntriesListed,
         )
-        mediaSyncCoordinator = MediaSyncCoordinator(
-            context = applicationContext,
-            sendToGlasses = { path, payload ->
-                sendRemote(BusEnvelope(path = path, payload = payload)) == null
-            },
-            // Nothing photo sync sends from the phone is bulky; only the glasses stream bytes.
-            publishStatus = ::publishMediaSyncStatus,
-            logger = ::log,
-        )
-        refreshMediaSyncConsent()
         registerPluginPackageReceiver()
         registerWifiStateReceiver()
         phoneBatteryReporter = PhoneBatteryReporter(
@@ -1388,7 +1358,7 @@ class BusHubService : Service() {
             startCxrIfTokenAvailable()
         }
         connectSpp()
-        startPeriodicUpdateChecks()
+        updateNotifications.start()
         youtubeSetup.start()
         redditSetup.start()
         log("BusHubService created enabled=$hubEnabled")
@@ -1537,7 +1507,7 @@ class BusHubService : Service() {
         audioRelayStore?.let { it.setStatus(if (it.isEnabled()) PhoneAudioRelayStatus.WAITING_FOR_GLASSES else PhoneAudioRelayStatus.OFF) }
         if (::youtubeSetup.isInitialized) youtubeSetup.close()
         if (::redditSetup.isInitialized) redditSetup.close()
-        stopPeriodicUpdateChecks()
+        updateNotifications.stop()
         pinHandler.removeCallbacks(pinExpiryTick)
         inkResultHandler.removeCallbacksAndMessages(null)
         activityHandler.removeCallbacks(activityExpiryTick)
@@ -1583,7 +1553,6 @@ class BusHubService : Service() {
         inkRouter.close()
         if (::cameraCompanionController.isInitialized) cameraCompanionController.close()
         skillsExecutor.shutdown()
-        if (::mediaSyncCoordinator.isInitialized) mediaSyncCoordinator.close()
         synchronized(phoneAssistedPairingLock) { activePhoneAssistedPairing = null }
         manualPairingEngineSubscription?.close()
         manualPairingEngineSubscription = null
@@ -1622,7 +1591,7 @@ class BusHubService : Service() {
         }
         if (!protectedPathAllowed(envelope.path, senderUid, sender.principal)) {
             val code = if (BusPaths.isProtectedMediaSyncPath(envelope.path)) {
-                "PROTECTED_MEDIASYNC_PATH"
+                "MEDIA_SYNC_RETIRED"
             } else {
                 "PROTECTED_CAMERA_PATH"
             }
@@ -1937,7 +1906,7 @@ class BusHubService : Service() {
         }
         // Skills are phone-local: nothing arriving over CXR or SPP may enter that family.
         if (PathRules.matchesPrefix(envelope.path, SKILLS_ROOT)) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.REJECTED)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.REJECTED)
             return
         }
         if (PathRules.matchesPrefix(envelope.path, GLASSES_FILES_ROOT)) {
@@ -1945,37 +1914,32 @@ class BusHubService : Service() {
             // a copy's chunks in wire order, and handing them to the cached pool would not.
             val handled = ::glassesFiles.isInitialized && glassesFiles.handleRemote(envelope)
             if (envelope.path != GlassesFilesContract.DATA_PATH) {
-                recordRemoteRoute(envelope, if (handled) PluginBusJournal.Verdict.OK else PluginBusJournal.Verdict.REJECTED)
+                pluginBusJournal.recordRemoteRoute(envelope, if (handled) PluginBusJournal.Verdict.OK else PluginBusJournal.Verdict.REJECTED)
             }
             return
         }
         if (envelope.path == "/hub/probe") {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             log("hub probe received from glasses")
             return
         }
         if (envelope.path == BusPaths.HUB_CAPABILITIES) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             updateRemoteCapabilities(envelope.payload, renderedMapOrigin)
             val advertised = GlassesHubCapabilitiesContract.parse(envelope.payload)
             pageBroker.onGlassesCapabilities(
                 advertised.pageSessionVersion,
                 GlassesHubCapabilitiesContract.negotiatedLauncherInteractiveVersion(advertised),
             )
-            // The glasses re-announce on every transport-up, including after a hub restart that
-            // wiped their photo-sync consent. Re-push it on the same edge.
-            if (::mediaSyncCoordinator.isInitialized) {
-                executor.execute { mediaSyncCoordinator.onLinkUp() }
-            }
             // The glasses persist the boot-repair switch, but a reinstall or a toggle flipped
-            // while the link was down leaves them stale; ride the same edge the consent does.
+            // while the link was down leaves them stale. Reapply on each link-up.
             executor.execute { pushGlassesRepairConfig() }
             return
         }
         // Page traffic is answered by its one owner and never reaches a prefix subscriber.
         if (isPagePath(envelope.path)) {
             pageBroker.onGlasses(PathRules.normalizeAbsolute(envelope.path) ?: envelope.path, envelope.payload)
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             return
         }
         // The composer's capture engines and the ambient choices are hub-to-hub controls of the
@@ -1984,10 +1948,10 @@ class BusHubService : Service() {
             envelope.path == AmbientPreferencesContract.SIZES_SET_PATH
         ) {
             if (remoteLauncherInteractiveVersion?.let(LauncherInteractiveContract::isActive) != true) {
-                recordRemoteRoute(envelope, PluginBusJournal.Verdict.REJECTED, "LAUNCHER_NOT_NEGOTIATED")
+                pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.REJECTED, "LAUNCHER_NOT_NEGOTIATED")
                 return
             }
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             if (envelope.path == AmbientPreferencesContract.SIZES_SET_PATH) {
                 ambientExecutor.execute { if (::ambientSync.isInitialized) ambientSync.handleSizeSet(envelope.payload) }
             } else {
@@ -2004,7 +1968,7 @@ class BusHubService : Service() {
             val handled = (::youtubeSetup.isInitialized && youtubeSetup.handleRemote(envelope)) ||
                 (::redditSetup.isInitialized && redditSetup.handleRemote(envelope)) ||
                 (::coreRemoteBridge.isInitialized && coreRemoteBridge.handleRemote(envelope))
-            recordRemoteRoute(
+            pluginBusJournal.recordRemoteRoute(
                 envelope,
                 if (handled) PluginBusJournal.Verdict.OK else PluginBusJournal.Verdict.REJECTED,
                 if (handled) null else "INVALID_CORE_RESULT",
@@ -2033,14 +1997,11 @@ class BusHubService : Service() {
             return
         }
         if (handleManualSelfArmResponse(envelope)) return
-        if (::mediaSyncCoordinator.isInitialized && handleMediaSyncRemote(envelope)) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
-            return
-        }
+        if (BusPaths.isProtectedMediaSyncPath(envelope.path)) return
         if (::cameraCompanionController.isInitialized &&
             cameraCompanionController.onRemoteEnvelope(envelope)
         ) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             return
         }
         if (envelope.path == BusPaths.INK_EVENT) {
@@ -2049,53 +2010,53 @@ class BusHubService : Service() {
         }
         if (::pluginRegistry.isInitialized && pluginRegistry.handleRemote(envelope)) return
         if (handleHubPath(envelope, replyRemote = true)) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             return
         }
         if (envelope.path == BusPaths.NOTICE_INPUT) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             noticeRouter.handleGlassesInput(envelope)
             return
         }
         if (envelope.path == BusPaths.NOTICE_ACTION) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             noticeRouter.handleGlassesAction(envelope)
             return
         }
         if (envelope.path == BusPaths.NOTICE_CLOSED) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             noticeRouter.handleGlassesClosed(envelope)
             return
         }
         if (envelope.path == BusPaths.ACTIVITY_ACTION) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             activityRouter.handleGlassesAction(envelope)
             return
         }
         if (envelope.path == BusPaths.ACTIVITY_CLOSED) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             activityRouter.handleGlassesClosed(envelope)
             return
         }
         if (deliverLocal(envelope)) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             return
         }
         if (envelope.path == BusPaths.ERROR) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.REJECTED, "UNDELIVERABLE_ERROR")
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.REJECTED, "UNDELIVERABLE_ERROR")
             log("dropping undeliverable remote error id=${envelope.id}")
             return
         }
         if (envelope.binary != null) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.REJECTED, "NO_LIVE_REGISTRATION")
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.REJECTED, "NO_LIVE_REGISTRATION")
             log("dropping undeliverable binary ${envelope.path} id=${envelope.id}; no live registration")
             return
         }
         if (PhoneClientSupervisor.enqueue(applicationContext, envelope)) {
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK, "QUEUED_LOCAL")
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK, "QUEUED_LOCAL")
             return
         }
-        recordRemoteRoute(envelope, PluginBusJournal.Verdict.REJECTED, "NO_LOCAL_CLIENT")
+        pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.REJECTED, "NO_LOCAL_CLIENT")
         sendRemote(errorEnvelope(envelope.id, "NO_LOCAL_CLIENT"))
     }
 
@@ -2105,179 +2066,13 @@ class BusHubService : Service() {
         sender: AuthorizedSender,
         verdict: PluginBusJournal.Verdict,
         reason: String? = null,
-    ) = recordLocalRoute(envelope, senderUid, sender.principal?.descriptor?.id, verdict, reason)
+    ) = pluginBusJournal.recordLocalRoute(envelope, senderUid, sender.principal?.descriptor?.id, verdict, reason)
 
     private fun AuthorizedSender.toHudSender(uid: Int) = PhoneHudRouteSender(
         pluginId = principal?.descriptor?.id,
         replyBinder = replyBinder,
         uid = uid,
     )
-
-    private fun recordLocalRoute(
-        envelope: BusEnvelope,
-        senderUid: Int,
-        pluginId: String?,
-        verdict: PluginBusJournal.Verdict,
-        reason: String? = null,
-    ) {
-        if (senderUid == Process.myUid() || !pluginBusJournal.enabled.get()) return
-        try {
-            pluginBusJournal.record(
-                pluginId = pluginId,
-                category = journalCategory(envelope.path, envelope.binary != null),
-                direction = PluginBusJournal.Direction.PLUGIN_TO_HUB,
-                path = envelope.path,
-                sizeBytes = envelope.binary?.size,
-                verdict = verdict,
-                reason = journalRouteReason(reason),
-            )
-        } catch (_: Throwable) {
-            // Diagnostics must never affect bus routing.
-        }
-    }
-
-    private fun recordRemoteRoute(
-        envelope: BusEnvelope,
-        verdict: PluginBusJournal.Verdict,
-        reason: String? = null,
-    ) {
-        if (!pluginBusJournal.enabled.get()) return
-        try {
-            pluginBusJournal.record(
-                pluginId = journalPluginId(envelope),
-                category = journalCategory(envelope.path, envelope.binary != null),
-                direction = PluginBusJournal.Direction.GLASSES_TO_HUB,
-                path = envelope.path,
-                sizeBytes = envelope.binary?.size,
-                verdict = verdict,
-                reason = reason,
-            )
-        } catch (_: Throwable) {
-            // Diagnostics must never affect bus routing.
-        }
-    }
-
-    private fun recordLocalDelivery(
-        registration: Registration,
-        envelope: BusEnvelope,
-        verdict: PluginBusJournal.Verdict,
-        reason: String? = null,
-    ) {
-        if (!pluginBusJournal.enabled.get()) return
-        try {
-            pluginBusJournal.record(
-                pluginId = registration.principal?.descriptor?.id,
-                category = journalCategory(envelope.path, envelope.binary != null),
-                direction = PluginBusJournal.Direction.HUB_TO_PLUGIN,
-                path = envelope.path,
-                sizeBytes = envelope.binary?.size,
-                verdict = verdict,
-                reason = reason,
-            )
-        } catch (_: Throwable) {
-            // Diagnostics must never affect bus routing.
-        }
-    }
-
-    private fun recordExternalDelivery(
-        principal: PhonePluginPrincipal,
-        path: String,
-        sizeBytes: Int?,
-        verdict: PluginBusJournal.Verdict,
-        reason: String? = null,
-    ) {
-        if (!pluginBusJournal.enabled.get()) return
-        try {
-            pluginBusJournal.record(
-                pluginId = principal.descriptor.id,
-                category = journalCategory(path, sizeBytes != null),
-                direction = PluginBusJournal.Direction.HUB_TO_PLUGIN,
-                path = path,
-                sizeBytes = sizeBytes,
-                verdict = verdict,
-                reason = reason,
-            )
-        } catch (_: Throwable) {
-            // Diagnostics must never affect bus routing.
-        }
-    }
-
-    private fun recordOversizedBinary(
-        pluginId: String?,
-        direction: PluginBusJournal.Direction,
-        path: String,
-        sizeBytes: Int,
-    ) {
-        if (!pluginBusJournal.enabled.get()) return
-        try {
-            val sizeKiB = (sizeBytes.toLong() + 1023L) / 1024L
-            val limitKiB = LOCAL_BINARY_MAX_BYTES / 1024
-            pluginBusJournal.record(
-                pluginId = pluginId,
-                category = PluginBusJournal.Category.BINARY,
-                direction = direction,
-                path = path,
-                sizeBytes = sizeBytes,
-                verdict = PluginBusJournal.Verdict.REJECTED,
-                reason = "binary too large: ${sizeKiB}KiB > ${limitKiB}KiB",
-            )
-        } catch (_: Throwable) {
-            // Diagnostics must never affect bus routing.
-        }
-    }
-
-    private fun recordRemoteTransport(
-        envelope: BusEnvelope,
-        verdict: PluginBusJournal.Verdict,
-        reason: String,
-    ) {
-        if (!pluginBusJournal.enabled.get()) return
-        try {
-            pluginBusJournal.record(
-                pluginId = journalPluginId(envelope),
-                category = journalCategory(envelope.path, envelope.binary != null),
-                direction = PluginBusJournal.Direction.HUB_TO_GLASSES,
-                path = envelope.path,
-                sizeBytes = envelope.binary?.size,
-                verdict = verdict,
-                reason = reason,
-            )
-        } catch (_: Throwable) {
-            // Diagnostics must never affect bus routing.
-        }
-    }
-
-    private fun journalRouteReason(reason: String?): String? = when {
-        reason == "PENDING_APPROVAL" -> "PENDING_USER_APPROVAL"
-        reason?.startsWith("CAPABILITY_REQUIRED_") == true ->
-            "capability denied: ${reason.removePrefix("CAPABILITY_REQUIRED_").lowercase()}"
-        else -> reason
-    }
-
-    private fun journalPluginId(envelope: BusEnvelope): String? {
-        val explicit = envelope.payload.optString("ownerPluginId")
-            .ifBlank { envelope.payload.optString("pluginId") }
-        if (explicit.isNotBlank()) return explicit
-        val surfaceId = envelope.payload.optString("surfaceId")
-            .ifBlank { envelope.payload.optString("activityId") }
-        return surfaceId.substringBefore(':').takeIf { ':' in surfaceId && it.isNotBlank() }
-    }
-
-    private fun journalCategory(path: String, hasBinary: Boolean): PluginBusJournal.Category = when (path) {
-        BusPaths.SURFACE_SHOW, BusPaths.SURFACE_UPDATE, BusPaths.SURFACE_HIDE,
-        BusPaths.PIN_SHOW, BusPaths.PIN_HIDE,
-        BusPaths.NOTICE_SHOW, BusPaths.NOTICE_UPDATE, BusPaths.NOTICE_HIDE,
-        BusPaths.ACTIVITY_START, BusPaths.ACTIVITY_UPDATE, BusPaths.ACTIVITY_END,
-        -> PluginBusJournal.Category.SURFACE
-        BusPaths.SURFACE_INPUT, BusPaths.PLUGIN_INPUT,
-        BusPaths.NOTICE_INPUT, BusPaths.NOTICE_ACTION, BusPaths.NOTICE_CLOSED,
-        BusPaths.ACTIVITY_ACTION, BusPaths.ACTIVITY_CLOSED,
-        -> PluginBusJournal.Category.INPUT
-        BusPaths.PLUGIN_OPEN, BusPaths.PLUGIN_CLOSE -> PluginBusJournal.Category.LIFECYCLE
-        BusPaths.PLUGIN_REGISTRATION -> PluginBusJournal.Category.REGISTRATION
-        BusPaths.LAUNCHER_LIST, BusPaths.LAUNCHER_OPEN -> PluginBusJournal.Category.LAUNCHER
-        else -> if (hasBinary) PluginBusJournal.Category.BINARY else PluginBusJournal.Category.TRANSPORT
-    }
 
     private fun handleHubPath(
         envelope: BusEnvelope,
@@ -2295,14 +2090,6 @@ class BusHubService : Service() {
             BusPaths.CAMERA_SNAPSHOT_REQUEST -> {
                 if (replyRemote || principal == null) return false
                 requestCameraSnapshot(envelope, principal)
-            }
-            BusPaths.MEDIA_SYNC_SETTINGS -> executor.execute {
-                if (::mediaSyncCoordinator.isInitialized) {
-                    mediaSyncCoordinator.applySettings(envelope.payload)
-                }
-            }
-            BusPaths.MEDIA_SYNC_NOW -> executor.execute {
-                if (::mediaSyncCoordinator.isInitialized) mediaSyncCoordinator.requestSyncNow()
             }
             BusPaths.WIRELESS_ADB_REQUEST -> {
                 if (replyRemote || principal == null) return false
@@ -2720,7 +2507,7 @@ class BusHubService : Service() {
             if (excludeUid != null && registration.uid == excludeUid) return@forEach
             if (registrationMatches(registration, envelope)) {
                 if (binary != null && binary.size > LOCAL_BINARY_MAX_BYTES) {
-                    recordOversizedBinary(
+                    pluginBusJournal.recordOversizedBinary(
                         pluginId = registration.principal?.descriptor?.id,
                         direction = PluginBusJournal.Direction.HUB_TO_PLUGIN,
                         path = envelope.path,
@@ -2739,9 +2526,9 @@ class BusHubService : Service() {
                     delivered = true
                     PhoneClientSupervisor.touch()
                 }.onSuccess {
-                    recordLocalDelivery(registration, envelope, PluginBusJournal.Verdict.OK, "LOCAL")
+                    pluginBusJournal.recordLocalDelivery(registration.principal, envelope, PluginBusJournal.Verdict.OK, "LOCAL")
                 }.onFailure {
-                    recordLocalDelivery(registration, envelope, PluginBusJournal.Verdict.REJECTED, "DEAD_CALLBACK")
+                    pluginBusJournal.recordLocalDelivery(registration.principal, envelope, PluginBusJournal.Verdict.REJECTED, "DEAD_CALLBACK")
                     removeRegistration(registration, "dead callback")
                 }
             }
@@ -2754,7 +2541,6 @@ class BusHubService : Service() {
                 envelope.path,
                 registration.uid,
                 registration.principal,
-                ProtectedPathDirection.RECEIVE,
             )
         ) return false
         val addressed = registration.principal
@@ -2774,79 +2560,12 @@ class BusHubService : Service() {
         path: String,
         uid: Int,
         principal: PhonePluginPrincipal?,
-        direction: ProtectedPathDirection = ProtectedPathDirection.SEND,
     ): Boolean = ProtectedPathAccessPolicy.isAllowed(
         path = path,
         isHubUid = uid == Process.myUid(),
         principal = principal,
         grantState = principal?.let(pluginGrantStore::stateFor),
-        direction = direction,
     )
-
-    /**
-     * Photo-sync status, delivered one registration at a time.
-     *
-     * The plugin SDK drops any message whose payload lacks its own pluginId, so a single broadcast
-     * copy was swallowed before it ever reached the settings screen — the screen sat on
-     * "Connecting to Rokid Nexus" forever while the hub synced perfectly. Stamping each recipient's
-     * id in is what makes status visible; [registrationMatches] still decides who may receive it.
-     */
-    private fun publishMediaSyncStatus(payload: JSONObject) {
-        registrations.forEach { registration ->
-            val pluginId = registration.principal?.descriptor?.id ?: return@forEach
-            val stamped = runCatching { JSONObject(payload.toString()).put("pluginId", pluginId) }
-                .getOrNull() ?: return@forEach
-            deliverLocal(
-                BusEnvelope(path = BusPaths.MEDIA_SYNC_STATUS, payload = stamped),
-                targetBinder = registration.callbackBinder,
-            )
-        }
-    }
-
-    /** Hub-to-hub photo-sync traffic: engine state, the config request, and the data plane. */
-    private fun handleMediaSyncRemote(envelope: BusEnvelope): Boolean = when {
-        envelope.path == BusPaths.MEDIA_SYNC_STATE -> {
-            executor.execute { mediaSyncCoordinator.onGlassesState(envelope.payload) }
-            true
-        }
-        envelope.path == BusPaths.MEDIA_SYNC_CONFIG_REQUEST -> {
-            // A restarted glasses hub has lost its consent and the transport never bounced, so
-            // nothing would have re-pushed it. Answer instead of leaving it dormant.
-            executor.execute { mediaSyncCoordinator.onLinkUp() }
-            true
-        }
-        BusPaths.isMediaSyncTransferPath(envelope.path) -> {
-            // Deliberately NOT `executor`: that is a cached thread pool, and dispatching an
-            // ordered byte stream onto it lets chunks race each other into the staging file.
-            // Every chunk still lands exactly once, so lengths stay right while content is
-            // scrambled - which is precisely how this failed on device. The coordinator owns a
-            // single-threaded data plane; handing it envelopes from this one reader thread is
-            // what preserves wire order.
-            mediaSyncCoordinator.onTransferEnvelope(
-                envelope.path,
-                envelope.payload,
-                envelope.binary,
-            )
-            true
-        }
-        else -> false
-    }
-
-    /**
-     * Photo sync stays dormant until the wearer approves a `mediasync` plugin: the capability
-     * grant is the consent, so the hub never moves private captures on its own initiative.
-     */
-    private fun refreshMediaSyncConsent() {
-        if (!::mediaSyncCoordinator.isInitialized || !::pluginGrantReconciler.isInitialized) return
-        val consented = runCatching {
-            pluginGrantReconciler.reconcile().validPrincipals.any { principal ->
-                val state = pluginGrantStore.stateFor(principal)
-                state is PluginGrantState.Approved &&
-                    PluginCapability.MEDIA_SYNC in state.capabilities
-            }
-        }.getOrDefault(false)
-        mediaSyncCoordinator.onConsentChanged(consented)
-    }
 
     private fun handleLocalTts(
         envelope: BusEnvelope,
@@ -3115,7 +2834,6 @@ class BusHubService : Service() {
             skillsExecutor.execute { skillsCoordinator.onAuthorizationChanged(key) }
         }
         cameraConsumerReadiness.recompute()
-        refreshMediaSyncConsent()
         notifyLinkState()
     }
 
@@ -3159,7 +2877,6 @@ class BusHubService : Service() {
         }
         handleSideloadNotification(packageName, action, replacing, reconciliation.candidates)
         cameraConsumerReadiness.recompute()
-        refreshMediaSyncConsent()
         // Keyed by owner id, not by registration: the pin's owner is usually dormant by
         // the time it is uninstalled, so there is no binder left to notice it going away.
         pinRouter.ownerPluginId()?.let { owner ->
@@ -3268,21 +2985,21 @@ class BusHubService : Service() {
         payload: JSONObject,
     ): Boolean {
         if (!protectedPathAllowed(path, principal.uid, principal)) {
-            recordExternalDelivery(principal, path, null, PluginBusJournal.Verdict.REJECTED, "PROTECTED_CAMERA_PATH")
+            pluginBusJournal.recordExternalDelivery(principal, path, null, PluginBusJournal.Verdict.REJECTED, "PROTECTED_CAMERA_PATH")
             return false
         }
         val registration = registrations.singleOrNull { it.principal?.grantKey() == principal.grantKey() }
         if (registration == null) {
-            recordExternalDelivery(principal, path, null, PluginBusJournal.Verdict.REJECTED, "NO_LIVE_REGISTRATION")
+            pluginBusJournal.recordExternalDelivery(principal, path, null, PluginBusJournal.Verdict.REJECTED, "NO_LIVE_REGISTRATION")
             return false
         }
         val bytes = payload.toString().toByteArray(Charsets.UTF_8)
         return runCatching {
             registration.callback.onMessage(path, id, bytes)
-            recordExternalDelivery(principal, path, null, PluginBusJournal.Verdict.OK, "LOCAL")
+            pluginBusJournal.recordExternalDelivery(principal, path, null, PluginBusJournal.Verdict.OK, "LOCAL")
             true
         }.getOrElse {
-            recordExternalDelivery(principal, path, null, PluginBusJournal.Verdict.REJECTED, "DEAD_CALLBACK")
+            pluginBusJournal.recordExternalDelivery(principal, path, null, PluginBusJournal.Verdict.REJECTED, "DEAD_CALLBACK")
             removeRegistration(registration, "dead callback")
             false
         }
@@ -3296,7 +3013,7 @@ class BusHubService : Service() {
         data: ByteArray,
     ): Boolean {
         if (data.size > LOCAL_BINARY_MAX_BYTES) {
-            recordOversizedBinary(
+            pluginBusJournal.recordOversizedBinary(
                 pluginId = principal.descriptor.id,
                 direction = PluginBusJournal.Direction.HUB_TO_PLUGIN,
                 path = path,
@@ -3306,21 +3023,21 @@ class BusHubService : Service() {
             return false
         }
         if (!protectedPathAllowed(path, principal.uid, principal)) {
-            recordExternalDelivery(principal, path, data.size, PluginBusJournal.Verdict.REJECTED, "PROTECTED_CAMERA_PATH")
+            pluginBusJournal.recordExternalDelivery(principal, path, data.size, PluginBusJournal.Verdict.REJECTED, "PROTECTED_CAMERA_PATH")
             return false
         }
         val registration = registrations.singleOrNull { it.principal?.grantKey() == principal.grantKey() }
         if (registration == null) {
-            recordExternalDelivery(principal, path, data.size, PluginBusJournal.Verdict.REJECTED, "NO_LIVE_REGISTRATION")
+            pluginBusJournal.recordExternalDelivery(principal, path, data.size, PluginBusJournal.Verdict.REJECTED, "NO_LIVE_REGISTRATION")
             return false
         }
         val bytes = payload.toString().toByteArray(Charsets.UTF_8)
         return runCatching {
             registration.callback.onBinaryMessage(path, id, bytes, data)
-            recordExternalDelivery(principal, path, data.size, PluginBusJournal.Verdict.OK, "LOCAL")
+            pluginBusJournal.recordExternalDelivery(principal, path, data.size, PluginBusJournal.Verdict.OK, "LOCAL")
             true
         }.getOrElse {
-            recordExternalDelivery(principal, path, data.size, PluginBusJournal.Verdict.REJECTED, "DEAD_CALLBACK")
+            pluginBusJournal.recordExternalDelivery(principal, path, data.size, PluginBusJournal.Verdict.REJECTED, "DEAD_CALLBACK")
             removeRegistration(registration, "dead callback")
             false
         }
@@ -3653,10 +3370,10 @@ class BusHubService : Service() {
             runCatching {
                 registration.callback.onMessage(revoked.path, revoked.id, payload)
             }.onSuccess {
-                recordLocalDelivery(registration, revoked, PluginBusJournal.Verdict.OK, "LOCAL")
+                pluginBusJournal.recordLocalDelivery(registration.principal, revoked, PluginBusJournal.Verdict.OK, "LOCAL")
             }.onFailure {
-                recordLocalDelivery(
-                    registration,
+                pluginBusJournal.recordLocalDelivery(
+                    registration.principal,
                     revoked,
                     PluginBusJournal.Verdict.REJECTED,
                     "DEAD_CALLBACK",
@@ -4014,34 +3731,34 @@ class BusHubService : Service() {
         if (SppKeyProvisioning.isReserved(envelope.path)) return "INVALID_PATH"
         if (envelope.binary != null) {
             if (sppSession == null) {
-                recordRemoteTransport(envelope, PluginBusJournal.Verdict.REJECTED, "NO_DATA_PLANE")
+                pluginBusJournal.recordRemoteTransport(envelope, PluginBusJournal.Verdict.REJECTED, "NO_DATA_PLANE")
                 return "NO_DATA_PLANE"
             }
             return if (writeSpp(envelope)) {
-                recordRemoteTransport(envelope, PluginBusJournal.Verdict.OK, "SPP")
+                pluginBusJournal.recordRemoteTransport(envelope, PluginBusJournal.Verdict.OK, "SPP")
                 null
             } else {
-                recordRemoteTransport(envelope, PluginBusJournal.Verdict.REJECTED, "NO_DATA_PLANE")
+                pluginBusJournal.recordRemoteTransport(envelope, PluginBusJournal.Verdict.REJECTED, "NO_DATA_PLANE")
                 "NO_DATA_PLANE"
             }
         }
         val bytes = FrameProtocol.toJsonBytes(envelope)
         if (bytes.size <= BusConstants.CXR_CONTROL_MAX_BYTES && isCxrUp()) {
             if (sendCxr(envelope)) {
-                recordRemoteTransport(envelope, PluginBusJournal.Verdict.OK, "CXR")
+                pluginBusJournal.recordRemoteTransport(envelope, PluginBusJournal.Verdict.OK, "CXR")
                 return null
             }
         }
         if (bytes.size > BusConstants.CXR_CONTROL_MAX_BYTES && sppSession == null) {
-            recordRemoteTransport(envelope, PluginBusJournal.Verdict.REJECTED, "NO_DATA_PLANE")
+            pluginBusJournal.recordRemoteTransport(envelope, PluginBusJournal.Verdict.REJECTED, "NO_DATA_PLANE")
             return "NO_DATA_PLANE"
         }
         if (writeSpp(envelope)) {
-            recordRemoteTransport(envelope, PluginBusJournal.Verdict.OK, "SPP")
+            pluginBusJournal.recordRemoteTransport(envelope, PluginBusJournal.Verdict.OK, "SPP")
             return null
         }
         val error = if (bytes.size > BusConstants.CXR_CONTROL_MAX_BYTES) "NO_DATA_PLANE" else "NO_LINK"
-        recordRemoteTransport(envelope, PluginBusJournal.Verdict.REJECTED, error)
+        pluginBusJournal.recordRemoteTransport(envelope, PluginBusJournal.Verdict.REJECTED, error)
         return error
     }
 
@@ -4832,7 +4549,7 @@ class BusHubService : Service() {
             if (!accepted) {
                 return false
             }
-            recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
+            pluginBusJournal.recordRemoteRoute(envelope, PluginBusJournal.Verdict.OK)
             log("glasses connect port updated")
             return true
         }
@@ -4855,7 +4572,7 @@ class BusHubService : Service() {
             requestId,
             envelope.payload.optInt("connectPort"),
         )
-        recordRemoteRoute(
+        pluginBusJournal.recordRemoteRoute(
             envelope,
             if (errorCode == null) PluginBusJournal.Verdict.OK else PluginBusJournal.Verdict.REJECTED,
             errorCode,
@@ -5266,120 +4983,6 @@ class BusHubService : Service() {
             log("CXR decode failed")
         }.getOrNull()
 
-    private fun startPeriodicUpdateChecks() {
-        updateCheckLoopStopped = false
-        createUpdateNotificationChannel()
-        updateCheckHandler.post(updateCheckTick)
-    }
-
-    private fun stopPeriodicUpdateChecks() {
-        updateCheckLoopStopped = true
-        updateCheckHandler.removeCallbacks(updateCheckTick)
-    }
-
-    private fun runBackgroundUpdateChecks() {
-        runCatching {
-            NexusUpdateManager.checkForUpdates(applicationContext) { result ->
-                if (!updateCheckLoopStopped && result is NexusUpdateCheckResult.Available) {
-                    maybeNotifyAppUpdate(result.release)
-                }
-            }
-        }.onFailure { failure ->
-            Log.w(TAG, "Could not start app update check", failure)
-        }
-        runCatching {
-            PluginUpdateChecker.refreshIfStale(applicationContext) { updates ->
-                if (!updateCheckLoopStopped) maybeNotifyPluginUpdates(updates)
-            }
-        }.onFailure { failure ->
-            Log.w(TAG, "Could not start plugin update check", failure)
-        }
-    }
-
-    private fun maybeNotifyAppUpdate(release: NexusAppRelease) {
-        val preferences = updateNotificationPreferences()
-        val version = release.versionName
-        val lastNotifiedVersion = preferences.getString(PREF_LAST_NOTIFIED_APP_VERSION, null)
-        if (!UpdateNotificationPolicy.shouldNotifyAppUpdate(version, lastNotifiedVersion)) return
-
-        if (postUpdateNotification(
-                notificationId = APP_UPDATE_NOTIFICATION_ID,
-                title = "Rokid Nexus update available",
-                text = "Version $version is available.",
-            )
-        ) {
-            preferences.edit().putString(PREF_LAST_NOTIFIED_APP_VERSION, version).apply()
-        }
-    }
-
-    private fun maybeNotifyPluginUpdates(updates: List<PluginUpdateInfo>) {
-        val updateSet = UpdateNotificationPolicy.pluginUpdateSet(updates)
-        val preferences = updateNotificationPreferences()
-        val lastNotifiedSet = preferences.getStringSet(PREF_LAST_NOTIFIED_PLUGIN_UPDATES, null)?.toSet()
-        if (!UpdateNotificationPolicy.shouldNotifyPluginUpdates(updateSet, lastNotifiedSet)) return
-
-        val count = updateSet.size
-        val title = if (count == 1) {
-            "1 plugin update available"
-        } else {
-            "$count plugin updates available"
-        }
-        if (postUpdateNotification(
-                notificationId = PLUGIN_UPDATE_NOTIFICATION_ID,
-                title = title,
-                text = "Open Rokid Nexus to review and install.",
-            )
-        ) {
-            preferences.edit().putStringSet(PREF_LAST_NOTIFIED_PLUGIN_UPDATES, updateSet).apply()
-        }
-    }
-
-    private fun createUpdateNotificationChannel() {
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(
-                UPDATES_CHANNEL_ID,
-                "Updates available",
-                NotificationManager.IMPORTANCE_DEFAULT,
-            ),
-        )
-    }
-
-    private fun postUpdateNotification(
-        notificationId: Int,
-        title: String,
-        text: String,
-    ): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            Log.d(TAG, "Update notification skipped: POST_NOTIFICATIONS permission not granted")
-            return false
-        }
-        val openApp = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notification = Notification.Builder(this, UPDATES_CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setSmallIcon(R.drawable.ic_nexus_status)
-            .setContentIntent(openApp)
-            .setAutoCancel(true)
-            .setOngoing(false)
-            .build()
-        return runCatching {
-            getSystemService(NotificationManager::class.java).notify(notificationId, notification)
-            true
-        }.onFailure { failure ->
-            Log.w(TAG, "Could not post update notification", failure)
-        }.getOrDefault(false)
-    }
-
-    private fun updateNotificationPreferences() =
-        getSharedPreferences(UPDATE_NOTIFICATION_PREFERENCES, MODE_PRIVATE)
-
     private fun startForegroundWithType(stopping: Boolean = false): SttError? {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
@@ -5631,7 +5234,6 @@ class BusHubService : Service() {
             cameraCompanionController.onLinkLost()
         }
         if (state and (LinkStateBits.CXR_CONTROL_UP or LinkStateBits.SPP_DATA_UP) == 0) {
-            if (::mediaSyncCoordinator.isInitialized) mediaSyncCoordinator.onLinkLost()
             remoteImageSurfaceVersion = 0
             remoteInkSurfaceVersion = 0
             remoteMaxImageBytes = 0
@@ -5657,12 +5259,6 @@ class BusHubService : Service() {
         // Page support is a property of this connection: losing it ends every page and a
         // reconnect renegotiates it; losing SPP alone ends only the pages that needed it.
         pageBroker.onLinkState(previousTransportState, state)
-        if (::mediaSyncCoordinator.isInitialized &&
-            state and LinkStateBits.CXR_CONTROL_UP != 0 &&
-            previousTransportState and LinkStateBits.CXR_CONTROL_UP == 0
-        ) {
-            mediaSyncCoordinator.onLinkUp()
-        }
         updateStatusNotification(state)
         registrations.forEach { registration ->
             runCatching { registration.callback.onLinkState(state) }
@@ -5945,10 +5541,10 @@ class BusHubService : Service() {
     /** Sends over SPP only: never CXR control and never queued. Route geometry and heading ride it. */
     private fun sendDataPlane(envelope: BusEnvelope): String? {
         if (sppSession == null || !writeSpp(envelope)) {
-            recordRemoteTransport(envelope, PluginBusJournal.Verdict.REJECTED, "NO_DATA_PLANE")
+            pluginBusJournal.recordRemoteTransport(envelope, PluginBusJournal.Verdict.REJECTED, "NO_DATA_PLANE")
             return "NO_DATA_PLANE"
         }
-        recordRemoteTransport(envelope, PluginBusJournal.Verdict.OK, "SPP")
+        pluginBusJournal.recordRemoteTransport(envelope, PluginBusJournal.Verdict.OK, "SPP")
         return null
     }
 

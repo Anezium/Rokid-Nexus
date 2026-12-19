@@ -83,12 +83,11 @@ internal object SelfArmBootRepairPolicy {
         wifiEnabledNow: Boolean,
         wifiHubOwned: Boolean,
         setupSessionActive: Boolean,
-        mediaSyncSessionActive: Boolean,
         cameraSessionActive: Boolean,
     ): WifiRestore = when {
         !repairOwesWifiOff -> WifiRestore.NOT_OWED
         !wifiEnabledNow -> WifiRestore.SETTLED
-        wifiHubOwned || setupSessionActive || mediaSyncSessionActive ||
+        wifiHubOwned || setupSessionActive ||
             // A camera session that found the radio already up never claims hub ownership, so the
             // ownership check alone would let the restore cut the link mid-viewfinder.
             cameraSessionActive -> WifiRestore.YIELDED

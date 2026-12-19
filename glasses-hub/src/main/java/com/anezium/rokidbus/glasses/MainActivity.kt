@@ -628,13 +628,6 @@ class MainActivity : Activity() {
         ) {
             add(Manifest.permission.BLUETOOTH_CONNECT)
         }
-        // Photo sync reads /sdcard/DCIM/Camera; without this grant the sync engine reports
-        // "storage permission needed" to the phone instead of silently syncing nothing.
-        if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            add(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
     }
 
     private fun text(sizeSp: Float, color: Int, bold: Boolean = false): TextView =

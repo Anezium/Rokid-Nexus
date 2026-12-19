@@ -155,7 +155,7 @@ that could contain `:` travel base64-encoded. The bridge re-validates everything
 on any surprise: unknown command, malformed nonce, replayed nonce, bad token, wrong shape.
 The current allow-list (helper `2026-11-07.2`) is `wifi_enable`, `wifi_disable`,
 `wifi_connect`, `wifi_connect_files`, `wifi_forget`, `wifi_cleanup_files`,
-`delete_capture`, `adb_wifi_enable`, `adb_wifi_disable`, `audio_capture_start`,
+`adb_wifi_enable`, `adb_wifi_disable`, `audio_capture_start`,
 and `audio_capture_stop`. The Wireless ADB plugin uses the two `adb_wifi_*`
 commands only to toggle the transport; pairing start/stop uses
 the hub's already authenticated local KADB identity with separately validated,

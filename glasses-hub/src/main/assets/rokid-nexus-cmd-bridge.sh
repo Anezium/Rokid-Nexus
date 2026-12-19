@@ -14,7 +14,6 @@ VERSION="2026-11-07.2"
 AUDIO_PIDFILE="$BASE/rokid-nexus-audio.pid"
 FILES_NETWORKS="$BASE/$NAME.files-networks"
 FILES_NETWORK_LIMIT=8
-CAPTURE_DIR="/sdcard/DCIM/Camera"
 SCRIPT_PATH="$BASE/$NAME.sh"
 PACKAGE="com.anezium.rokidbus.glasses"
 ASSET_PATH="assets/rokid-nexus-cmd-bridge.sh"
@@ -535,22 +534,6 @@ EOF
       fi
       token_input="${SECRET}:${command}:${nonce}:${ssid_encoded}"
       ;;
-    delete_capture)
-      name_encoded="$field3"
-      token="$field4"
-      case "$name_encoded" in
-        ""|*[!A-Za-z0-9+/=]*)
-          reject_request "$request_file" "$file_nonce" format
-          return
-          ;;
-      esac
-      if [ -n "$field5" ] || [ -n "$field6" ] || [ -z "$token" ] ||
-        [ "$request_line" != "$command:$nonce:$name_encoded:$token" ]; then
-        reject_request "$request_file" "$file_nonce" format
-        return
-      fi
-      token_input="${SECRET}:${command}:${nonce}:${name_encoded}"
-      ;;
     *)
       reject_request "$request_file" "$file_nonce" command
       return
@@ -748,40 +731,6 @@ EOF
           write_response "$nonce" error command_failed
           log_line "command failed command=adb_wifi_disable nonce=$nonce"
         fi
-      fi
-      ;;
-    delete_capture)
-      # The wearer's captures belong to the camera app, so scoped storage refuses the hub's own
-      # delete. Shell may remove them - but only ever one of the camera's own capture files:
-      # the name is re-validated here rather than trusted, and anything with a path separator, a
-      # leading dot or an unexpected character is refused outright, so this command can never be
-      # steered outside the capture directory.
-      if ! capture_name="$(printf '%s' "$name_encoded" | base64 -d 2>/dev/null)"; then
-        write_response "$nonce" error decode_failed
-        log_line "command failed command=delete_capture nonce=$nonce reason=decode"
-      else
-        case "$capture_name" in
-          ""|.*|*/*|*[!A-Za-z0-9._+-]*)
-            write_response "$nonce" error name_invalid
-            log_line "command failed command=delete_capture nonce=$nonce reason=name"
-            ;;
-          *)
-            if [ "${#capture_name}" -gt 255 ]; then
-              write_response "$nonce" error name_invalid
-              log_line "command failed command=delete_capture nonce=$nonce reason=length"
-            elif [ ! -f "$CAPTURE_DIR/$capture_name" ]; then
-              write_response "$nonce" ok ""
-              log_line "command completed command=delete_capture nonce=$nonce reason=absent"
-            elif rm -f "$CAPTURE_DIR/$capture_name" >/dev/null 2>&1 &&
-              [ ! -f "$CAPTURE_DIR/$capture_name" ]; then
-              write_response "$nonce" ok ""
-              log_line "command completed command=delete_capture nonce=$nonce"
-            else
-              write_response "$nonce" error command_failed
-              log_line "command failed command=delete_capture nonce=$nonce"
-            fi
-            ;;
-        esac
       fi
       ;;
     wifi_connect)
