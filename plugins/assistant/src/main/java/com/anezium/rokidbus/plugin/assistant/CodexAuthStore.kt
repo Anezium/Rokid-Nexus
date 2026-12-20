@@ -169,6 +169,11 @@ class CodexAuthStore internal constructor(
         if (prefs.getString(KEY_SELECTED_PROVIDER_ID, null) == CHATGPT_PROVIDER_ID) {
             editor.remove(KEY_SELECTED_PROVIDER_ID)
         }
+        if (prefs.getString(KEY_SUBAGENT_PROVIDER_ID, null) == CHATGPT_PROVIDER_ID) {
+            editor.remove(KEY_SUBAGENT_PROVIDER_ID)
+            editor.remove(KEY_SUBAGENT_MODEL)
+            editor.remove(KEY_SUBAGENT_EFFORT)
+        }
         editor.apply()
     }
 
@@ -542,6 +547,79 @@ class CodexAuthStore internal constructor(
             .apply()
     }
 
+    fun subAgentEnabled(): Boolean =
+        prefs.getBoolean(KEY_SUBAGENT_ENABLED, true)
+
+    fun setSubAgentEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SUBAGENT_ENABLED, enabled).apply()
+    }
+
+    /** Null means follow the provider selected for the main Assistant. */
+    fun subAgentProviderId(): String? =
+        prefs.getString(KEY_SUBAGENT_PROVIDER_ID, null)
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+            ?.takeIf(::isValidSelectedProviderId)
+
+    fun setSubAgentProviderId(id: String?) {
+        val normalized = id?.trim()?.takeIf(String::isNotBlank)
+        if (normalized != null) require(isValidSelectedProviderId(normalized)) { "Unknown provider: $normalized" }
+        prefs.edit().apply {
+            if (normalized == null) remove(KEY_SUBAGENT_PROVIDER_ID)
+            else putString(KEY_SUBAGENT_PROVIDER_ID, normalized)
+            // Switching provider clears any model/effort override tailored to the previous one.
+            remove(KEY_SUBAGENT_MODEL)
+            remove(KEY_SUBAGENT_EFFORT)
+        }.apply()
+    }
+
+    /** Optional model override for the sub-agent; null uses the chosen provider's normal model. */
+    fun subAgentModel(): String? =
+        prefs.getString(KEY_SUBAGENT_MODEL, null)
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+
+    fun setSubAgentModel(model: String?) {
+        val normalized = model?.trim()?.takeIf(String::isNotBlank)
+        prefs.edit().apply {
+            if (normalized == null) remove(KEY_SUBAGENT_MODEL)
+            else putString(KEY_SUBAGENT_MODEL, normalized)
+        }.apply()
+    }
+
+    /** Optional reasoning effort override for the sub-agent; null uses a deeper default when supported. */
+    fun subAgentReasoningEffort(): String? =
+        prefs.getString(KEY_SUBAGENT_EFFORT, null)
+            ?.trim()
+            ?.takeIf(String::isNotBlank)
+
+    fun setSubAgentReasoningEffort(effort: String?) {
+        val normalized = effort?.trim()?.takeIf(String::isNotBlank)
+        prefs.edit().apply {
+            if (normalized == null) remove(KEY_SUBAGENT_EFFORT)
+            else putString(KEY_SUBAGENT_EFFORT, normalized)
+        }.apply()
+    }
+
+    fun subAgentReadPersonalContext(): Boolean =
+        prefs.getBoolean(KEY_SUBAGENT_READ_PERSONAL_CONTEXT, true)
+
+    fun setSubAgentReadPersonalContext(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SUBAGENT_READ_PERSONAL_CONTEXT, enabled).apply()
+    }
+
+    /** Stable ChatGPT account identity; unaffected by routine access-token refreshes. */
+    fun chatGptAccountId(): String? =
+        oauthTokens()?.accountId?.trim()?.takeIf(String::isNotEmpty)
+
+    internal fun watchChatGptAuthChanges(onChanged: () -> Unit): () -> Unit {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == KEY_OAUTH_TOKENS) onChanged()
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     fun saveOAuth(
         tokens: CodexChatGptOAuthTokenBundle,
         apiKey: String?,
@@ -685,6 +763,11 @@ class CodexAuthStore internal constructor(
         private const val KEY_SIGN_IN_REDIRECT = "chatgpt_sign_in_redirect"
         private const val KEY_SIGN_IN_AUTHORIZE = "chatgpt_sign_in_authorize"
         private const val KEY_SIGN_IN_COMPLETED_STATE = "chatgpt_sign_in_completed_state"
+        private const val KEY_SUBAGENT_ENABLED = "subagent_enabled"
+        private const val KEY_SUBAGENT_PROVIDER_ID = "subagent_provider_id"
+        private const val KEY_SUBAGENT_MODEL = "subagent_model"
+        private const val KEY_SUBAGENT_EFFORT = "subagent_effort"
+        private const val KEY_SUBAGENT_READ_PERSONAL_CONTEXT = "subagent_read_personal_context"
 
         private fun supportedIdleWindowMinutes(minutes: Int): Int =
             if (minutes == UNLIMITED_IDLE_WINDOW_MINUTES) {

@@ -3,6 +3,10 @@ package com.anezium.rokidbus.plugin.assistant
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import com.anezium.rokidbus.client.PluginRegistrationResult
+import com.anezium.rokidbus.client.plugin.NexusActivity
+import com.anezium.rokidbus.client.plugin.NexusActivityCommand
+import com.anezium.rokidbus.client.plugin.NexusActivityCommandResult
 import com.anezium.rokidbus.client.plugin.NexusAudioCallbacks
 import com.anezium.rokidbus.client.plugin.NexusAudioFormat
 import com.anezium.rokidbus.client.plugin.NexusAudioSession
@@ -73,6 +77,22 @@ class AssistantPluginService : NexusPluginService() {
     private val reminderStore by lazy { AssistantReminderStore(applicationContext) }
     private val reminderScheduler by lazy { androidReminderScheduler(applicationContext) }
     private val calendarGateway by lazy { AndroidCalendarGateway(applicationContext) }
+    private val agentTaskStore by lazy { AgentTaskStore(applicationContext) }
+    private val workspaceSnapshotStore by lazy {
+        WorkspaceStore(java.io.File(applicationContext.noBackupFilesDir, "assistant-workspace"))
+    }
+    private val subAgentRunner by lazy { createSubAgentRunner() }
+    private val agentTaskManagerLazy = lazy {
+        AgentTaskManager(
+            scope = serviceScope,
+            authStore = authStore,
+            taskStore = agentTaskStore,
+            backend = subAgentRunner,
+            fallbackMainProviderId = ::selectedProviderId,
+            host = agentTaskHost,
+        )
+    }
+    private val agentTaskManager: AgentTaskManager by agentTaskManagerLazy
     private val hermesCapabilitiesClient by lazy { HermesCapabilitiesClient() }
     private val conversationThreading by lazy { AssistantConversationThreading(threadStore) }
     private val inkPageToolCapabilities by lazy { createInkPageToolCapabilities() }
@@ -144,7 +164,11 @@ class AssistantPluginService : NexusPluginService() {
                     noteStore = noteStore,
                     reminderStore = reminderStore,
                     reminderScheduler = reminderScheduler,
-                ) + assistantCalendarTools(calendarGateway),
+                ) + assistantCalendarTools(calendarGateway) + assistantAgentTaskTools(
+                    managerProvider = { agentTaskManager },
+                    store = agentTaskStore,
+                    enabled = authStore::subAgentEnabled,
+                ),
             sessionContext = ::assistantToolSessionContext,
             progressReporter = { label ->
                 // Tool labels name the step only, never its arguments or result.
@@ -313,7 +337,132 @@ class AssistantPluginService : NexusPluginService() {
     override fun onCreate() {
         super.onCreate()
         debugInstance = this
+        // Recover any orphaned local running tasks from an earlier process restart.
+        serviceScope.launch(Dispatchers.IO) {
+            agentTaskStore.recoverOrphanedLocalTasks()
+        }
         scheduleAccountContextSyncIfStale()
+    }
+
+    private val agentTaskHost = object : AgentTaskManager.Host {
+        override val isApproved: Boolean
+            get() = nexusClient?.isApproved == true
+
+        override val isSessionOpen: Boolean
+            get() = isNexusSessionOpen
+
+        override val supportsNoticeSurface: Boolean
+            get() = nexusClient?.supportsNoticeSurface == true
+
+        override val supportsLauncherInteractive: Boolean
+            get() = nexusClient?.supportsLauncherInteractive() == true
+
+        override fun holdOngoingWork(): Boolean = holdNexusOngoingWork()
+
+        override fun releaseOngoingWork() = releaseNexusOngoingWork()
+
+        override fun startActivity(activity: NexusActivity): NexusSdkResult =
+            nexusClient?.startActivity(activity) ?: NexusSdkResult.NOT_REGISTERED
+
+        override fun updateActivity(activity: NexusActivity, significant: Boolean): NexusSdkResult =
+            nexusClient?.updateActivity(activity, significant = significant) ?: NexusSdkResult.NOT_REGISTERED
+
+        override fun endActivity(): NexusSdkResult =
+            nexusClient?.endActivity() ?: NexusSdkResult.NOT_REGISTERED
+
+        override fun showNotice(notice: NexusNotice): NexusSdkResult =
+            nexusClient?.showNotice(notice) ?: NexusSdkResult.NOT_REGISTERED
+
+        override fun hideNotice(): NexusSdkResult =
+            nexusClient?.hideNotice() ?: NexusSdkResult.NOT_REGISTERED
+    }
+
+    private fun createSubAgentRunner(): LocalProviderSubAgentRunner = LocalProviderSubAgentRunner(
+        authStore = authStore,
+        fallbackMainProviderId = ::selectedProviderId,
+        providerFactory = { target, toolRegistry ->
+            if (target.providerId == CodexAuthStore.CHATGPT_PROVIDER_ID) {
+                val expectedAccount = target.accountScope
+                val apiClient = ChatGptCodexApiClient(
+                    tokenProvider = authStore::oauthTokens,
+                    refreshTokens = {
+                        if (expectedAccount != null && authStore.chatGptAccountId() != expectedAccount) {
+                            throw IllegalStateException("ChatGPT account changed.")
+                        }
+                        CodexChatGptOAuth.refreshStoredTokens(applicationContext)
+                    },
+                    modelsProvider = {
+                        authStore.cachedModelCatalog(CodexAuthStore.CHATGPT_PROVIDER_ID)?.models.orEmpty()
+                    },
+                )
+                ChatGptCodexProvider(
+                    apiClient = apiClient,
+                    oauthConfigured = { authStore.oauthTokens() != null },
+                    toolRegistry = toolRegistry,
+                    modelProvider = { target.modelId },
+                    reasoningEffortProvider = { target.reasoningEffort },
+                    maxToolRounds = LocalProviderSubAgentRunner.SUBAGENT_MAX_TOOL_ROUNDS,
+                    toolBudgetMs = LocalProviderSubAgentRunner.SUBAGENT_TOOL_BUDGET_MS,
+                    maxExecutedCalls = LocalProviderSubAgentRunner.SUBAGENT_MAX_EXECUTED_CALLS,
+                )
+            } else {
+                val preset = ProviderCatalog.requirePreset(target.providerId)
+                val apiClient = OpenAiCompatApiClient(
+                    preset = preset,
+                    apiKeyProvider = { authStore.providerApiKey(preset.id) },
+                    baseUrlProvider = { authStore.providerBaseUrl(preset.id) },
+                    effortProvider = { target.reasoningEffort },
+                    backendProvider = { authStore.providerBackend(preset.id) },
+                    modelInfoProvider = { model ->
+                        authStore.availableModels(preset.id).firstOrNull { it.id == model }
+                    },
+                )
+                OpenAiCompatProvider(
+                    preset = preset,
+                    apiClient = apiClient,
+                    apiKeyConfigured = { !authStore.providerApiKey(preset.id).isNullOrBlank() },
+                    toolRegistry = toolRegistry,
+                    modelProvider = { target.modelId },
+                    supportsVision = { false },
+                    backendProvider = { authStore.providerBackend(preset.id) },
+                    maxToolRounds = LocalProviderSubAgentRunner.SUBAGENT_MAX_TOOL_ROUNDS,
+                    toolBudgetMs = LocalProviderSubAgentRunner.SUBAGENT_TOOL_BUDGET_MS,
+                    maxExecutedCalls = LocalProviderSubAgentRunner.SUBAGENT_MAX_EXECUTED_CALLS,
+                )
+            }
+        },
+        readOnlyBaseTools = {
+            listOf(
+                ListNotesTool(noteStore),
+                SearchNotesTool(noteStore),
+                ListRemindersTool(reminderStore),
+                ListCalendarEventsTool(calendarGateway),
+                SubAgentWorkspaceSearchTool {
+                    val snapshot = workspaceSnapshotStore.snapshot().state
+                    if (snapshot.settings.enabled && snapshot.validated) snapshot.index else null
+                },
+            )
+        },
+        skillGateway = skillGateway,
+    )
+
+    override fun onNexusRegistrationState(result: Int) {
+        if (result != PluginRegistrationResult.APPROVED && agentTaskManagerLazy.isInitialized()) {
+            agentTaskManager.onRegistrationLost()
+        }
+    }
+
+    override fun onNexusActivityCommand(command: NexusActivityCommand): NexusActivityCommandResult? =
+        agentTaskManagerLazy.takeIf(Lazy<*>::isInitialized)?.value?.onActivityCommand(command)
+            ?: super.onNexusActivityCommand(command)
+
+    override fun onNexusActivityAction(id: String) {
+        if (agentTaskManagerLazy.isInitialized() && agentTaskManager.onActivityAction(id)) return
+        super.onNexusActivityAction(id)
+    }
+
+    override fun onNexusActivityClosed(reason: String) {
+        if (agentTaskManagerLazy.isInitialized()) agentTaskManager.onActivityClosed()
     }
 
     override fun onNexusOpen() = onNexusOpen(PluginOpenTypes.OPEN)
@@ -326,6 +475,7 @@ class AssistantPluginService : NexusPluginService() {
     override fun onNexusOpen(openType: String) {
         surface = nexusSurfaceSession(SURFACE_ID)
         inkSurface = nexusInkSurfaceSession(INK_SURFACE_ID)
+        agentTaskManager.onSessionOpened()
         optionsMenu.close()
         val anchored = openType == PluginOpenTypes.OPEN && uiController.onLauncherOpen()
         if (!anchored) uiController.onOpen()
@@ -482,6 +632,7 @@ class AssistantPluginService : NexusPluginService() {
 
     override fun onNexusNoticeClosed(reason: NexusNoticeCloseReason) {
         if (reason == NexusNoticeCloseReason.USER) stopAnswerSpeech()
+        if (agentTaskManagerLazy.isInitialized()) agentTaskManager.onNoticeClosed(reason)
         uiController.onNoticeClosed(reason)
     }
 
@@ -491,6 +642,7 @@ class AssistantPluginService : NexusPluginService() {
      * before the tap landed has already gone to the model and wins.
      */
     override fun onNexusNoticeAction(id: String) {
+        if (agentTaskManagerLazy.isInitialized() && agentTaskManager.onNoticeAction(id)) return
         if (confirmationFlow.onAction(id)) return
         if (id.startsWith(AssistantSkillMemory.CHOICE_ACTION_PREFIX)) {
             onChoiceSelected(id)
@@ -610,6 +762,7 @@ class AssistantPluginService : NexusPluginService() {
     }
 
     override fun onDestroy() {
+        if (agentTaskManagerLazy.isInitialized()) agentTaskManager.dispose()
         workspaceOpenJob?.cancel()
         workspaceController?.detach(workspaceOwner)
         if (debugInstance === this) debugInstance = null
@@ -952,6 +1105,11 @@ class AssistantPluginService : NexusPluginService() {
         } else {
             availableToolDefinitions
         }
+        val agentTasksSummary = if (authStore.subAgentEnabled()) {
+            withContext(Dispatchers.IO) { agentTaskManager.promptSummary() }
+        } else {
+            null
+        }
         fun prompt(includeWorkspace: Boolean): String {
             val definitions = if (includeWorkspace) promptToolDefinitions
             else promptToolDefinitions.filterNot { it.name in WORKSPACE_TOOL_NAMES }
@@ -968,6 +1126,7 @@ class AssistantPluginService : NexusPluginService() {
                 allowTextToolFallback = hermesTextToolBackend,
                 pluginContext = skillMemory.promptContext(),
                 confirmedSendAvailable = confirmedSendAvailable,
+                agentTasksSummary = agentTasksSummary,
             )
         }
         val request = ChatRequest(
@@ -1643,6 +1802,14 @@ class AssistantPluginService : NexusPluginService() {
          * same constraint [debugAsk] has: there is no surface session before
          * `onNexusOpen` has run.
          */
+        internal fun cancelRunningAgentTask(taskId: String): Boolean {
+            val service = debugInstance ?: return false
+            service.serviceScope.launch {
+                service.agentTaskManager.cancel(taskId)
+            }
+            return true
+        }
+
         internal fun requestNewNote(): Boolean {
             val service = debugInstance ?: return false
             if (!service.isNexusSessionOpen) return false
