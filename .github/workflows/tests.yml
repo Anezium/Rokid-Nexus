@@ -111,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew \
-            :plugin-assistant:testReleaseUnitTest \
+            :codex-client:test :plugin-assistant:testReleaseUnitTest \
             :plugin-relay:testReleaseUnitTest \
             :plugin-lens:testReleaseUnitTest \
             :plugin-lyrics:testReleaseUnitTest \
