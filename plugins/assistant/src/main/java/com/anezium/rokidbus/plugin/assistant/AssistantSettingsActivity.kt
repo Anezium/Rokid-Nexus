@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 class AssistantSettingsActivity : Activity() {
     private val authStore by lazy { CodexAuthStore(applicationContext) }
     private val threadStore by lazy { AssistantThreadStore(applicationContext) }
+    private val agentTaskStore by lazy { AgentTaskStore(applicationContext) }
     private val accountContextSync by lazy { AccountContextSync(applicationContext) }
     private val hermesCapabilitiesClient by lazy { HermesCapabilitiesClient() }
     private val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -81,6 +82,8 @@ class AssistantSettingsActivity : Activity() {
     private lateinit var personaField: EditText
     private lateinit var personaStatus: TextView
     private lateinit var conversationsSlot: LinearLayout
+    private lateinit var subAgentSlot: LinearLayout
+    private lateinit var agentTasksSlot: LinearLayout
     private lateinit var productivitySlot: LinearLayout
     private lateinit var calendarAccessSlot: LinearLayout
     private lateinit var syncSection: LinearLayout
@@ -198,6 +201,8 @@ class AssistantSettingsActivity : Activity() {
         renderProviderList()
         rebuildProviderConfig()
         renderConversationSettings()
+        renderSubAgentSettings()
+        renderAgentTasksCard()
         renderPersona()
         renderMemory()
         renderWorkspace()
@@ -318,6 +323,31 @@ class AssistantSettingsActivity : Activity() {
             }
             addView(conversationsSlot, NexusUi.block())
             addView(BusTheme.gap(this@AssistantSettingsActivity, 28))
+            addView(
+                NexusUi.sectionRow(this@AssistantSettingsActivity, "Background agent"),
+                NexusUi.block(),
+            )
+            addView(BusTheme.gap(this@AssistantSettingsActivity, 12))
+            addView(
+                NexusUi.cardBody(
+                    this@AssistantSettingsActivity,
+                    "Complex or multi-step requests are delegated straight to a background " +
+                        "sub-agent so you can close Assistant right away. You get a notice on " +
+                        "the glasses with a Read button when it finishes, or ask Assistant anytime.",
+                ),
+                NexusUi.block(),
+            )
+            addView(BusTheme.gap(this@AssistantSettingsActivity, 12))
+            subAgentSlot = LinearLayout(this@AssistantSettingsActivity).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            addView(subAgentSlot, NexusUi.block())
+            addView(BusTheme.gap(this@AssistantSettingsActivity, 12))
+            agentTasksSlot = LinearLayout(this@AssistantSettingsActivity).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            addView(agentTasksSlot, NexusUi.block())
+            addView(BusTheme.gap(this@AssistantSettingsActivity, 28))
             addView(NexusUi.sectionRow(this@AssistantSettingsActivity, "Memory"), NexusUi.block())
             addView(BusTheme.gap(this@AssistantSettingsActivity, 12))
             syncSection = LinearLayout(this@AssistantSettingsActivity).apply {
@@ -393,6 +423,8 @@ class AssistantSettingsActivity : Activity() {
         renderProviderList()
         rebuildProviderConfig()
         renderConversationSettings()
+        renderSubAgentSettings()
+        renderAgentTasksCard()
         renderPersona()
         renderMemory()
         renderProductivityCard()
@@ -479,6 +511,7 @@ class AssistantSettingsActivity : Activity() {
         authStore.setSelectedProviderId(id)
         renderProviderList()
         rebuildProviderConfig()
+        renderSubAgentSettings()
         if (id == ProviderCatalog.custom.id) maybeDetectHermes(ProviderCatalog.custom)
     }
 
@@ -1709,6 +1742,325 @@ class AssistantSettingsActivity : Activity() {
         0 -> "Nothing saved yet"
         1 -> "1 saved on this phone"
         else -> "$count saved on this phone"
+    }
+
+    // -------------------------------------------------------- background agent
+
+    private fun renderSubAgentSettings() {
+        subAgentSlot.removeAllViews()
+        val enabled = authStore.subAgentEnabled()
+        val readPersonal = authStore.subAgentReadPersonalContext()
+        val chosenProviderId = authStore.subAgentProviderId()
+        val effectiveProviderId = chosenProviderId ?: selectedProvider()
+
+        subAgentSlot.addView(
+            NexusUi.card(this).apply {
+                val enableDots = mutableMapOf<Boolean, View>()
+                val enableNames = mutableMapOf<Boolean, TextView>()
+                addView(
+                    pickerRow(
+                        title = "On",
+                        hint = "default",
+                        description = "Enable background sub-agent delegation",
+                        onClick = {
+                            authStore.setSubAgentEnabled(true)
+                            renderSubAgentSettings()
+                        },
+                        nameSink = { enableNames[true] = it },
+                        dotSink = { enableDots[true] = it },
+                    ),
+                    NexusUi.block(),
+                )
+                addView(NexusUi.divider(this@AssistantSettingsActivity), NexusUi.block())
+                addView(
+                    pickerRow(
+                        title = "Off",
+                        description = "Disable background sub-agent delegation",
+                        onClick = {
+                            authStore.setSubAgentEnabled(false)
+                            renderSubAgentSettings()
+                        },
+                        nameSink = { enableNames[false] = it },
+                        dotSink = { enableDots[false] = it },
+                    ),
+                    NexusUi.block(),
+                )
+                enableDots.forEach { (value, dot) ->
+                    NexusUi.setDotColor(dot, if (value == enabled) NexusUi.GREEN else NexusUi.INK4)
+                }
+                enableNames.forEach { (value, name) ->
+                    name.setTextColor(if (value == enabled) NexusUi.INK else NexusUi.INK2)
+                }
+            },
+            NexusUi.block(),
+        )
+
+        if (!enabled) return
+
+        subAgentSlot.addView(BusTheme.gap(this, 12))
+        val effectiveLabel = if (chosenProviderId == null) {
+            "Same as Assistant (${subAgentProviderLabel(effectiveProviderId)})"
+        } else {
+            subAgentProviderLabel(chosenProviderId)
+        }
+        val target = SubAgentTargetResolver.resolve(authStore, selectedProvider())
+        val modelCaption = buildString {
+            append(target.modelId)
+            if (target.reasoningEffort.isNotBlank() && target.reasoningEffort != "none") {
+                append(" · effort ")
+                append(target.reasoningEffort)
+            }
+        }
+        subAgentSlot.addView(
+            NexusUi.navCard(
+                this,
+                "Sub-agent engine",
+                "$effectiveLabel · $modelCaption",
+            ) { showSubAgentEngineDialog() },
+            NexusUi.block(),
+        )
+
+        subAgentSlot.addView(BusTheme.gap(this, 12))
+        subAgentSlot.addView(
+            NexusUi.card(this).apply {
+                val readDots = mutableMapOf<Boolean, View>()
+                val readNames = mutableMapOf<Boolean, TextView>()
+                addView(
+                    pickerRow(
+                        title = "Read-only personal tools",
+                        caption = "Notes, reminders, calendar, workspace and approved read-only skills",
+                        description = "Allow sub-agent to read personal tools",
+                        onClick = {
+                            authStore.setSubAgentReadPersonalContext(true)
+                            renderSubAgentSettings()
+                        },
+                        nameSink = { readNames[true] = it },
+                        dotSink = { readDots[true] = it },
+                    ),
+                    NexusUi.block(),
+                )
+                addView(NexusUi.divider(this@AssistantSettingsActivity), NexusUi.block())
+                addView(
+                    pickerRow(
+                        title = "Web & reasoning only",
+                        caption = "Do not share notes, calendar, workspace, or plugin skills with sub-agents",
+                        description = "Restrict sub-agent to web and reasoning only",
+                        onClick = {
+                            authStore.setSubAgentReadPersonalContext(false)
+                            renderSubAgentSettings()
+                        },
+                        nameSink = { readNames[false] = it },
+                        dotSink = { readDots[false] = it },
+                    ),
+                    NexusUi.block(),
+                )
+                readDots.forEach { (value, dot) ->
+                    NexusUi.setDotColor(dot, if (value == readPersonal) NexusUi.GREEN else NexusUi.INK4)
+                }
+                readNames.forEach { (value, name) ->
+                    name.setTextColor(if (value == readPersonal) NexusUi.INK else NexusUi.INK2)
+                }
+            },
+            NexusUi.block(),
+        )
+    }
+
+    private fun subAgentProviderLabel(id: String): String =
+        providerEntries.firstOrNull { it.id == id }?.title ?: id
+
+    private fun showSubAgentEngineDialog() {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val currentProvider = authStore.subAgentProviderId()
+        val effectiveProvider = currentProvider ?: selectedProvider()
+        val currentModel = authStore.subAgentModel().orEmpty()
+        val currentEffort = authStore.subAgentReasoningEffort().orEmpty()
+
+        val modelInput = NexusUi.field(
+            this,
+            "Leave blank to use provider's default model",
+        ).apply {
+            setText(currentModel)
+            textSize = 14f
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        }
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(NexusUi.metaLabel(this@AssistantSettingsActivity, "PROVIDER", NexusUi.INK3), NexusUi.block())
+            addView(BusTheme.gap(this@AssistantSettingsActivity, 8))
+            val providerCard = NexusUi.card(this@AssistantSettingsActivity).apply {
+                val dots = mutableMapOf<String?, View>()
+                val names = mutableMapOf<String?, TextView>()
+                val options: List<Pair<String?, String>> = listOf(null to "Same as Assistant") +
+                    providerEntries.filter { providerReady(it.id) || it.id == currentProvider }
+                        .map { it.id to it.title }
+                options.forEachIndexed { idx, (id, label) ->
+                    if (idx > 0) addView(NexusUi.divider(this@AssistantSettingsActivity), NexusUi.block())
+                    addView(
+                        pickerRow(
+                            title = label,
+                            description = "Use $label for background tasks",
+                            onClick = {
+                                authStore.setSubAgentProviderId(id)
+                                dialog.dismiss()
+                                renderSubAgentSettings()
+                            },
+                            nameSink = { names[id] = it },
+                            dotSink = { dots[id] = it },
+                        ),
+                        NexusUi.block(),
+                    )
+                }
+                dots.forEach { (id, dot) ->
+                    NexusUi.setDotColor(dot, if (id == currentProvider) NexusUi.GREEN else NexusUi.INK4)
+                }
+                names.forEach { (id, name) ->
+                    name.setTextColor(if (id == currentProvider) NexusUi.INK else NexusUi.INK2)
+                }
+            }
+            addView(providerCard, NexusUi.block())
+            addView(BusTheme.gap(this@AssistantSettingsActivity, 14))
+            addView(
+                NexusUi.metaLabel(
+                    this@AssistantSettingsActivity,
+                    "MODEL OVERRIDE (${subAgentProviderLabel(effectiveProvider).uppercase()})",
+                    NexusUi.INK3,
+                ),
+                NexusUi.block(),
+            )
+            addView(BusTheme.gap(this@AssistantSettingsActivity, 6))
+            addView(modelInput, NexusUi.block())
+
+            val effortOptions = if (effectiveProvider == CodexAuthStore.CHATGPT_PROVIDER_ID) {
+                listOf("" to "Auto (deeper)", "low" to "Low", "medium" to "Medium", "high" to "High", "xhigh" to "X-High")
+            } else {
+                val supported = ProviderCatalog.preset(effectiveProvider)?.supportedEfforts.orEmpty()
+                if (supported.isEmpty()) emptyList()
+                else listOf("" to "Auto") + supported.map { it to it.replaceFirstChar(Char::uppercase) }
+            }
+            if (effortOptions.isNotEmpty()) {
+                addView(BusTheme.gap(this@AssistantSettingsActivity, 14))
+                addView(
+                    NexusUi.metaLabel(this@AssistantSettingsActivity, "REASONING EFFORT", NexusUi.INK3),
+                    NexusUi.block(),
+                )
+                addView(BusTheme.gap(this@AssistantSettingsActivity, 8))
+                val effortCard = NexusUi.card(this@AssistantSettingsActivity).apply {
+                    val dots = mutableMapOf<String, View>()
+                    val names = mutableMapOf<String, TextView>()
+                    effortOptions.forEachIndexed { idx, (value, label) ->
+                        if (idx > 0) addView(NexusUi.divider(this@AssistantSettingsActivity), NexusUi.block())
+                        addView(
+                            pickerRow(
+                                title = label,
+                                description = "Set sub-agent reasoning effort to $label",
+                                onClick = {
+                                    authStore.setSubAgentModel(modelInput.text?.toString())
+                                    authStore.setSubAgentReasoningEffort(value.ifBlank { null })
+                                    dialog.dismiss()
+                                    renderSubAgentSettings()
+                                },
+                                nameSink = { names[value] = it },
+                                dotSink = { dots[value] = it },
+                            ),
+                            NexusUi.block(),
+                        )
+                    }
+                    dots.forEach { (value, dot) ->
+                        NexusUi.setDotColor(dot, if (value == currentEffort) NexusUi.GREEN else NexusUi.INK4)
+                    }
+                    names.forEach { (value, name) ->
+                        name.setTextColor(if (value == currentEffort) NexusUi.INK else NexusUi.INK2)
+                    }
+                }
+                addView(effortCard, NexusUi.block())
+            }
+        }
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = NexusUi.bordered(this@AssistantSettingsActivity, NexusUi.PANEL, NexusUi.LINE2, 16)
+            setPadding(
+                NexusUi.dp(this@AssistantSettingsActivity, 18),
+                NexusUi.dp(this@AssistantSettingsActivity, 18),
+                NexusUi.dp(this@AssistantSettingsActivity, 18),
+                NexusUi.dp(this@AssistantSettingsActivity, 14),
+            )
+            addView(NexusUi.cardTitle(this@AssistantSettingsActivity, "Sub-agent engine"))
+            addView(BusTheme.gap(this@AssistantSettingsActivity, 12))
+            addView(
+                android.widget.ScrollView(this@AssistantSettingsActivity).apply {
+                    isVerticalScrollBarEnabled = false
+                    addView(body)
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+            )
+            addView(BusTheme.gap(this@AssistantSettingsActivity, 12))
+            addView(
+                LinearLayout(this@AssistantSettingsActivity).apply {
+                    gravity = Gravity.END
+                    addView(
+                        NexusUi.textButton(this@AssistantSettingsActivity, "Cancel").apply {
+                            setOnClickListener { dialog.dismiss() }
+                        },
+                    )
+                    addView(
+                        NexusUi.textButton(this@AssistantSettingsActivity, "Save").apply {
+                            setOnClickListener {
+                                authStore.setSubAgentModel(modelInput.text?.toString())
+                                dialog.dismiss()
+                                renderSubAgentSettings()
+                            }
+                        },
+                    )
+                },
+                NexusUi.block(),
+            )
+        }
+        dialog.setContentView(panel)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            (resources.displayMetrics.heightPixels * 0.78f).toInt(),
+        )
+    }
+
+    private fun renderAgentTasksCard() {
+        Thread {
+            val tasks = runCatching { agentTaskStore.tasks() }.getOrDefault(emptyList())
+            val running = tasks.count { it.status.isRunning }
+            val unread = tasks.count { it.unread && it.status.isTerminal }
+            val total = tasks.size
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                agentTasksSlot.removeAllViews()
+                agentTasksSlot.addView(
+                    NexusUi.navCard(
+                        this,
+                        "Background tasks",
+                        agentTasksSubtitle(running, unread, total),
+                    ) {
+                        startActivity(
+                            Intent(this, AssistantAgentTasksActivity::class.java),
+                        )
+                    },
+                    NexusUi.block(),
+                )
+            }
+        }.start()
+    }
+
+    private fun agentTasksSubtitle(running: Int, unread: Int, total: Int): String {
+        if (total == 0) return "Nothing delegated yet"
+        val parts = buildList {
+            if (running > 0) add(if (running == 1) "1 running" else "$running running")
+            if (unread > 0) add(if (unread == 1) "1 unread" else "$unread unread")
+            if (isEmpty()) add(if (total == 1) "1 saved" else "$total saved")
+        }
+        return parts.joinToString(" · ")
     }
 
     // ------------------------------------------------------- notes & reminders
