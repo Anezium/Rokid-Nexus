@@ -370,6 +370,16 @@ object NoticeOverlayRenderer {
         movingTitle: OverflowLineView? = null,
     ) : LinearLayout(context) {
         private val title = row(bold = true, sizeSp = TITLE_SP, color = BusTheme.phosphor, view = movingTitle ?: TextView(context))
+        private val assistantClock = android.widget.TextClock(context).apply {
+            format12Hour = "HH:mm"
+            format24Hour = "HH:mm"
+            textSize = 15f
+            isSingleLine = true
+            setTextColor(BusTheme.phosphor)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding(BusTheme.dp(context, 6), 0, 0, 0)
+            visibility = View.GONE
+        }
         private val image = NoticeImageView(context)
         private val body = NoticeBodyView(context) { count ->
             if (measuredPageCount != count && noticeIdentity != null) {
@@ -446,7 +456,13 @@ object NoticeOverlayRenderer {
                     cornerRadius = BusTheme.dp(context, 7).toFloat()
                 }
             }
-            addView(title, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            val header = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            header.addView(title, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            header.addView(assistantClock, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(
                 image,
                 LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -558,6 +574,8 @@ object NoticeOverlayRenderer {
             measuredPageCount = notice.pageCount
             pageCountReportPending = true
             renderTitle(notice.content.title, null)
+            val assistant = notice.ownerPluginId == "assistant"
+            assistantClock.visibility = visibleIf(assistant)
             val hasImage = notice.imageBitmap?.takeUnless { it.isRecycled } != null
             val paging = notice.content.actions.size <= 1
             pageableNotice = paging
@@ -573,6 +591,7 @@ object NoticeOverlayRenderer {
             )
             body.render(
                 text = noticeBodyText(notice.content),
+                readable = assistant && notice.content.actions.isEmpty(),
                 pageIndex = notice.pageIndex,
                 capacities = capacities,
                 // The same test as NoticeState.isPaged: a row of two or more
@@ -665,6 +684,7 @@ object NoticeOverlayRenderer {
             noticeActionCount = actionChips.size
             pageCountReportPending = false
             renderTitle(titleText, leadingGlyph)
+            assistantClock.visibility = View.GONE
             image.render(null)
             body.render(
                 text = bodyText,
@@ -786,7 +806,19 @@ object NoticeOverlayRenderer {
             pageIndex: Int,
             capacities: NoticePageCapacities,
             paging: Boolean,
+            readable: Boolean = false,
         ) {
+            // Clear the override on every subsequent non-Assistant bind.
+            paint.color = if (readable) BusTheme.phosphor else BusTheme.muted
+            paint.textSize = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP,
+                if (readable) 15f else BODY_SP,
+                resources.displayMetrics,
+            )
+            paint.typeface = Typeface.create(
+                Typeface.MONOSPACE,
+                if (readable) Typeface.BOLD else Typeface.NORMAL,
+            )
             this.text = text
             this.pageIndex = pageIndex
             this.capacities = capacities

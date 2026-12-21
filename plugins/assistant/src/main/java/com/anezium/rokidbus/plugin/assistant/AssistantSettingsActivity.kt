@@ -111,6 +111,8 @@ class AssistantSettingsActivity : Activity() {
     private val photosNames = mutableMapOf<Boolean, TextView>()
     private val voiceDots = mutableMapOf<Boolean, View>()
     private val voiceNames = mutableMapOf<Boolean, TextView>()
+    private val followUpDots = mutableMapOf<Boolean, View>()
+    private val followUpNames = mutableMapOf<Boolean, TextView>()
     private val inputDots = mutableMapOf<AssistantInputMode, View>()
     private val inputNames = mutableMapOf<AssistantInputMode, TextView>()
     private val visualDots = mutableMapOf<AssistantVisualAnswers, View>()
@@ -312,6 +314,9 @@ class AssistantSettingsActivity : Activity() {
             )
             addView(BusTheme.gap(this@AssistantSettingsActivity, 12))
             addView(voiceCard(), NexusUi.block())
+            addView(BusTheme.gap(this@AssistantSettingsActivity, 12))
+            addView(NexusUi.sectionRow(this@AssistantSettingsActivity, "후속 질문 · Follow-up"), NexusUi.block())
+            addView(followUpCard(), NexusUi.block())
             addView(BusTheme.gap(this@AssistantSettingsActivity, 12))
             conversationsSlot = LinearLayout(this@AssistantSettingsActivity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1475,6 +1480,33 @@ class AssistantSettingsActivity : Activity() {
             dotSink = { voiceDots[enabled] = it },
         )
 
+    private fun followUpCard(): LinearLayout =
+        NexusUi.card(this).apply {
+            listOf(false, true).forEach { enabled ->
+                if (enabled) addView(NexusUi.divider(this@AssistantSettingsActivity))
+                val title = if (enabled) "8초간 다음 질문 듣기" else "탭해서 질문하기"
+                val caption = if (enabled) {
+                    "Continue에서 음성 답변 후 마이크가 다시 켜집니다. 주변 말도 음성 인식과 AI 서비스로 전달될 수 있습니다. 무응답 시 종료합니다."
+                } else {
+                    "질문할 때마다 직접 탭합니다."
+                }
+                addView(
+                    pickerRow(
+                        title = title,
+                        caption = caption,
+                        description = "$title. $caption",
+                        onClick = {
+                            authStore.setHandsFreeFollowUp(enabled)
+                            renderConversationSettings()
+                        },
+                        nameSink = { followUpNames[enabled] = it },
+                        dotSink = { followUpDots[enabled] = it },
+                    ),
+                    NexusUi.block(),
+                )
+            }
+        }
+
     private fun inputCard(): LinearLayout =
         NexusUi.card(this).apply {
             AssistantInputMode.entries.forEachIndexed { index, mode ->
@@ -1656,6 +1688,13 @@ class AssistantSettingsActivity : Activity() {
         }
 
         val speakAnswers = authStore.speakAnswers()
+        val followUpEnabled = authStore.handsFreeFollowUp()
+        followUpDots.forEach { (value, view) ->
+            NexusUi.setDotColor(view, if (value == followUpEnabled) NexusUi.GREEN else NexusUi.INK4)
+        }
+        followUpNames.forEach { (value, view) ->
+            view.setTextColor(if (value == followUpEnabled) NexusUi.INK else NexusUi.INK2)
+        }
         voiceDots.forEach { (value, dotView) ->
             NexusUi.setDotColor(dotView, if (value == speakAnswers) NexusUi.GREEN else NexusUi.INK4)
         }

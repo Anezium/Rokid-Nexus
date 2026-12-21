@@ -361,19 +361,20 @@ internal class AssistantUiController(
      * arms the Type chip; later ones (the speech engine confirming it started, the raw-audio
      * fallback taking over) only redraw, so the chip neither restarts its wait nor flickers.
      */
-    fun showListening(legacyForceShow: Boolean = false) {
+    fun showListening(legacyForceShow: Boolean = false, followUp: Boolean = false) {
+        val listeningText = if (followUp) "다음 질문을 듣고 있습니다 · 8초" else LISTENING_BODY
         if (inkOwnsAnswer) return
         if (!listening || !useNoticeBand()) {
-            showTransient(LISTENING_BODY, legacyForceShow)
+            showTransient(listeningText, legacyForceShow)
             if (!useNoticeBand()) return
             listening = true
             armTypeChip()
             return
         }
         cancelLauncherHint()
-        lastInFlightBody = LISTENING_BODY
+        lastInFlightBody = listeningText
         lastInFlightUsesLines = false
-        showOrUpdateNotice(LISTENING_BODY)
+        showOrUpdateNotice(listeningText)
         startKeepalive()
     }
 

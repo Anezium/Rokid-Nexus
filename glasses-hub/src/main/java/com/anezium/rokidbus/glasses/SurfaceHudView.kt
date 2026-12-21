@@ -73,10 +73,21 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
         gravity = Gravity.END
         textAlignment = TEXT_ALIGNMENT_VIEW_END
     }
+    private val promptClock = android.widget.TextClock(context).apply {
+        format12Hour = "MM/dd HH:mm"
+        format24Hour = "MM/dd HH:mm"
+        textSize = 12f
+        isSingleLine = true
+        gravity = Gravity.CENTER
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        setTextColor(BusTheme.phosphor)
+        visibility = GONE
+    }
     private val statusRowView = LinearLayout(context).apply {
         orientation = HORIZONTAL
         addView(phoneBatteryStatusView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         addView(dateStatusView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        addView(promptClock, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.5f))
         addView(glassesBatteryStatusView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     }
     private var stopObservingPhoneBattery: (() -> Unit)? = null
@@ -302,6 +313,10 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
             inkPresentationGeneration = null
         }
         surface = next
+        val assistantPrompt = next != null && next.ownerPluginId == "assistant" &&
+            next.kind == NexusSurface.KIND_CARD && next.contentKey == "anchor" && next.editable == null
+        dateStatusView.visibility = visibleIf(!assistantPrompt)
+        promptClock.visibility = visibleIf(assistantPrompt)
         if (next == null) {
             clear()
             return
