@@ -612,6 +612,9 @@ class CodexAuthStore internal constructor(
     fun chatGptAccountId(): String? =
         oauthTokens()?.accountId?.trim()?.takeIf(String::isNotEmpty)
 
+    /** Whether a ChatGPT login is stored at all, readable or not. */
+    fun hasStoredChatGptLogin(): Boolean = prefs.contains(KEY_OAUTH_TOKENS)
+
     internal fun watchChatGptAuthChanges(onChanged: () -> Unit): () -> Unit {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (key == null || key == KEY_OAUTH_TOKENS) onChanged()

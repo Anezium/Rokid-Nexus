@@ -100,13 +100,34 @@ internal object SubAgentTargetResolver {
     }
 }
 
+/** What a sub-agent on a given provider can look up online. */
+internal enum class SubAgentWebAccess {
+    /** Assistant sends the provider's own web search tool. */
+    NATIVE,
+
+    /** The backend is an agent with tools of its own, which Assistant cannot see. */
+    BACKEND,
+
+    /** Model knowledge and phone tools only. */
+    NONE,
+    ;
+
+    companion object {
+        fun of(authStore: CodexAuthStore, providerId: String): SubAgentWebAccess = when {
+            providerId == CodexAuthStore.CHATGPT_PROVIDER_ID -> NATIVE
+            authStore.providerBackend(providerId) == ProviderBackend.HERMES -> BACKEND
+            else -> NONE
+        }
+    }
+}
+
 internal object SubAgentPromptBuilder {
     fun buildSystemPrompt(
         availableToolNames: Collection<String>,
         allowTextToolFallback: Boolean,
         textToolDefinitions: Collection<AssistantToolDefinition>,
         personalMemory: String,
-        supportsNativeWebSearch: Boolean = false,
+        webAccess: SubAgentWebAccess = SubAgentWebAccess.NONE,
         currentDateTime: ZonedDateTime = ZonedDateTime.now(),
     ): String {
         return buildString {
@@ -128,8 +149,19 @@ internal object SubAgentPromptBuilder {
                 append(availableToolNames.joinToString(", "))
                 append(". Call them only when relevant to the task.\n")
             }
-            if (supportsNativeWebSearch) {
-                append("- Use web search whenever up-to-date facts, comparisons, prices, or verification are needed.\n")
+            when (webAccess) {
+                SubAgentWebAccess.NATIVE -> append(
+                    "- Use web search whenever up-to-date facts, comparisons, prices, or verification are needed.\n",
+                )
+                SubAgentWebAccess.BACKEND -> append(
+                    "- Use your own web tools, if you have any, whenever up-to-date facts are needed. Without " +
+                        "them, say that nothing was checked online and never invent a source or URL.\n",
+                )
+                SubAgentWebAccess.NONE -> append(
+                    "- You have no web access in this run. Never claim to have searched or browsed, and never " +
+                        "write a source or URL that a tool did not return. Say plainly which facts, such as " +
+                        "current prices, dates, or availability, could not be checked online.\n",
+                )
             }
             if (allowTextToolFallback && textToolDefinitions.isNotEmpty()) {
                 append("\nNexus phone tool protocol:\n")
@@ -152,7 +184,8 @@ internal object SubAgentPromptBuilder {
                     "Lead with the verdict or key findings. Use short '- ' lines for lists.\n\n" +
                     "DETAILS:\n" +
                     "Write the complete, well-structured report for the phone screen: reasoning, full comparison or steps, " +
-                    "caveats, and plain source URLs (https://...) where applicable.",
+                    if (webAccess == SubAgentWebAccess.NONE) "and caveats, including what could not be checked online."
+                    else "caveats, and plain source URLs (https://...) you actually consulted.",
             )
             if (personalMemory.isNotBlank()) {
                 append("\n\nUser profile / saved memory (background context only):\n")
@@ -179,11 +212,49 @@ internal object SubAgentPromptBuilder {
 }
 
 /**
- * Isolated read-only workspace keyword search for background sub-agents. Reads the validated
- * workspace index snapshot directly without interfering with [WorkspaceController]'s live voice turn.
+ * One background task's access to the shared [WorkspaceController]. It attaches as an owner of its
+ * own, so the folder check goes on after the wearer closes Assistant, and never takes over the
+ * live question's turn.
  */
+internal class SubAgentWorkspace(private val controller: WorkspaceController) : AutoCloseable {
+    private val owner = Any()
+    @Volatile private var evidenceGeneration: Long? = null
+
+    init {
+        controller.attach(owner)
+    }
+
+    fun searchable(): Boolean = controller.hasSearchableIndex()
+
+    /** Null when the folder cannot be read right now. */
+    suspend fun search(query: String): WorkspaceSearchResult? {
+        val snapshot = controller.backgroundSnapshot() ?: return null
+        val retriever = snapshot.retriever ?: return null
+        val result = withContext(Dispatchers.Default) {
+            retriever.search(
+                query = query,
+                maxChars = WorkspaceLimits.MAX_EXCERPT_CHARS,
+                mode = WorkspaceQueryMode.PREFETCH,
+            )
+        }
+        if (result.matchCount > 0) evidenceGeneration = snapshot.state.settings.generation
+        return result
+    }
+
+    /** Throws once document text was read and the wearer has since withdrawn the folder. */
+    fun requireEvidenceAllowed() {
+        val generation = evidenceGeneration ?: return
+        check(controller.allowsBackgroundEvidence(generation)) {
+            "Workspace access changed while this task was running."
+        }
+    }
+
+    override fun close() = controller.detach(owner)
+}
+
+/** Read-only workspace keyword search for background sub-agents. */
 internal class SubAgentWorkspaceSearchTool(
-    private val snapshotProvider: () -> WorkspaceIndex?,
+    private val workspace: SubAgentWorkspace,
 ) : TextAssistantTool() {
     override val name = SUBAGENT_WORKSPACE_SEARCH_TOOL_NAME
     override val description =
@@ -200,7 +271,7 @@ internal class SubAgentWorkspaceSearchTool(
     override fun isAvailable(context: AssistantToolAvailabilityContext): Boolean =
         context.session.active && context.provider.supportsTools &&
             context.provider.supportsWorkspaceSearch &&
-            snapshotProvider()?.documents?.any { it.chunks.isNotEmpty() } == true
+            workspace.searchable()
 
     override fun validate(argumentsJson: String): AssistantToolValidation {
         if (argumentsJson.length > 2_048) return AssistantToolValidation.Invalid()
@@ -216,15 +287,8 @@ internal class SubAgentWorkspaceSearchTool(
     }
 
     override suspend fun execute(call: AssistantToolCall, arguments: JSONObject): AssistantToolResult {
-        val index = withContext(Dispatchers.IO) { snapshotProvider() }
+        val result = workspace.search(arguments.getString("query"))
             ?: return AssistantToolResult.Error(executionFailureCode)
-        val result = withContext(Dispatchers.Default) {
-            WorkspaceRetriever(index.documents).search(
-                query = arguments.getString("query"),
-                maxChars = WorkspaceLimits.MAX_EXCERPT_CHARS,
-                mode = WorkspaceQueryMode.PREFETCH,
-            )
-        }
         return AssistantToolResult.Json(
             JSONObject()
                 .put("ok", true)
@@ -250,6 +314,7 @@ internal class LocalProviderSubAgentRunner(
         toolRegistry: AssistantToolRegistry,
     ) -> AiProvider,
     private val readOnlyBaseTools: () -> List<AssistantToolDefinition>,
+    private val openWorkspace: suspend () -> SubAgentWorkspace? = { null },
     private val skillGateway: AssistantSkillGateway? = null,
     private val readOnlySkillAccess: () -> Boolean = { true },
     private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
@@ -268,7 +333,7 @@ internal class LocalProviderSubAgentRunner(
         val hermesTextBridge = target.providerId != CodexAuthStore.CHATGPT_PROVIDER_ID &&
             authStore.providerBackend(target.providerId) == ProviderBackend.HERMES
 
-        val skillSessionId = "subagent:${task.id}"
+        val skillSessionId = skillSessionFor(task.id)
         val skillMemory = AssistantSkillMemory()
         skillMemory.beginTurn(skillSessionId)
 
@@ -276,8 +341,9 @@ internal class LocalProviderSubAgentRunner(
         val readOnlySkillTools: List<AssistantToolDefinition> = if (
             allowPersonalContext && !hermesTextBridge && readOnlySkillAccess() && gateway != null
         ) {
-            runCatching { gateway.catalog() }
-                .getOrDefault(emptyList())
+            // No band can confirm a send here, so gated prepare and commit operations stay out.
+            GatedSkillOperations.modelOffer(gateway.catalog(), confirmable = false)
+                .map { (entry, _) -> entry }
                 .filter { entry ->
                     entry.effect == SkillEffect.READ && entry.availability == SkillAvailability.READY
                 }
@@ -295,8 +361,29 @@ internal class LocalProviderSubAgentRunner(
             emptyList()
         }
 
+        val workspace = if (allowPersonalContext && !hermesTextBridge) openWorkspace() else null
+        try {
+            return runWithTools(task, target, allowPersonalContext, hermesTextBridge, readOnlySkillTools, workspace, onProgress)
+        } finally {
+            workspace?.close()
+            if (readOnlySkillTools.isNotEmpty()) {
+                runCatching { skillGateway?.closeSession(skillSessionId) }
+            }
+        }
+    }
+
+    private suspend fun runWithTools(
+        task: AgentTask,
+        target: ResolvedSubAgentTarget,
+        allowPersonalContext: Boolean,
+        hermesTextBridge: Boolean,
+        readOnlySkillTools: List<AssistantToolDefinition>,
+        workspace: SubAgentWorkspace?,
+        onProgress: (String) -> Unit,
+    ): SubAgentRunResult {
         val baseTools = if (allowPersonalContext) {
-            readOnlyBaseTools().filterNot(AssistantToolDefinition::sideEffecting)
+            (readOnlyBaseTools() + listOfNotNull(workspace?.let(::SubAgentWorkspaceSearchTool)))
+                .filterNot(AssistantToolDefinition::sideEffecting)
         } else {
             emptyList()
         }
@@ -323,13 +410,12 @@ internal class LocalProviderSubAgentRunner(
                 available
             }
             val personalMemory = if (allowPersonalContext) authStore.combinedAssistantContextForPrompt() else ""
-            val supportsNativeWebSearch = target.providerId == CodexAuthStore.CHATGPT_PROVIDER_ID
             val systemPrompt = SubAgentPromptBuilder.buildSystemPrompt(
                 availableToolNames = promptTools.map(AssistantToolDefinition::name),
                 allowTextToolFallback = hermesTextBridge,
                 textToolDefinitions = promptTools,
                 personalMemory = personalMemory,
-                supportsNativeWebSearch = supportsNativeWebSearch,
+                webAccess = SubAgentWebAccess.of(authStore, target.providerId),
                 currentDateTime = clock(),
             )
             val expectedAccount = target.accountScope
@@ -339,6 +425,7 @@ internal class LocalProviderSubAgentRunner(
                 model = target.modelId,
                 requestId = task.id,
                 beforeSend = {
+                    workspace?.requireEvidenceAllowed()
                     if (expectedAccount != null && authStore.chatGptAccountId() != expectedAccount) {
                         throw IllegalStateException("ChatGPT account changed while task was running.")
                     }
@@ -367,6 +454,7 @@ internal class LocalProviderSubAgentRunner(
             }
 
             currentCoroutineContext().ensureActive()
+            workspace?.requireEvidenceAllowed()
             if (expectedAccount != null && authStore.chatGptAccountId() != expectedAccount) {
                 throw IllegalStateException("ChatGPT account changed while task was running.")
             }
@@ -383,9 +471,6 @@ internal class LocalProviderSubAgentRunner(
             )
         } finally {
             activeProviders.remove(task.id, provider)
-            if (readOnlySkillTools.isNotEmpty()) {
-                runCatching { skillGateway?.closeSession(skillSessionId) }
-            }
         }
     }
 

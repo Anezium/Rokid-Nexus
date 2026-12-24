@@ -36,7 +36,8 @@ internal sealed interface AgentTaskCancelResult {
  *
  * Closing the Assistant immersion never cancels running sub-agents: [Host.holdOngoingWork] keeps
  * the plugin service alive only while tasks are running or while a completion notice awaits the
- * wearer's Read/Later tap, then releases immediately once idle.
+ * wearer's Read/Later tap, then releases immediately once idle. A task that finishes while
+ * Assistant is open is announced when it closes, so its band never covers the conversation.
  */
 internal class AgentTaskManager(
     private val scope: CoroutineScope,
@@ -75,6 +76,9 @@ internal class AgentTaskManager(
     private var completionNoticeTaskId: String? = null
     private var readingNoticeActive = false
     private var noticeFailsafeJob: Job? = null
+
+    /** Finished while Assistant was open, oldest first; announced when the wearer closes it. */
+    private val awaitingSessionClose = LinkedHashSet<String>()
     private var ongoingHeld = false
     private var lastKnownChatGptAccountId: String? = authStore.chatGptAccountId()
     private val unwatchAuth = authStore.watchChatGptAuthChanges(::onChatGptAuthChanged)
@@ -225,6 +229,19 @@ internal class AgentTaskManager(
         releaseOngoingWorkIfIdle()
     }
 
+    /**
+     * Announces the latest result that arrived during the session. The hub may still report the
+     * session as open here. Results the wearer already read by asking Assistant stay quiet.
+     */
+    fun onSessionClosed() {
+        val finished = awaitingSessionClose.mapNotNull(taskStore::task)
+            .filter { it.unread && it.status.isTerminal && canPresent(it) }
+        awaitingSessionClose.clear()
+        val latest = finished.lastOrNull()
+        if (latest == null) releaseOngoingWorkIfIdle()
+        else presentCompletionNotice(latest, moreReady = finished.size - 1)
+    }
+
     fun onNoticeAction(actionId: String): Boolean {
         return when {
             actionId.startsWith(ACTION_READ_PREFIX) -> {
@@ -263,6 +280,9 @@ internal class AgentTaskManager(
 
     fun onNoticeClosed(reason: NexusNoticeCloseReason) {
         if (completionNoticeTaskId == null) return
+        // Every hide of our own already dropped the tracking first, so this echo is about another
+        // band, such as the answer that closed with the session just before the alert went up.
+        if (reason == NexusNoticeCloseReason.OWNER) return
         // When tapping Read replaces the alert with the reading band, ignore the alert's REPLACED
         // close if we just transitioned into reading mode.
         if (reason == NexusNoticeCloseReason.REPLACED && readingNoticeActive) {
@@ -296,6 +316,7 @@ internal class AgentTaskManager(
     }
 
     fun onRegistrationLost() {
+        awaitingSessionClose.clear()
         clearCompletionNoticeTracking()
         activityActive = false
         activeActivityTaskId = null
@@ -324,6 +345,7 @@ internal class AgentTaskManager(
 
     fun dispose() {
         unwatchAuth()
+        awaitingSessionClose.clear()
         clearCompletionNoticeTracking()
         val activeIds = running.keys.toList()
         activeIds.forEach { taskId ->
@@ -406,27 +428,28 @@ internal class AgentTaskManager(
             if (removed != null) {
                 refreshActivityOrEnd()
                 val finished = completedTask
-                if (finished != null && finished.status.isTerminal && shouldNotifyWearer(finished)) {
-                    presentCompletionNotice(finished)
-                } else {
-                    releaseOngoingWorkIfIdle()
+                when {
+                    finished == null || !finished.status.isTerminal || !canPresent(finished) ->
+                        releaseOngoingWorkIfIdle()
+                    host.isSessionOpen -> awaitingSessionClose += finished.id
+                    else -> presentCompletionNotice(finished)
                 }
             }
         }
     }
 
-    private fun shouldNotifyWearer(task: AgentTask): Boolean {
+    private fun canPresent(task: AgentTask): Boolean {
         if (task.providerId == CodexAuthStore.CHATGPT_PROVIDER_ID &&
             task.accountScope != null &&
             authStore.chatGptAccountId() != task.accountScope
         ) {
             return false
         }
-        return !host.isSessionOpen && host.isApproved && host.supportsNoticeSurface
+        return host.isApproved && host.supportsNoticeSurface
     }
 
-    private fun presentCompletionNotice(task: AgentTask) {
-        val notice = buildCompletionNotice(task)
+    private fun presentCompletionNotice(task: AgentTask, moreReady: Int = 0) {
+        val notice = buildCompletionNotice(task, moreReady)
         val sent = host.showNotice(notice) == NexusSdkResult.SENT
         if (sent) {
             completionNoticeTaskId = task.id
@@ -485,7 +508,7 @@ internal class AgentTaskManager(
     }
 
     private fun releaseOngoingWorkIfIdle() {
-        if (running.isNotEmpty() || completionNoticeTaskId != null) return
+        if (running.isNotEmpty() || completionNoticeTaskId != null || awaitingSessionClose.isNotEmpty()) return
         if (!ongoingHeld) return
         ongoingHeld = false
         host.releaseOngoingWork()
@@ -580,7 +603,7 @@ internal class AgentTaskManager(
             )
         }
 
-        internal fun buildCompletionNotice(task: AgentTask): NexusNotice {
+        internal fun buildCompletionNotice(task: AgentTask, moreReady: Int = 0): NexusNotice {
             val prefix = if (task.status == AgentTaskStatus.FAILED) "Agent failed · " else "Agent · "
             val maxTitle = (NoticeSurfaceContract.MAX_TITLE_CHARS - prefix.length).coerceAtLeast(8)
             val title = (prefix + task.title.truncateAtWordBoundary(maxTitle))
@@ -591,7 +614,7 @@ internal class AgentTaskManager(
             return NexusNotice(
                 title = title,
                 body = body,
-                footer = "tap Read or Later",
+                footer = if (moreReady > 0) "+$moreReady more · ask Assistant" else "tap Read or Later",
                 actions = listOf(
                     NexusNoticeAction(
                         id = "$ACTION_READ_PREFIX${task.id}",

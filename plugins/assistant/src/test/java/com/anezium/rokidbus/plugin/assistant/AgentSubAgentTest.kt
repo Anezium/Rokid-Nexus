@@ -14,9 +14,13 @@ import com.anezium.rokidbus.shared.skills.SkillInvokeRequest
 import com.anezium.rokidbus.shared.skills.SkillResultEnvelope
 import com.anezium.rokidbus.shared.skills.SkillSchema
 import com.anezium.rokidbus.shared.skills.SkillStatus
+import com.anezium.rokidbus.shared.skills.SkillsContract
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -32,6 +36,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.UUID
 
 class AgentSubAgentTest {
     @get:Rule
@@ -425,7 +430,26 @@ class AgentSubAgentTest {
                         gateway.onCatalog(listOf(readEntry, actionEntry), null)
                         return true
                     }
-                    override fun invoke(request: SkillInvokeRequest): Boolean = false
+                    // Only what the hub's own contract accepts gets an answer.
+                    override fun invoke(request: SkillInvokeRequest): Boolean {
+                        val accepted = SkillsContract.parseInvokeRequest(SkillsContract.invokeRequest(request))
+                            ?: return false
+                        gateway.onResult(
+                            SkillResultEnvelope(
+                                session = accepted.session,
+                                requestKey = accepted.requestKey,
+                                invocationId = "invocation-1",
+                                providerId = "transit",
+                                operationId = "departures",
+                                alias = accepted.alias,
+                                contractVersion = 1,
+                                status = SkillStatus.COMPLETED,
+                                data = JSONObject().put("line", "T9"),
+                                observedAtMs = 1L,
+                            ),
+                        )
+                        return true
+                    }
                     override fun cancel(session: String, requestKey: String): Boolean = true
                     override fun closeSession(session: String): Boolean {
                         closedSessions += session
@@ -436,6 +460,7 @@ class AgentSubAgentTest {
 
             val noteStore = AssistantNoteStore(tempFolder.newFolder())
             var offeredToolNames = emptyList<String>()
+            var skillResult = ""
             val runner = LocalProviderSubAgentRunner(
                 authStore = auth,
                 fallbackMainProviderId = { ProviderCatalog.openAi.id },
@@ -448,6 +473,10 @@ class AgentSubAgentTest {
                         override val displayName = "OpenAI"
                         override fun streamEvents(request: ChatRequest): Flow<AiProviderEvent> = flow {
                             emit(AiProviderEvent.Started("m1"))
+                            skillResult = registry
+                                .newExecutionPhase(AssistantProviderFeatures(supportsTools = true, supportsVision = false))
+                                .execute(AssistantToolCall("call-1", "sk_transit__departures", "{}"))
+                                .let { (it as AssistantToolResult.Json).text }
                             emit(
                                 AiProviderEvent.MessageDone(
                                     ChatMessage(
@@ -470,7 +499,7 @@ class AgentSubAgentTest {
             )
 
             val task = AgentTask(
-                id = "task-filter",
+                id = UUID.randomUUID().toString(),
                 title = "Filter test",
                 prompt = "Check departures and notes",
                 createdAtMs = 1_000L,
@@ -482,7 +511,10 @@ class AgentSubAgentTest {
             assertTrue("sk_transit__departures" in offeredToolNames)
             assertFalse(TAKE_NOTE_TOOL_NAME in offeredToolNames)
             assertFalse("sk_relay__send_reply" in offeredToolNames)
-            assertEquals(listOf("subagent:task-filter"), closedSessions)
+            assertEquals("completed", JSONObject(skillResult).getString("status"))
+            assertEquals("T9", JSONObject(skillResult).getJSONObject("data").getString("line"))
+            assertEquals(1, closedSessions.size)
+            assertTrue(SkillsContract.SESSION_ID.matches(closedSessions.single()))
         }
     }
 
@@ -512,6 +544,7 @@ class AgentSubAgentTest {
                 managerProvider = { manager },
                 store = store,
                 enabled = auth::subAgentEnabled,
+                webAccess = { SubAgentWebAccess.NATIVE },
             )
             assertTrue(tools.all { it.parametersSchema.isStrictCompatible() })
 
@@ -618,6 +651,216 @@ class AgentSubAgentTest {
             assertEquals(1, host.releaseCount)
             manager.dispose()
         }
+    }
+
+    private fun gatedBackend(gates: Map<String, CompletableDeferred<SubAgentRunResult>>) = object : SubAgentBackend {
+        override val id = AgentTask.LOCAL_BACKEND_ID
+        override suspend fun run(task: AgentTask, onProgress: (String) -> Unit) = gates.getValue(task.title).await()
+        override suspend fun cancel(taskId: String) = Unit
+    }
+
+    private fun runResult(summary: String) =
+        SubAgentRunResult(summary, summary, CodexAuthStore.CHATGPT_PROVIDER_ID, ChatGptCodexApiClient.FAST_MODEL_ID)
+
+    @Test
+    fun resultsArrivingWhileAssistantIsOpenAreAnnouncedWhenItCloses() = runBlocking {
+        withTimeout(5_000) {
+            val auth = newAuthStore()
+            auth.saveOAuth(accountA, null)
+            val store = newTaskStore()
+            val host = FakeHost().apply { isSessionOpen = true }
+            val gates = listOf("First", "Second").associateWith { CompletableDeferred<SubAgentRunResult>() }
+            val manager = AgentTaskManager(
+                this, auth, store, gatedBackend(gates), { CodexAuthStore.CHATGPT_PROVIDER_ID }, host,
+            )
+            gates.keys.forEach { manager.start(it, "p") }
+            gates.getValue("First").complete(runResult("one"))
+            while (manager.runningTasks().size > 1) delay(10)
+            gates.getValue("Second").complete(runResult("two"))
+            while (manager.runningTasks().isNotEmpty()) delay(10)
+            assertTrue(host.shownNotices.isEmpty())
+            assertEquals(0, host.releaseCount)
+
+            // The hub's client still reports the session open while it delivers the close.
+            manager.onSessionClosed()
+            val alert = host.shownNotices.single()
+            assertTrue(alert.title!!.contains("Second"))
+            assertEquals("+1 more · ask Assistant", alert.footer)
+
+            // The hide of the answer band that closed with the session must not end the alert.
+            manager.onNoticeClosed(NexusNoticeCloseReason.OWNER)
+            assertEquals(0, host.releaseCount)
+            manager.onNoticeClosed(NexusNoticeCloseReason.TIMEOUT)
+            assertEquals(1, host.releaseCount)
+            manager.onSessionClosed()
+            assertEquals(1, host.shownNotices.size)
+            manager.dispose()
+        }
+    }
+
+    @Test
+    fun resultReadThroughAssistantBeforeClosingIsNotAnnouncedAgain() = runBlocking {
+        withTimeout(5_000) {
+            val auth = newAuthStore()
+            auth.saveOAuth(accountA, null)
+            val store = newTaskStore()
+            val host = FakeHost().apply { isSessionOpen = true }
+            val gate = CompletableDeferred(runResult("done"))
+            val manager = AgentTaskManager(
+                this, auth, store, gatedBackend(mapOf("Task" to gate)), { CodexAuthStore.CHATGPT_PROVIDER_ID }, host,
+            )
+            val task = (manager.start("Task", "p") as AgentTaskStartResult.Started).task
+            while (manager.runningTasks().isNotEmpty()) delay(10)
+            store.markRead(task.id)
+            manager.onSessionClosed()
+            assertTrue(host.shownNotices.isEmpty())
+            assertEquals(1, host.releaseCount)
+            manager.dispose()
+        }
+    }
+
+    @Test
+    fun stalePurgeFollowsTheStoredLoginWithoutARunningManager() {
+        val prefs = newPrefs()
+        val auth = newAuthStore(prefs)
+        val store = newTaskStore()
+        fun seed() {
+            store.upsert(
+                AgentTask(
+                    id = "chatgpt", title = "t", prompt = "p", accountScope = "acct-a",
+                    providerId = CodexAuthStore.CHATGPT_PROVIDER_ID, status = AgentTaskStatus.COMPLETED, createdAtMs = 1L,
+                ),
+            )
+            store.upsert(
+                AgentTask(
+                    id = "other", title = "t", prompt = "p", providerId = ProviderCatalog.openAi.id,
+                    status = AgentTaskStatus.COMPLETED, createdAtMs = 1L,
+                ),
+            )
+        }
+        seed()
+        auth.saveOAuth(accountA, null)
+        assertEquals(0, store.purgeStaleChatGptTasks(auth))
+
+        // A login the keystore cannot read right now is not a sign-out.
+        val unreadable = CodexAuthStore(prefs, encryptSecret = { it }, decryptSecret = { error("keystore") })
+        assertEquals(0, store.purgeStaleChatGptTasks(unreadable))
+        assertNotNull(store.task("chatgpt"))
+
+        auth.saveOAuth(accountB, null)
+        assertEquals(1, store.purgeStaleChatGptTasks(auth))
+        assertNull(store.task("chatgpt"))
+
+        seed()
+        auth.clearChatGptAuth()
+        assertEquals(1, store.purgeStaleChatGptTasks(auth))
+        assertNull(store.task("chatgpt"))
+        assertNotNull(store.task("other"))
+    }
+
+    @Test
+    fun localRunnerSearchesTheSharedWorkspaceAfterAssistantClosedAndStopsWhenItIsWithdrawn() = runBlocking {
+        withTimeout(10_000) {
+            val directory = tempFolder.newFolder()
+            WorkspaceStore(directory).apply {
+                selectTree(WorkspaceStoreTest.TREE, "Documents", enable = true)
+                publish(
+                    WorkspaceIndex(
+                        snapshot().state.settings.generation,
+                        listOf(
+                            WorkspaceDocument(
+                                WorkspaceEntry("notice", "notice.txt", modifiedAtMs = 10, sizeBytes = 21),
+                                listOf(WorkspaceChunk(0, "Notice is two months.")),
+                            ),
+                        ),
+                        1_000,
+                    ),
+                )
+            }
+            // As after a process start: the stored index loads, but nothing has validated it yet.
+            val gateway = FakeWorkspaceGateway().apply { put("notice", "notice.txt", "Notice is two months.") }
+            val workspaceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val controller = WorkspaceController(WorkspaceStore(directory), gateway, workspaceScope)
+            val auth = newAuthStore()
+            auth.saveProviderApiKey(ProviderCatalog.openAi.id, "sk-test")
+            var output = ""
+            var disableAfterSearch = false
+            val runner = LocalProviderSubAgentRunner(
+                authStore = auth,
+                fallbackMainProviderId = { ProviderCatalog.openAi.id },
+                providerFactory = { _, registry ->
+                    object : AiProvider {
+                        override val id = ProviderCatalog.openAi.id
+                        override val displayName = "OpenAI"
+                        override fun streamEvents(request: ChatRequest): Flow<AiProviderEvent> = flow {
+                            request.beforeSend?.invoke()
+                            val phase = registry.newExecutionPhase(
+                                AssistantProviderFeatures(
+                                    supportsTools = true, supportsVision = false, supportsWorkspaceSearch = true,
+                                ),
+                            )
+                            output = (
+                                phase.execute(
+                                    AssistantToolCall("c1", SUBAGENT_WORKSPACE_SEARCH_TOOL_NAME, """{"query":"notice"}"""),
+                                ) as AssistantToolResult.Json
+                                ).text
+                            if (disableAfterSearch) controller.setEnabled(false)
+                            request.beforeSend?.invoke()
+                            emit(AiProviderEvent.MessageDone(ChatMessage(role = "assistant", content = "Two months.")))
+                        }
+                        override suspend fun cancel(requestId: String) = Unit
+                    }
+                },
+                readOnlyBaseTools = { emptyList() },
+                openWorkspace = { SubAgentWorkspace(controller) },
+            )
+            val task = AgentTask(id = "workspace-task", title = "t", prompt = "p", createdAtMs = 1L)
+            try {
+                assertEquals("Two months.", runner.run(task) {}.summary)
+                assertTrue(JSONObject(output).getString("excerpts").contains("two months"))
+                assertEquals(0, gateway.activeObservers)
+
+                disableAfterSearch = true
+                val failure = runCatching { runner.run(task) {} }.exceptionOrNull()
+                assertEquals("Workspace access changed while this task was running.", failure?.message)
+                assertEquals(0, gateway.activeObservers)
+            } finally {
+                workspaceScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun webResearchIsPromisedOnlyWhenTheSubAgentProviderCanSearch() {
+        val auth = newAuthStore()
+        assertEquals(SubAgentWebAccess.NATIVE, SubAgentWebAccess.of(auth, CodexAuthStore.CHATGPT_PROVIDER_ID))
+        assertEquals(SubAgentWebAccess.NONE, SubAgentWebAccess.of(auth, ProviderCatalog.openAi.id))
+
+        var access = SubAgentWebAccess.NATIVE
+        val tool = DelegateTaskTool({ error("unused") }, { true }, { access })
+        assertTrue(tool.description.contains("web research"))
+        access = SubAgentWebAccess.NONE
+        assertFalse(tool.description.contains("web research"))
+        assertTrue(tool.description.contains("no web access"))
+
+        fun policy(web: SubAgentWebAccess) = NexusAgentPolicy.buildSystemPrompt(
+            availableToolNames = listOf(DELEGATE_TASK_TOOL_NAME),
+            agentWebAccess = web,
+        )
+        assertTrue(policy(SubAgentWebAccess.NATIVE).contains("multi-step web research"))
+        assertFalse(policy(SubAgentWebAccess.NONE).contains("multi-step web research"))
+        assertTrue(policy(SubAgentWebAccess.NONE).contains("sub-agent has no web access"))
+
+        fun prompt(web: SubAgentWebAccess) = SubAgentPromptBuilder.buildSystemPrompt(
+            availableToolNames = emptyList(),
+            allowTextToolFallback = false,
+            textToolDefinitions = emptyList(),
+            personalMemory = "",
+            webAccess = web,
+        )
+        assertTrue(prompt(SubAgentWebAccess.NATIVE).contains("Use web search"))
+        assertFalse(prompt(SubAgentWebAccess.NONE).contains("Use web search"))
+        assertTrue(prompt(SubAgentWebAccess.NONE).contains("no web access in this run"))
     }
 
     @Test

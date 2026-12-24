@@ -22,9 +22,10 @@ internal fun assistantAgentTaskTools(
     managerProvider: () -> AgentTaskManager,
     store: AgentTaskStore,
     enabled: () -> Boolean,
+    webAccess: () -> SubAgentWebAccess,
     zoneId: () -> ZoneId = { ZoneId.systemDefault() },
 ): List<AssistantToolDefinition> = listOf(
-    DelegateTaskTool(managerProvider, enabled),
+    DelegateTaskTool(managerProvider, enabled, webAccess),
     ListAgentTasksTool(store, enabled, zoneId),
     GetAgentTaskTool(store, enabled),
     CancelAgentTaskTool(managerProvider, enabled),
@@ -33,15 +34,23 @@ internal fun assistantAgentTaskTools(
 internal class DelegateTaskTool(
     private val managerProvider: () -> AgentTaskManager,
     private val enabled: () -> Boolean,
+    private val webAccess: () -> SubAgentWebAccess,
 ) : TextAssistantTool() {
     override val name = DELEGATE_TASK_TOOL_NAME
-    override val description =
-        "Delegate a complex, long, or multi-step task to a background sub-agent that works " +
-            "independently and notifies the wearer when finished. Use this for thorough web " +
-            "research, multi-item comparisons, trip or project planning, synthesis across notes, " +
-            "calendar, workspace, and web, or whenever the wearer asks to run a task in the " +
-            "background. Do not use for quick questions or simple single-step actions. The " +
-            "sub-agent has read-only tools only."
+
+    // Read for each request: the wearer can change the background agent's provider at any time.
+    override val description: String
+        get() {
+            val web = webAccess() != SubAgentWebAccess.NONE
+            return "Delegate a complex, long, or multi-step task to a background sub-agent that works " +
+                "independently and notifies the wearer when finished. Use this for " +
+                (if (web) "thorough web research, " else "") +
+                "multi-item comparisons, trip or project planning, synthesis across notes, " +
+                "calendar, " + (if (web) "workspace, and web, " else "and workspace, ") +
+                "or whenever the wearer asks to run a task in the " +
+                "background. Do not use for quick questions or simple single-step actions. The " +
+                "sub-agent has read-only tools only" + (if (web) "." else " and no web access.")
+        }
     override val parametersSchema = AssistantToolJsonSchema(
         """{"type":"object","properties":{"title":{"type":"string","minLength":1,"maxLength":60,"description":"Short human-readable task title shown in the activity and completion notice"},"task":{"type":"string","minLength":1,"maxLength":2000,"description":"Complete, self-contained instructions for the sub-agent in the wearer's language"},"context":{"type":["string","null"],"maxLength":1500,"description":"Optional relevant facts from the current conversation"}},"required":["title","task","context"],"additionalProperties":false}""",
     )

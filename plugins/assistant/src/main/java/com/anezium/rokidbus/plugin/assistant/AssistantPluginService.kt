@@ -78,9 +78,6 @@ class AssistantPluginService : NexusPluginService() {
     private val reminderScheduler by lazy { androidReminderScheduler(applicationContext) }
     private val calendarGateway by lazy { AndroidCalendarGateway(applicationContext) }
     private val agentTaskStore by lazy { AgentTaskStore(applicationContext) }
-    private val workspaceSnapshotStore by lazy {
-        WorkspaceStore(java.io.File(applicationContext.noBackupFilesDir, "assistant-workspace"))
-    }
     private val subAgentRunner by lazy { createSubAgentRunner() }
     private val agentTaskManagerLazy = lazy {
         AgentTaskManager(
@@ -168,6 +165,7 @@ class AssistantPluginService : NexusPluginService() {
                     managerProvider = { agentTaskManager },
                     store = agentTaskStore,
                     enabled = authStore::subAgentEnabled,
+                    webAccess = ::subAgentWebAccess,
                 ),
             sessionContext = ::assistantToolSessionContext,
             progressReporter = { label ->
@@ -340,6 +338,7 @@ class AssistantPluginService : NexusPluginService() {
         // Recover any orphaned local running tasks from an earlier process restart.
         serviceScope.launch(Dispatchers.IO) {
             agentTaskStore.recoverOrphanedLocalTasks()
+            agentTaskStore.purgeStaleChatGptTasks(authStore)
         }
         scheduleAccountContextSyncIfStale()
     }
@@ -376,6 +375,9 @@ class AssistantPluginService : NexusPluginService() {
         override fun hideNotice(): NexusSdkResult =
             nexusClient?.hideNotice() ?: NexusSdkResult.NOT_REGISTERED
     }
+
+    private fun subAgentWebAccess(): SubAgentWebAccess =
+        SubAgentWebAccess.of(authStore, authStore.subAgentProviderId() ?: selectedProviderId())
 
     private fun createSubAgentRunner(): LocalProviderSubAgentRunner = LocalProviderSubAgentRunner(
         authStore = authStore,
@@ -437,12 +439,9 @@ class AssistantPluginService : NexusPluginService() {
                 SearchNotesTool(noteStore),
                 ListRemindersTool(reminderStore),
                 ListCalendarEventsTool(calendarGateway),
-                SubAgentWorkspaceSearchTool {
-                    val snapshot = workspaceSnapshotStore.snapshot().state
-                    if (snapshot.settings.enabled && snapshot.validated) snapshot.index else null
-                },
             )
         },
+        openWorkspace = { SubAgentWorkspace(WorkspaceRuntime.get(applicationContext)) },
         skillGateway = skillGateway,
     )
 
@@ -504,6 +503,8 @@ class AssistantPluginService : NexusPluginService() {
         closeAnswerSpeechSession()
         inkSurface = null
         surface = null
+        // Last, so the alert follows the hide of whatever band the session left up.
+        if (agentTaskManagerLazy.isInitialized()) agentTaskManager.onSessionClosed()
     }
 
     override fun onNexusInput(event: NexusInputEvent) {
@@ -1127,6 +1128,7 @@ class AssistantPluginService : NexusPluginService() {
                 pluginContext = skillMemory.promptContext(),
                 confirmedSendAvailable = confirmedSendAvailable,
                 agentTasksSummary = agentTasksSummary,
+                agentWebAccess = subAgentWebAccess(),
             )
         }
         val request = ChatRequest(

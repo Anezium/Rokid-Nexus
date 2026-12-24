@@ -188,6 +188,17 @@ class AgentTaskStore internal constructor(
         return removed
     }
 
+    /**
+     * The same purge against whatever login is stored now, for sign-outs and account switches made
+     * while no [AgentTaskManager] was watching. A login that is stored but cannot be read says
+     * nothing about the account, so it removes nothing.
+     */
+    fun purgeStaleChatGptTasks(authStore: CodexAuthStore): Int {
+        val accountId = authStore.chatGptAccountId()
+        if (accountId == null && authStore.hasStoredChatGptLogin()) return 0
+        return purgeChatGptTasksOutsideAccount(accountId)
+    }
+
     fun addListener(listener: () -> Unit): () -> Unit {
         val set = LISTENERS.computeIfAbsent(storePath) { CopyOnWriteArraySet() }
         set.add(listener)

@@ -831,11 +831,13 @@ class AssistantSettingsActivity : Activity() {
     private fun confirmChatGptDisconnect() {
         confirmDialog(
             title = "Disconnect account",
-            body = "The account, its key, and the synced memories are removed from " +
-                "this phone. Keys you saved for other providers stay.",
+            body = "The account, its key, its background tasks, and the synced memories are " +
+                "removed from this phone. Keys you saved for other providers stay.",
             confirmLabel = "Disconnect",
         ) {
             authStore.clearChatGptAuth()
+            val taskStore = AgentTaskStore(applicationContext)
+            Thread { runCatching { taskStore.purgeStaleChatGptTasks(authStore) } }.start()
             renderProviderList()
             rebuildProviderConfig()
             renderMemory()
