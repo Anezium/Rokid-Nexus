@@ -114,11 +114,13 @@ internal class LinkStaleness {
 
 /**
  * [items] are the corner islands: the primary and at most one other live entry. [collection] is
- * every entry the glasses hold, offline ones included, in start order.
+ * every entry the glasses hold, offline ones included, in start order. [awaitingResend] are the
+ * entries a phone resync cleared and has not sent again yet: they are not known to have ended.
  */
 internal data class ActivityRenderState(
     val items: List<ActivityRenderItem> = emptyList(),
     val collection: List<ActivityEntry> = emptyList(),
+    val awaitingResend: Set<String> = emptySet(),
 ) {
     val primary: ActivityRenderItem?
         get() = items.firstOrNull(ActivityRenderItem::primary)
@@ -167,6 +169,8 @@ internal class ActivityStateMachine {
     private val eventKeys = linkedMapOf<String, String>()
     private val latestSeqBySurface = mutableMapOf<String, Long>()
     private var globalClearSeq = Long.MIN_VALUE
+    private val awaitingResend = mutableSetOf<String>()
+    private var resendDeadlineMs = 0L
     private var order = 0L
     private var motionToken = 0L
     private var corners = emptyMap<String, PinSurfacePosition>()
@@ -259,6 +263,7 @@ internal class ActivityStateMachine {
             motionToken = ++motionToken,
         )
         residents[surfaceId] = next
+        awaitingResend -= surfaceId
         return ActivityMutation.Applied(
             surfaceId = surfaceId,
             significant = false,
@@ -316,9 +321,10 @@ internal class ActivityStateMachine {
     fun end(surfaceId: String, seq: Long): ActivityMutation {
         if (isStale(surfaceId, seq)) return ActivityMutation.DroppedStale
         latestSeqBySurface[surfaceId] = seq
-        val removed = residents.remove(surfaceId) ?: return ActivityMutation.Ignored
-        corners = corners - removed.surfaceId
-        return ActivityMutation.Removed(removed.surfaceId)
+        val awaited = awaitingResend.remove(surfaceId)
+        if (residents.remove(surfaceId) == null && !awaited) return ActivityMutation.Ignored
+        corners = corners - surfaceId
+        return ActivityMutation.Removed(surfaceId)
     }
 
     /**
@@ -327,15 +333,23 @@ internal class ActivityStateMachine {
      * cannot recreate a ghost after the clear. A delayed assertion may arrive
      * after one of the fresh resend starts, so it removes only residents at or
      * below its watermark and preserves newer canonical state.
+     *
+     * The phone also opens every resync with it, on each announcement of the glasses, and sends
+     * the live entries again right after. What it clears therefore awaits that resend for
+     * [RESEND_GRACE_MS] before it counts as ended.
      */
-    fun clearAll(seq: Long): ActivityMutation {
+    fun clearAll(seq: Long, nowMs: Long = 0L): ActivityMutation {
         if (seq <= globalClearSeq) return ActivityMutation.DroppedStale
         globalClearSeq = seq
         val cleared = residents.values
             .filter { resident -> resident.seq <= seq }
             .map(Resident::surfaceId)
         cleared.forEach(residents::remove)
-        if (cleared.isNotEmpty()) corners = corners - cleared.toSet()
+        if (cleared.isNotEmpty()) {
+            corners = corners - cleared.toSet()
+            awaitingResend += cleared
+            resendDeadlineMs = nowMs + RESEND_GRACE_MS
+        }
         return ActivityMutation.Cleared(cleared)
     }
 
@@ -350,6 +364,7 @@ internal class ActivityStateMachine {
             .map(Resident::surfaceId)
         expired.forEach(residents::remove)
         if (expired.isNotEmpty()) corners = corners - expired.toSet()
+        if (nowMs >= resendDeadlineMs) awaitingResend.clear()
         return expired
     }
 
@@ -364,6 +379,7 @@ internal class ActivityStateMachine {
             resident.maxDurationDeadlineMs?.let(::add)
             if (!alwaysExpanded && resident.collapseAtMs > nowMs) add(resident.collapseAtMs)
         }
+        if (awaitingResend.isNotEmpty()) add(resendDeadlineMs)
     }.minOrNull()
 
     fun presentationForEvent(
@@ -535,6 +551,7 @@ internal class ActivityStateMachine {
                     lastSignificantOrder = it.lastSignificantOrder,
                 )
             },
+            awaitingResend = awaitingResend.toSet(),
         )
     }
 
@@ -636,6 +653,9 @@ internal class ActivityStateMachine {
     companion object {
         const val COLLAPSE_AFTER_MS = 10_000L
         const val FLARE_INTERVAL_MS = 10_000L
+
+        /** A resync's starts follow its clear within tens of milliseconds; the rest is link margin. */
+        const val RESEND_GRACE_MS = 2_000L
         const val NO_SELECTED_ACTION = -1
     }
 }
@@ -924,7 +944,7 @@ internal object ActivityController {
         val payload = envelope.payload
         val seq = payload.optLong("seq", Long.MIN_VALUE)
         if (ActivitySurfaceContract.isEmptySlotAssert(payload)) {
-            when (state.clearAll(seq)) {
+            when (state.clearAll(seq, SystemClock.elapsedRealtime())) {
                 is ActivityMutation.Cleared -> publish()
                 ActivityMutation.DroppedStale -> log("activity empty assert dropped stale")
                 else -> Unit

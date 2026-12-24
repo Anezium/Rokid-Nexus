@@ -165,7 +165,7 @@ internal fun activitySourceOf(entry: ActivityEntry, interactive: Boolean, held: 
 
 /**
  * Turns the activity tier's snapshots into session events: a newcomer starts, a change of value
- * updates, a disappearance ends. Each card carries its owner's catalog name, icon and whether its
+ * updates, a disappearance ends, unless the phone is only sending it again. Each card carries its owner's catalog name, icon and whether its
  * full app can be opened, and the wall time of its latest content.
  */
 internal class ActivityFeed(
@@ -178,7 +178,8 @@ internal class ActivityFeed(
 ) {
     private val known = linkedMapOf<String, ActivityStop>()
 
-    fun update(sources: List<ActivitySource>): List<SessionEvent> {
+    /** [awaitingResend] are absent entries that keep their card as it is; see [ActivityRenderState]. */
+    fun update(sources: List<ActivitySource>, awaitingResend: Set<String> = emptySet()): List<SessionEvent> {
         val events = mutableListOf<SessionEvent>()
         val seen = mutableSetOf<String>()
         sources.forEach { source ->
@@ -216,7 +217,7 @@ internal class ActivityFeed(
             known[source.surfaceId] = stop
             events += if (previous == null) SessionEvent.ActivityStarted(stop) else SessionEvent.ActivityUpdated(stop)
         }
-        known.keys.filter { it !in seen }.toList().forEach { id ->
+        known.keys.filter { it !in seen && it !in awaitingResend }.toList().forEach { id ->
             known.remove(id)
             events += SessionEvent.ActivityEnded(id)
         }
