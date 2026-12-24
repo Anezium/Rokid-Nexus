@@ -32,9 +32,9 @@ the corresponding linked device in the official app to sign it out there.
 
 - Up to 48 direct and private group conversations, ordered by recent activity.
   The server's login inventory supplies the newest message for each conversation.
-  An opened conversation requests up to one page of messages after the
-  last-seen cursor, when available, and shows live messages while the session
-  is open. It does not import a KakaoTalk device's local archives.
+  An opened conversation requests the messages after the last-seen cursor,
+  when available, keeps the newest 24 and shows live messages while the
+  session is open. It does not import a KakaoTalk device's local archives.
 - Text only. Some media render as placeholders. Photos, pins, Open Chat,
   Secret Chat, calls, new conversations and notification monitoring are not
   part of this preview. A connection is never started in the background.

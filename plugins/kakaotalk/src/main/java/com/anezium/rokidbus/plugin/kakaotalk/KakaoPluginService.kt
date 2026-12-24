@@ -59,6 +59,7 @@ class KakaoPluginService : NexusPluginService() {
             val status = when {
                 !Mobile.hasProfile(path) -> KakaoStatus.UNLINKED
                 runCatching { active.engine.connect(path) }.isSuccess -> KakaoStatus.READY
+                active.engine.signedOut() -> KakaoStatus.SIGNED_OUT
                 else -> KakaoStatus.OFFLINE
             }
             if (status != KakaoStatus.READY) active.engine.close()

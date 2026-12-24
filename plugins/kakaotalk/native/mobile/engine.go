@@ -3,17 +3,20 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/frrad/mooo/internal/authstate"
 	"github.com/frrad/mooo/internal/client"
 	"github.com/frrad/mooo/internal/protocol/chatmeta"
 	"github.com/frrad/mooo/internal/protocol/events"
+	"github.com/frrad/mooo/internal/protocol/syncmsg"
 )
 
 const maxChats = 48
@@ -34,6 +37,7 @@ type Engine struct {
 	ready     bool
 	listener  ChangeListener
 	httpClose func()
+	signedOut atomic.Bool
 }
 
 type room struct {
@@ -89,7 +93,8 @@ func (e *Engine) Connect(dir string) error {
 	e.client, e.self, e.httpClose = c, state.Credentials.UserID, httpClient.CloseIdleConnections
 	ctx, cancel := context.WithTimeout(e.ctx, 18*time.Second)
 	defer cancel()
-	if c.Connect(ctx) != nil {
+	if err := c.Connect(ctx); err != nil {
+		e.signedOut.Store(errors.Is(err, client.ErrSignedOut))
 		return errUnavailable
 	}
 	all, err := c.ListChats(ctx)
@@ -135,6 +140,9 @@ func (e *Engine) Connect(dir string) error {
 }
 
 func (e *Engine) Cancel() { e.cancel() }
+
+// SignedOut reports that KakaoTalk ended this login: only a new pairing can reconnect.
+func (e *Engine) SignedOut() bool { return e.signedOut.Load() }
 
 func (e *Engine) Close() {
 	e.Cancel()
@@ -187,12 +195,34 @@ func (e *Engine) LoadHistory(roomID string) {
 		e.setHistory(roomID, "limited", nil)
 		return
 	}
-	page, err := e.client.ReadHistoryPage(ctx, r.data.ChatID, after, through, maxMessages)
+	items, err := readUnread(after, through, func(cursor int64) (client.HistoryPage, error) {
+		return e.client.ReadHistoryPage(ctx, r.data.ChatID, cursor, through, int(syncmsg.MaxPageSize))
+	})
 	if err != nil {
 		e.setHistory(roomID, "limited", nil)
 		return
 	}
-	e.setHistory(roomID, "bounded", page.Events)
+	e.setHistory(roomID, "bounded", items)
+}
+
+// readUnread follows pages up to the newest message. They arrive oldest first, so
+// stopping early would show old messages beside the latest one with the gap hidden;
+// a read that cannot finish returns nothing instead.
+func readUnread(after, through int64, read func(cursor int64) (client.HistoryPage, error)) ([]events.Event, error) {
+	var items []events.Event
+	for cursor := after; cursor < through; {
+		page, err := read(cursor)
+		if err != nil {
+			return nil, err
+		}
+		if page.Next <= cursor {
+			return nil, errUnavailable
+		}
+		items, cursor = append(items, page.Events...), page.Next
+		// Only the newest messages are ever shown.
+		items = items[max(0, len(items)-maxMessages):]
+	}
+	return items, nil
 }
 
 func (e *Engine) setHistory(roomID, state string, items []events.Event) {

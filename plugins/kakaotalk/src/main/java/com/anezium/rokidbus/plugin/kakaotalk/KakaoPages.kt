@@ -20,6 +20,7 @@ internal enum class KakaoStatus(val caption: String) {
     CONNECTING("Connecting to KakaoTalk…"),
     UNLINKED("Link a KakaoTalk test account in Nexus on the phone"),
     READY("No recent conversations"),
+    SIGNED_OUT("KakaoTalk signed Nexus out · forget and link again on the phone"),
     OFFLINE("KakaoTalk disconnected · reopen to reconnect"),
 }
 
