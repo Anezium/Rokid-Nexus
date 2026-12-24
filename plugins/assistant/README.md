@@ -10,12 +10,11 @@ microphone. The band then becomes the text field, typed from the phone's
 Keyboard & remote, which comes up on its own, and Enter sends the question down
 the same path as speech (`EditableSurfaceField.inNotice`; a card on glasses hubs
 before 1.4.13, voice on older ones). *Voice only* is the default. Picking Assistant in the glasses launcher listens at once, no
-button needed — tap the card to ask again — and a swipe on that card opens the
-options: one row that hands the assist button to Nexus or back to Rokid's
-assistant. Pausing it there does not touch the plugin's grant; the wearer can
-also flip the same switch on the phone, under the *Replace the glasses
-assistant* permission. The model can take one photo through the glasses camera when
-the question needs eyes, and it can set reminders and timers, take notes, and
+button needed; tap the card to ask again. The wearer hands the assist button to
+Nexus or back to Rokid's assistant on the phone, under the *Replace the glasses
+assistant* permission; pausing it there does not touch the plugin's grant.
+The model can take one photo through the glasses camera when the question needs
+eyes, and it can set reminders and timers, take notes, and
 add, list, or delete events in the phone calendar. An *Add note* button on the
 phone's Productivity screen opens an editable card on the glasses for a typed
 note instead — no model call, no microphone — while Assistant is open there.

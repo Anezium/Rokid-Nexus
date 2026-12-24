@@ -12,7 +12,6 @@ import com.anezium.rokidbus.client.plugin.NexusAudioFormat
 import com.anezium.rokidbus.client.plugin.NexusAudioSession
 import com.anezium.rokidbus.client.plugin.NexusAudioStopReason
 import com.anezium.rokidbus.client.plugin.NexusCard
-import com.anezium.rokidbus.client.plugin.NexusCardLine
 import com.anezium.rokidbus.client.plugin.NexusInkCloseReason
 import com.anezium.rokidbus.client.plugin.NexusInkProblem
 import com.anezium.rokidbus.client.plugin.NexusInkSurfaceSession
@@ -115,7 +114,7 @@ class AssistantPluginService : NexusPluginService() {
             stopSpeech = ::stopAnswerSpeech,
             bandBusy = {
                 captureActive || pipelineJob?.isActive == true || confirmationGate.isPresented ||
-                    uiController.isTyping || optionsMenu.isOpen
+                    uiController.isTyping
             },
             record = ::recordConfirmationOutcome,
         )
@@ -255,7 +254,6 @@ class AssistantPluginService : NexusPluginService() {
     private var photoJpegForCompletedTurn: ByteArray? = null
     private var currentLinkState = 0
     private val captureTriggerGate = AssistantCaptureTriggerGate()
-    private val optionsMenu = AssistantOptionsMenu()
     private val answerSpeaker = AssistantAnswerSpeaker(
         // A bound reference here would read authStore while the service is still
         // being constructed, before it has a base context to build one from.
@@ -297,14 +295,6 @@ class AssistantPluginService : NexusPluginService() {
                 footer: String?,
                 contentKey: String?,
             ): NexusSdkResult = renderCard(lines, forceShow, footer, contentKey)
-
-            override fun showRichCard(
-                subtitle: String?,
-                lines: List<NexusCardLine>,
-                footer: String?,
-                forceShow: Boolean,
-                contentKey: String?,
-            ): NexusSdkResult = renderRichCard(subtitle, lines, footer, forceShow, contentKey)
 
             override val supportsQuestionField: Boolean
                 get() = nexusClient?.supportsEditableSurface == true
@@ -475,7 +465,6 @@ class AssistantPluginService : NexusPluginService() {
         surface = nexusSurfaceSession(SURFACE_ID)
         inkSurface = nexusInkSurfaceSession(INK_SURFACE_ID)
         agentTaskManager.onSessionOpened()
-        optionsMenu.close()
         val anchored = openType == PluginOpenTypes.OPEN && uiController.onLauncherOpen()
         if (!anchored) uiController.onOpen()
         // A re-delivered open can land mid-question. The mic keeps what the wearer is saying —
@@ -493,7 +482,6 @@ class AssistantPluginService : NexusPluginService() {
     override fun onNexusClose() {
         workspaceOpenJob?.cancel()
         workspaceController?.detach(workspaceOwner)
-        optionsMenu.close()
         uiController.onClose()
         confirmationGate.drop()
         captureTriggerGate.resetSession()
@@ -513,21 +501,12 @@ class AssistantPluginService : NexusPluginService() {
             KeyEvent.KEYCODE_BACK -> when {
                 // Only reaches here when no band of ours is up to take Back first.
                 uiController.isTyping -> uiController.endTyping(AssistantTypingEnd.CANCELLED)
-                optionsMenu.isOpen -> closeOptionsMenu()
                 else -> closeSurface()
             }
-            KeyEvent.KEYCODE_DPAD_UP,
-            KeyEvent.KEYCODE_DPAD_DOWN,
-            KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_RIGHT,
-            // A one-page band claims no swipe, and the options menu would throw its draft away.
-            -> if (!optionsMenu.isOpen && uiController.isAnchored && !uiController.isConfirming) openOptionsMenu()
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_DPAD_CENTER,
-            -> when {
-                optionsMenu.isOpen -> confirmOptionsMenu()
-                uiController.isAnchored && !captureActive && pipelineJob?.isActive != true ->
-                    startLauncherCapture()
+            -> if (uiController.isAnchored && !captureActive && pipelineJob?.isActive != true) {
+                startLauncherCapture()
             }
         }
     }
@@ -545,52 +524,6 @@ class AssistantPluginService : NexusPluginService() {
         if (!captureTriggerGate.claimGestureOpen(UUID.randomUUID().toString())) return
         startCaptureOnce()
         captureTriggerGate.onButtonStop()
-    }
-
-    private fun openOptionsMenu() {
-        cancelPipeline()
-        resetCapture()
-        val granted = nexusClient?.hasCapability(PluginCapability.ASSISTANT) == true
-        val ask = optionsMenu.open(assistantGranted = granted)
-        renderOptionsMenu()
-        if (!ask) return
-        val result = requestNexusAssistantTakeover()
-        if (result != NexusSdkResult.SENT) {
-            optionsMenu.onError(result.name)
-            renderOptionsMenu()
-        }
-    }
-
-    private fun confirmOptionsMenu() {
-        val action = optionsMenu.onConfirm() as? AssistantOptionsMenu.Action.Set ?: return
-        renderOptionsMenu()
-        val result = setNexusAssistantTakeover(action.takeover)
-        if (result != NexusSdkResult.SENT) {
-            optionsMenu.onError(result.name)
-            renderOptionsMenu()
-        }
-    }
-
-    private fun closeOptionsMenu() {
-        optionsMenu.close()
-        uiController.restoreAnchor()
-    }
-
-    private fun renderOptionsMenu() {
-        val view = optionsMenu.view() ?: return
-        uiController.showOptions(view, forceShow = false)
-    }
-
-    override fun onNexusAssistantTakeover(enabled: Boolean) {
-        if (!optionsMenu.isOpen) return
-        optionsMenu.onStatus(enabled)
-        renderOptionsMenu()
-    }
-
-    override fun onNexusAssistantTakeoverError(code: String) {
-        if (!optionsMenu.isOpen) return
-        optionsMenu.onError(code)
-        renderOptionsMenu()
     }
 
     override fun onNexusLinkState(state: Int) {
@@ -789,9 +722,7 @@ class AssistantPluginService : NexusPluginService() {
     }
 
     private fun beginCapture() {
-        // The assist button can land while the options menu or a typed question is up; the
-        // spoken question wins.
-        if (optionsMenu.isOpen) closeOptionsMenu()
+        // The assist button can land while a typed question is up; the spoken question wins.
         uiController.endTyping(AssistantTypingEnd.SUPERSEDED)
         uiController.beginGestureFlow()
         clearInkSurface(hide = true)
@@ -1617,30 +1548,6 @@ class AssistantPluginService : NexusPluginService() {
             )
         } finally {
             session.onRejected = null
-        }
-    }
-
-    private fun renderRichCard(
-        subtitle: String?,
-        lines: List<NexusCardLine>,
-        footer: String?,
-        forceShow: Boolean,
-        contentKey: String?,
-    ): NexusSdkResult {
-        val session = surface ?: return NexusSdkResult.NOT_REGISTERED
-        val card = NexusCard(
-            title = "Assistant",
-            lines = emptyList(),
-            subtitle = subtitle,
-            contentKey = contentKey,
-            richLines = lines.take(MAX_HUD_LINES),
-            footer = footer,
-            handlesBack = true,
-        )
-        return if (forceShow) {
-            session.showCard(card)
-        } else {
-            session.updateCard(card)
         }
     }
 

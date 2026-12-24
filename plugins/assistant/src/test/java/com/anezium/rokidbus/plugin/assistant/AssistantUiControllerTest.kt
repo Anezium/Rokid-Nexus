@@ -1,6 +1,5 @@
 package com.anezium.rokidbus.plugin.assistant
 
-import com.anezium.rokidbus.client.plugin.NexusCardLine
 import com.anezium.rokidbus.client.plugin.NexusNotice
 import com.anezium.rokidbus.client.plugin.NexusNoticeAction
 import com.anezium.rokidbus.client.plugin.NexusNoticeCloseReason
@@ -826,49 +825,6 @@ class AssistantUiControllerTest {
             assertFalse(controller.isNoticeBandMode)
             controller.showTransient("Listening…", legacyForceShow = true)
             assertEquals(RenderCall.ShowCard(listOf("Listening…"), forceShow = true), renderer.calls.last())
-            controller.onClose()
-        }
-
-    @Test
-    fun `the options menu takes the card and back restores the anchor`() =
-        runTest {
-            val renderer = FakeRenderer(supportsNotice = true)
-            val controller = controller(renderer)
-            controller.onLauncherOpen()
-            controller.showTransient("Listening…", legacyForceShow = true)
-
-            val view = AssistantOptionsMenu.View(
-                text = AssistantOptionsMenu.TEXT_NEXUS,
-                sub = "Tap to give it back to Rokid.",
-                footer = AssistantOptionsMenu.FOOTER_SWITCH,
-            )
-            controller.showOptions(view, forceShow = false)
-            // The band that was up goes away; the menu is an update of the anchored card.
-            assertEquals(
-                listOf(
-                    RenderCall.HideNotice,
-                    RenderCall.ShowRichCard(view.text, view.sub, view.footer, forceShow = false),
-                ),
-                renderer.calls.takeLast(2),
-            )
-
-            controller.restoreAnchor()
-            // A fresh show under the anchor's own key: the glasses carry fields over between
-            // cards sharing a key, and the menu's subtitle must not survive on the anchor.
-            assertEquals(
-                RenderCall.ShowCard(AssistantUiController.ANCHOR_LINES, forceShow = true),
-                renderer.calls.last(),
-            )
-            assertEquals(
-                listOf(
-                    AssistantUiController.ANCHOR_CONTENT_KEY,
-                    AssistantUiController.OPTIONS_CONTENT_KEY,
-                    AssistantUiController.ANCHOR_CONTENT_KEY,
-                ),
-                renderer.contentKeys,
-            )
-            assertTrue(controller.isAnchored)
-            assertTrue(controller.isNoticeBandMode)
             controller.onClose()
         }
 
@@ -2545,13 +2501,6 @@ class AssistantUiControllerTest {
             val forceShow: Boolean,
         ) : RenderCall
 
-        data class ShowRichCard(
-            val text: String,
-            val sub: String?,
-            val footer: String?,
-            val forceShow: Boolean,
-        ) : RenderCall
-
         data class ShowQuestionField(
             val field: EditableSurfaceField,
             val footer: String,
@@ -2661,19 +2610,6 @@ class AssistantUiControllerTest {
         ): NexusSdkResult {
             calls += RenderCall.ShowCard(lines, forceShow)
             footers += footer
-            contentKeys += contentKey
-            return NexusSdkResult.SENT
-        }
-
-        override fun showRichCard(
-            subtitle: String?,
-            lines: List<NexusCardLine>,
-            footer: String?,
-            forceShow: Boolean,
-            contentKey: String?,
-        ): NexusSdkResult {
-            val row = lines.single()
-            calls += RenderCall.ShowRichCard(row.text, row.sub, footer, forceShow)
             contentKeys += contentKey
             return NexusSdkResult.SENT
         }
