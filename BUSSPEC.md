@@ -1654,7 +1654,10 @@ rendered activities and advances the sequence floor before accepting the
 resends. Each resend carries the remaining `maxDurationMs`, not the original
 duration; a sub-minute remainder uses the start contract's 60-second wire floor
 while the phone retains and enforces the exact original deadline. This prevents
-a ghost activity from surviving a phone-hub restart.
+a ghost activity from surviving a phone-hub restart. The phone sends this
+sequence on every glasses announcement, which includes each opening of the Nexus
+app, so an open launcher session keeps the cleared cards as they are for two
+seconds and ends only those not resent by then. A plugin's own end is immediate.
 
 Activity errors mirror pins and notices:
 

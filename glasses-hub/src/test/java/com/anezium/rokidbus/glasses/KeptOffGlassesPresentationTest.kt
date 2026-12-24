@@ -76,6 +76,7 @@ class KeptOffGlassesPresentationTest {
         GlassesHub.onRemoteEnvelope(
             BusEnvelope(path = BusPaths.ACTIVITY_END, payload = ActivitySurfaceContract.emptySlotAssertPayload(SEQ.incrementAndGet())),
         )
+        advance(ActivityStateMachine.RESEND_GRACE_MS)
         GlassesHub.onRemoteEnvelope(BusEnvelope(path = BusPaths.PIN_HIDE, payload = pinPayload().put("seq", SEQ.incrementAndGet())))
         policy(hidden = emptySet(), revision = Long.MAX_VALUE / 2)
         announce(phone(bundle = false))

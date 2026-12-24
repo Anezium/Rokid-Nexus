@@ -67,6 +67,7 @@ class LegacyIslandPresentationTest {
         GlassesHub.onRemoteEnvelope(
             BusEnvelope(path = BusPaths.ACTIVITY_END, payload = ActivitySurfaceContract.emptySlotAssertPayload(SEQ.incrementAndGet())),
         )
+        advance(ActivityStateMachine.RESEND_GRACE_MS)
         savePreferences(sizes = emptyMap(), modes = emptyMap(), revision = 1_000_000)
         announce(phone(bundle = false))
         cxrUp(false)

@@ -8,6 +8,7 @@ import com.anezium.rokidbus.shared.ActivitySurfacePatch
 import com.anezium.rokidbus.glasses.session.ActivityFeed
 import com.anezium.rokidbus.glasses.session.ActivitySource
 import com.anezium.rokidbus.glasses.session.LocalPages
+import com.anezium.rokidbus.glasses.session.RootStop
 import com.anezium.rokidbus.glasses.session.RootStopKind
 import com.anezium.rokidbus.glasses.session.SessionEvent
 import com.anezium.rokidbus.glasses.session.SessionModel
@@ -168,6 +169,58 @@ class ActivityCollectionTest {
         assertEquals(listOf("meta-messages", "media"), nextSession())
     }
 
+    @Test
+    fun `a phone resync over the open root keeps its cards live and their commands reachable`() {
+        state.setCapacity(8)
+        state.start("media:activity", "media", 1, content("Song A"), now)
+        state.start("assistant:activity", "assistant", 2, content("Comparing"), now)
+        assertEquals(listOf("assistant", "media"), nextSession())
+
+        // Opening the launcher makes the glasses announce: the phone clears, then sends all again.
+        state.clearAll(3, now)
+        feedSession()
+        assertEquals(listOf(false, false), activityCards().map(RootStop::ended))
+        state.start("assistant:activity", "assistant", 4, content("Comparing"), now)
+        feedSession()
+        state.start("media:activity", "media", 5, content("Song A"), now)
+        feedSession()
+        assertEquals(listOf(false, false), activityCards().map(RootStop::ended))
+        assertEquals(listOf(4L, 5L), activityCards().map { it.activity?.seq })
+        assertTrue(snapshot(state).awaitingResend.isEmpty())
+
+        // Later values still reach the card, and the owner's own end is immediate.
+        state.update("assistant:activity", 6, ActivitySurfacePatch(primary = ActivityField("Writing")), now)
+        feedSession()
+        assertEquals("Writing", activityCards().first().text)
+        state.end("assistant:activity", 7)
+        feedSession()
+        assertEquals(listOf(true, false), activityCards().map(RootStop::ended))
+    }
+
+    @Test
+    fun `an entry the resync never sends again ends after the grace period, or at once when its owner ends it`() {
+        state.setCapacity(8)
+        state.start("media:activity", "media", 1, content("Song A"), now)
+        state.start("nav:activity", "nav", 2, content("Turn left"), now)
+        nextSession()
+        state.clearAll(3, now)
+        assertTrue(state.end("nav:activity", 4) is ActivityMutation.Removed)
+        feedSession()
+        assertEquals(mapOf("nav" to true, "media" to false), activityCards().associate { it.activity?.ownerPluginId to it.ended })
+
+        val deadline = now + ActivityStateMachine.RESEND_GRACE_MS
+        assertEquals(deadline, state.nextDeadlineMs(now, alwaysExpanded = true))
+        state.expire(deadline - 1)
+        feedSession()
+        assertEquals(1, activityCards().count(RootStop::ended))
+        state.expire(deadline)
+        feedSession()
+        assertEquals(2, activityCards().count(RootStop::ended))
+        assertEquals(null, state.nextDeadlineMs(deadline, alwaysExpanded = true))
+    }
+
+    private fun activityCards() = (session.state as SessionState.Root).stops.filter { it.kind == RootStopKind.ACTIVITY }
+
     private val feed = ActivityFeed(ownerLabel = { it }, pageIdFor = LocalPages::activityPageId, wallClock = { now })
     private val reducer = SessionReducer(
         TypedPageItems(isLocalPage = PageTemplateContract::isLocalPageId, providerPageAllowed = { true }, extended = { true }),
@@ -179,18 +232,23 @@ class ActivityCollectionTest {
 
     /** The collection as the host feeds it to the session, then a new session's root activity owners, top first. */
     private fun nextSession(): List<String?> {
-        val sources = snapshot(state).collection.map {
-            ActivitySource(
-                it.surfaceId, it.ownerPluginId, it.primary, it.content.primary, null, null,
-                startedOrder = it.startedOrder, significantOrder = it.lastSignificantOrder,
-            )
-        }
-        feed.update(sources).forEach { session = reducer.reduce(session, it).model }
+        feedSession()
         while (session.state != SessionState.Closed) session = reducer.reduce(session, SessionEvent.Back(now)).model
         session = reducer.reduce(session, SessionEvent.TripleTap(now)).model
         session = reducer.reduce(session, SessionEvent.Tick(now + PageSurfaceContract.GATE_MS)).model
         val root = session.state as SessionState.Root
         return root.stops.filter { it.kind == RootStopKind.ACTIVITY }.map { it.activity?.ownerPluginId }
+    }
+
+    private fun feedSession() {
+        val render = snapshot(state)
+        val sources = render.collection.map {
+            ActivitySource(
+                it.surfaceId, it.ownerPluginId, it.primary, it.content.primary, null, null, seq = it.seq,
+                startedOrder = it.startedOrder, significantOrder = it.lastSignificantOrder,
+            )
+        }
+        feed.update(sources, render.awaitingResend).forEach { session = reducer.reduce(session, it).model }
     }
 
     private fun snapshot(machine: ActivityStateMachine) = machine.snapshot(

@@ -473,7 +473,7 @@ internal object NexusSession {
         val interactive = GlassesHub.launcherInteractiveActive()
         val held = !interactive && GlassesHub.launcherBundleHeldThroughLoss()
         val sources = render.collection.map { entry -> activitySourceOf(entry, interactive, held) }
-        val events = activityFeed.update(sources)
+        val events = activityFeed.update(sources, render.awaitingResend)
         events.forEach(runner::dispatch)
         if (events.isNotEmpty()) {
             refreshLocalPage { it == RootStops.ACTIVITIES_PAGE_ID || it.startsWith(LocalPages.ACTIVITY_PAGE_PREFIX) }
