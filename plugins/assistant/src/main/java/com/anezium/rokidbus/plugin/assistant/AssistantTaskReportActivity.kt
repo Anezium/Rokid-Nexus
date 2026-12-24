@@ -302,7 +302,7 @@ class AssistantTaskReportActivity : Activity() {
         private const val KEY_SOURCES = "sources"
         private const val KEY_PROMPT = "prompt"
         private const val KEY_STEPS = "steps"
-        private const val MAX_LEAD_CHARS = 280
+        private const val MAX_LEAD_CHARS = 450
         private const val REPORT_INK = 0xFFC6DECF.toInt()
 
         fun intent(context: Context, taskId: String): Intent =
