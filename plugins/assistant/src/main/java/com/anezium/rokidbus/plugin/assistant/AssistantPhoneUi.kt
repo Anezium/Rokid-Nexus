@@ -17,8 +17,10 @@ import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.PathInterpolator
 import android.widget.EditText
@@ -413,9 +415,10 @@ internal object AssistantPhoneUi {
         onForget: (() -> Unit)? = null,
         onSave: (String) -> String?,
     ) {
+        lateinit var input: EditText
         dialog(activity, title) { dialog, panel ->
             if (body != null) panel.addView(NexusUi.cardBody(activity, body), NexusUi.block())
-            val input = NexusUi.field(activity, placeholder).apply {
+            input = NexusUi.field(activity, placeholder).apply {
                 background = NexusUi.bordered(context, WELL, NexusUi.LINE, 12)
                 configure(field)
                 maxChars?.let { filters = arrayOf(android.text.InputFilter.LengthFilter(it)) }
@@ -457,12 +460,30 @@ internal object AssistantPhoneUi {
                 )
             }
             panel.addView(buttons(activity, *actions.toTypedArray()), NexusUi.block())
-            input.requestFocus()
-            dialog.window?.setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-                    WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE,
-            )
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
+        openKeyboard(input)
+    }
+
+    /** Asking for a visible keyboard on the window is ignored on some phones, so ask once it has focus. */
+    private fun openKeyboard(input: EditText) {
+        fun show() {
+            input.requestFocus()
+            input.post {
+                input.context.getSystemService(InputMethodManager::class.java)
+                    ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+        if (input.hasWindowFocus()) return show()
+        input.viewTreeObserver.addOnWindowFocusChangeListener(
+            object : ViewTreeObserver.OnWindowFocusChangeListener {
+                override fun onWindowFocusChanged(hasFocus: Boolean) {
+                    if (!hasFocus) return
+                    input.viewTreeObserver.removeOnWindowFocusChangeListener(this)
+                    show()
+                }
+            },
+        )
     }
 
     private fun EditText.configure(field: Field) {

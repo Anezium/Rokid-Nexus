@@ -136,7 +136,8 @@ class AssistantProviderActivity : Activity() {
         val name = AssistantProviders.title(id)
         val status = when {
             ready && hermes -> "Connected, Hermes server detected"
-            ready -> "Connected"
+            // Nothing has answered with this key yet, so only say what is known.
+            ready -> if (hasKey) "Key saved" else "Ready"
             hasKey -> "Add the endpoint to connect"
             else -> caption
         }
