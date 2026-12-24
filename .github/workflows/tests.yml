@@ -53,6 +53,31 @@ jobs:
       - name: Test and assemble the phone plugin
         run: ./gradlew :plugin-line:testDebugUnitTest :plugin-line:assembleDebug -PskipCxrGlobal=true
 
+  kakaotalk:
+    name: KakaoTalk native engine and Android preview
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: plugins/kakaotalk/native/go.mod
+          cache-dependency-path: plugins/kakaotalk/native/go.sum
+      - name: Provision the CI NDK
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" > /dev/null
+      - name: Test and build the embedded engine
+        working-directory: plugins/kakaotalk/native
+        run: |
+          go test ./mobile
+          go vet ./mobile
+          bash build-android.sh
+      - name: Test and assemble the phone plugin
+        run: ./gradlew :plugin-kakaotalk:testDebugUnitTest :plugin-kakaotalk:assembleDebug -PskipCxrGlobal=true
+
   hubs:
     name: Hub unit tests
     runs-on: ubuntu-latest
