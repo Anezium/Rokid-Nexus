@@ -1,21 +1,19 @@
 package com.anezium.rokidbus.plugin.assistant
 
+import android.Manifest
 import android.app.Activity
-import android.app.Dialog
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
-import android.view.Window
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
-import com.anezium.rokidbus.client.ui.BusTheme
 import com.anezium.rokidbus.client.ui.NexusUi
 import java.time.Instant
 import java.time.LocalDate
@@ -24,11 +22,11 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Everything the wearer saved by voice: pending reminders and timers on top because
- * they are live and cancellable, notes below because they only wait to be read.
+ * Notes & calendar: pending reminders and timers on top because they are live and
+ * cancellable, notes below because they only wait to be read, then the phone calendar.
  *
  * The two Android permissions a reminder needs to actually ring are surfaced here as
- * cards that exist only while something is missing — a healthy phone never sees them.
+ * cards that exist only while something is missing: a healthy phone never sees them.
  */
 class AssistantProductivityActivity : Activity() {
     private val noteStore by lazy { AssistantNoteStore(applicationContext) }
@@ -36,84 +34,36 @@ class AssistantProductivityActivity : Activity() {
     private val reminderScheduler by lazy { androidReminderScheduler(applicationContext) }
 
     private lateinit var permissionSlot: LinearLayout
-    private lateinit var remindersColumn: LinearLayout
-    private lateinit var notesColumn: LinearLayout
+    private lateinit var remindersSlot: LinearLayout
+    private lateinit var notesSlot: LinearLayout
+    private lateinit var calendarSlot: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        buildUi()
+        permissionSlot = AssistantPhoneUi.slot(this)
+        remindersSlot = AssistantPhoneUi.slot(this)
+        notesSlot = AssistantPhoneUi.slot(this)
+        calendarSlot = AssistantPhoneUi.slot(this)
+        AssistantPhoneUi.setPage(
+            this,
+            AssistantPhoneUi.backHeader(this, "Notes & calendar"),
+            AssistantPhoneUi.column(this).apply {
+                addView(permissionSlot, NexusUi.block())
+                addView(AssistantPhoneUi.label(context, "Reminders & timers"), NexusUi.block())
+                addView(remindersSlot, NexusUi.block())
+                addView(AssistantPhoneUi.label(context, "Notes"), NexusUi.block())
+                addView(notesSlot, NexusUi.block())
+                addView(AssistantPhoneUi.label(context, "Phone calendar"), NexusUi.block())
+                addView(calendarSlot, NexusUi.block())
+            },
+        )
     }
 
     override fun onResume() {
         super.onResume()
-        // Both permission flows leave for system UI and come back here.
+        // The permission flows leave for system UI and come back here.
         renderPermissions()
-        renderLists()
-    }
-
-    private fun buildUi() {
-        window.statusBarColor = NexusUi.BG
-        window.navigationBarColor = NexusUi.BG
-        permissionSlot = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        remindersColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        notesColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        val content = NexusUi.contentColumn(this).apply {
-            addView(
-                NexusUi.cardBody(
-                    this@AssistantProductivityActivity,
-                    "Ask the glasses to remind you, start a timer, or take a note -- " +
-                        "everything lands here, on this phone only.",
-                ),
-                NexusUi.block(),
-            )
-            addView(BusTheme.gap(this@AssistantProductivityActivity, 18))
-            addView(permissionSlot, NexusUi.block())
-            addView(
-                NexusUi.sectionRow(this@AssistantProductivityActivity, "Reminders & timers"),
-                NexusUi.block(),
-            )
-            addView(BusTheme.gap(this@AssistantProductivityActivity, 12))
-            addView(remindersColumn, NexusUi.block())
-            addView(BusTheme.gap(this@AssistantProductivityActivity, 28))
-            addView(NexusUi.sectionRow(this@AssistantProductivityActivity, "Notes"), NexusUi.block())
-            addView(BusTheme.gap(this@AssistantProductivityActivity, 12))
-            addView(
-                NexusUi.textButton(this@AssistantProductivityActivity, "Add note").apply {
-                    setOnClickListener {
-                        // No model call, no STT: this opens a bare typed field on the
-                        // wearer's glasses (the same editable-card capability Relay's
-                        // typed replies use), so it works even with no AI provider
-                        // configured. It only works while Assistant is already open on
-                        // the glasses -- there is no surface session before that.
-                        if (!AssistantPluginService.requestNewNote()) {
-                            toast("Open Assistant on the glasses first.")
-                        }
-                    }
-                },
-                NexusUi.block(),
-            )
-            addView(BusTheme.gap(this@AssistantProductivityActivity, 8))
-            addView(notesColumn, NexusUi.block())
-        }
-
-        val root = NexusUi.fixedRoot(this).apply {
-            addView(
-                NexusUi.pluginHeader(
-                    this@AssistantProductivityActivity,
-                    R.drawable.nexus_glyph_assistant,
-                    "Notes & reminders",
-                    "Saved by voice",
-                ),
-                NexusUi.block(),
-            )
-            addView(
-                NexusUi.screen(this@AssistantProductivityActivity, content),
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
-            )
-        }
-        setContentView(root)
-        renderPermissions()
+        renderCalendar()
         renderLists()
     }
 
@@ -121,71 +71,39 @@ class AssistantProductivityActivity : Activity() {
 
     private fun renderPermissions() {
         permissionSlot.removeAllViews()
-        val needsNotifications = !ReminderPermissions.notificationsGranted(this)
-        val needsExact = !ReminderPermissions.canScheduleExact(this)
-        if (!needsNotifications && !needsExact) return
-
-        if (needsNotifications) {
-            permissionSlot.addView(
-                permissionCard(
-                    body = "Without notification access, a reminder can only appear on the " +
-                        "glasses HUD -- the phone stays silent.",
-                    actionLabel = "Allow notifications",
-                ) { requestNotificationsPermission() },
-                NexusUi.block(),
+        if (!ReminderPermissions.notificationsGranted(this)) {
+            addPermission(
+                "Reminders are silent on this phone",
+                "Without notifications they only appear on the glasses",
+                "Allow notifications",
+                ::requestNotifications,
             )
-            permissionSlot.addView(BusTheme.gap(this, 12))
         }
-        if (needsExact) {
-            permissionSlot.addView(
-                permissionCard(
-                    body = "Android is delaying reminders to save battery. Allow exact " +
-                        "alarms so they ring on time.",
-                    actionLabel = "Allow exact timing",
-                ) { openExactAlarmSettings() },
-                NexusUi.block(),
+        if (!ReminderPermissions.canScheduleExact(this)) {
+            addPermission(
+                "Reminders may ring late",
+                "Android delays them to save battery",
+                "Allow exact timing",
+                ::openExactAlarmSettings,
             )
-            permissionSlot.addView(BusTheme.gap(this, 12))
         }
-        permissionSlot.addView(BusTheme.gap(this, 6))
+        permissionSlot.visibility = if (permissionSlot.childCount == 0) View.GONE else View.VISIBLE
     }
 
-    private fun permissionCard(
-        body: String,
-        actionLabel: String,
-        onAction: () -> Unit,
-    ): LinearLayout =
-        NexusUi.card(this).apply {
-            addView(NexusUi.cardBody(this@AssistantProductivityActivity, body), NexusUi.block())
-            addView(BusTheme.gap(this@AssistantProductivityActivity, 8))
-            addView(
-                LinearLayout(this@AssistantProductivityActivity).apply {
-                    gravity = Gravity.END
-                    addView(
-                        NexusUi.textButton(this@AssistantProductivityActivity, actionLabel).apply {
-                            setOnClickListener { onAction() }
-                        },
-                    )
-                },
-                NexusUi.block(),
-            )
-        }
-
-    private fun requestNotificationsPermission() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        requestPermissions(
-            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-            REQUEST_NOTIFICATIONS,
+    private fun addPermission(title: String, body: String, action: String, onAction: () -> Unit) {
+        permissionSlot.addView(
+            AssistantPhoneUi.group(
+                this,
+                AssistantPhoneUi.row(this, title, body).trailing(AssistantPhoneUi.dot(this, NexusUi.AMBER), 8),
+                AssistantPhoneUi.actionRow(this, action, onAction),
+            ),
+            NexusUi.block(),
         )
     }
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray,
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_NOTIFICATIONS) renderPermissions()
+    private fun requestNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
     }
 
     private fun openExactAlarmSettings() {
@@ -196,6 +114,39 @@ class AssistantProductivityActivity : Activity() {
                     .setData(Uri.fromParts("package", packageName, null)),
             )
         }.onFailure { toast("Couldn't open the alarm settings.") }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_NOTIFICATIONS) renderPermissions()
+        if (requestCode == REQUEST_CALENDAR) renderCalendar()
+    }
+
+    private fun renderCalendar() {
+        val granted = CALENDAR_PERMISSIONS.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        calendarSlot.removeAllViews()
+        calendarSlot.addView(
+            if (granted) {
+                AssistantPhoneUi.group(
+                    this,
+                    AssistantPhoneUi.row(this, "Calendar access", "Assistant can add, read and delete events")
+                        .value("Granted", NexusUi.GREEN),
+                )
+            } else {
+                AssistantPhoneUi.group(
+                    this,
+                    AssistantPhoneUi.row(this, "Calendar access", "Let Assistant add, read and delete events"),
+                    AssistantPhoneUi.actionRow(this, "Grant access") {
+                        requestPermissions(CALENDAR_PERMISSIONS, REQUEST_CALENDAR)
+                    },
+                )
+            },
+            NexusUi.block(),
+        )
     }
 
     // ------------------------------------------------------------------ lists
@@ -214,75 +165,23 @@ class AssistantProductivityActivity : Activity() {
     }
 
     private fun showReminders(reminders: List<AssistantReminder>) {
-        remindersColumn.removeAllViews()
-        if (reminders.isEmpty()) {
-            remindersColumn.addView(
-                NexusUi.card(this).apply {
-                    addView(
-                        NexusUi.rowSub(
-                            this@AssistantProductivityActivity,
-                            "Nothing pending. Say “remind me to…” or " +
-                                "“set a timer” on the glasses.",
-                        ),
-                    )
-                },
-                NexusUi.block(),
-            )
-            return
-        }
-        remindersColumn.addView(
-            NexusUi.card(this).apply {
-                reminders.sortedBy(AssistantReminder::epochMillis)
-                    .forEachIndexed { index, reminder ->
-                        if (index > 0) addView(NexusUi.divider(this@AssistantProductivityActivity))
-                        addView(reminderRow(reminder), NexusUi.block())
-                    }
-            },
-            NexusUi.block(),
-        )
-    }
-
-    private fun reminderRow(reminder: AssistantReminder): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(
-                0,
-                NexusUi.dp(this@AssistantProductivityActivity, 4),
-                0,
-                NexusUi.dp(this@AssistantProductivityActivity, 4),
-            )
-            addView(
-                LinearLayout(this@AssistantProductivityActivity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(
-                        NexusUi.rowLabel(this@AssistantProductivityActivity, reminder.label),
-                        NexusUi.block(),
-                    )
-                    addView(
-                        NexusUi.rowSub(
-                            this@AssistantProductivityActivity,
-                            reminderMeta(reminder),
-                        ),
-                        NexusUi.block(),
-                    )
-                },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-            )
-            addView(
-                NexusUi.textButton(
-                    this@AssistantProductivityActivity,
-                    "Cancel",
-                    danger = true,
-                ).apply {
+        val rows = reminders.sortedBy(AssistantReminder::epochMillis).map { reminder ->
+            AssistantPhoneUi.row(this, reminder.label, reminderMeta(reminder)).trailing(
+                NexusUi.textButton(this, "Cancel").apply {
+                    contentDescription = "Cancel ${reminder.label}"
                     setOnClickListener { confirmCancelReminder(reminder) }
                 },
             )
+        }.ifEmpty {
+            listOf(AssistantPhoneUi.row(this, "Nothing pending", "Say “remind me to…” or “set a timer” on the glasses"))
         }
+        remindersSlot.removeAllViews()
+        remindersSlot.addView(AssistantPhoneUi.group(this, *rows.toTypedArray()), NexusUi.block())
+    }
 
     private fun reminderMeta(reminder: AssistantReminder): String {
-        val kind = if (reminder.kind == AssistantReminderKind.TIMER) "Timer" else "Reminder"
-        return "$kind · ${fireTimeLabel(reminder.epochMillis)}"
+        val at = fireTimeLabel(reminder.epochMillis)
+        return if (reminder.kind == AssistantReminderKind.TIMER) "Timer, ${at.replaceFirstChar(Char::lowercaseChar)}" else at
     }
 
     /**
@@ -295,18 +194,20 @@ class AssistantProductivityActivity : Activity() {
         val today = LocalDate.now(zone)
         val time = fireAt.format(TIME_FORMAT)
         return when (fireAt.toLocalDate()) {
-            today -> "today $time"
-            today.plusDays(1) -> "tomorrow $time"
+            today -> "Today $time"
+            today.plusDays(1) -> "Tomorrow $time"
             else -> fireAt.format(DATE_FORMAT)
         }
     }
 
     private fun confirmCancelReminder(reminder: AssistantReminder) {
         val kind = if (reminder.kind == AssistantReminderKind.TIMER) "timer" else "reminder"
-        confirm(
+        AssistantPhoneUi.confirm(
+            this,
             title = "Cancel this $kind",
             body = "“${reminder.label}” will not ring.",
-            confirmLabel = "Cancel it",
+            action = "Cancel it",
+            dismiss = "Keep",
         ) {
             Thread {
                 runCatching {
@@ -323,142 +224,67 @@ class AssistantProductivityActivity : Activity() {
     }
 
     private fun showNotes(notes: List<AssistantNote>) {
-        notesColumn.removeAllViews()
-        if (notes.isEmpty()) {
-            notesColumn.addView(
-                NexusUi.card(this).apply {
-                    addView(
-                        NexusUi.rowSub(
-                            this@AssistantProductivityActivity,
-                            "No notes yet. Say “take a note…” on the glasses.",
-                        ),
-                    )
-                },
-                NexusUi.block(),
-            )
-            return
+        val rows = notes.map { note ->
+            AssistantPhoneUi.navRow(this, note.title, notePreview(note)) { showNote(note) }.apply { sub.maxLines = 1 }
+        }.ifEmpty {
+            listOf(AssistantPhoneUi.row(this, "No notes yet", "Say “take a note…” on the glasses"))
         }
-        notesColumn.addView(
-            NexusUi.card(this).apply {
-                notes.forEachIndexed { index, note ->
-                    if (index > 0) addView(NexusUi.divider(this@AssistantProductivityActivity))
-                    addView(noteRow(note), NexusUi.block())
-                }
-            },
-            NexusUi.block(),
-        )
+        // No model call, no STT: this opens a bare typed field on the wearer's glasses (the
+        // same editable-card capability Relay's typed replies use), so it works even with no AI
+        // provider configured. It only works while Assistant is already open on the glasses --
+        // there is no surface session before that.
+        val add = AssistantPhoneUi.actionRow(this, "Add note") {
+            if (!AssistantPluginService.requestNewNote()) toast("Open Assistant on the glasses first.")
+        }
+        notesSlot.removeAllViews()
+        notesSlot.addView(AssistantPhoneUi.group(this, *rows.toTypedArray(), add), NexusUi.block())
     }
 
-    private fun noteRow(note: AssistantNote): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            isClickable = true
-            isFocusable = true
-            contentDescription = "Read note ${note.title}"
-            background = NexusUi.pressed(this@AssistantProductivityActivity, Color.TRANSPARENT, 10)
-            setPadding(
-                0,
-                NexusUi.dp(this@AssistantProductivityActivity, 4),
-                0,
-                NexusUi.dp(this@AssistantProductivityActivity, 4),
-            )
-            setOnClickListener { showNoteDialog(note) }
-            addView(
-                NexusUi.rowLabel(this@AssistantProductivityActivity, note.title),
-                NexusUi.block(),
-            )
-            addView(
-                NexusUi.rowSub(
-                    this@AssistantProductivityActivity,
-                    Instant.ofEpochMilli(note.createdAtMs)
-                        .atZone(ZoneId.systemDefault())
-                        .format(DATE_FORMAT),
-                ),
-                NexusUi.block(),
-            )
-        }
+    private fun notePreview(note: AssistantNote): String {
+        val body = note.text.replace(Regex("\\s+"), " ").trim()
+        return if (body.isEmpty() || body == note.title) noteDate(note) else body
+    }
 
-    private fun showNoteDialog(note: AssistantNote) {
-        val dialog = Dialog(this)
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = NexusUi.bordered(
-                this@AssistantProductivityActivity,
-                NexusUi.PANEL,
-                NexusUi.LINE2,
-                16,
-            )
-            setPadding(
-                NexusUi.dp(this@AssistantProductivityActivity, 18),
-                NexusUi.dp(this@AssistantProductivityActivity, 18),
-                NexusUi.dp(this@AssistantProductivityActivity, 18),
-                NexusUi.dp(this@AssistantProductivityActivity, 14),
-            )
-            addView(NexusUi.cardTitle(this@AssistantProductivityActivity, note.title))
-            addView(BusTheme.gap(this@AssistantProductivityActivity, 2))
-            addView(
-                NexusUi.rowSub(
-                    this@AssistantProductivityActivity,
-                    Instant.ofEpochMilli(note.createdAtMs)
-                        .atZone(ZoneId.systemDefault())
-                        .format(DATE_FORMAT),
-                ),
-                NexusUi.block(),
-            )
-            addView(BusTheme.gap(this@AssistantProductivityActivity, 14))
-            addView(
-                ScrollView(this@AssistantProductivityActivity).apply {
-                    isVerticalScrollBarEnabled = false
+    private fun noteDate(note: AssistantNote): String =
+        Instant.ofEpochMilli(note.createdAtMs).atZone(ZoneId.systemDefault()).format(DATE_FORMAT)
+
+    private fun showNote(note: AssistantNote) {
+        AssistantPhoneUi.dialog(this, note.title) { dialog, panel ->
+            panel.addView(NexusUi.cardBody(this, noteDate(note)).apply { setTextColor(NexusUi.INK3) }, NexusUi.block())
+            panel.addView(
+                ScrollView(this).apply {
                     addView(
-                        NexusUi.cardBody(this@AssistantProductivityActivity, note.text),
+                        NexusUi.cardBody(context, note.text).apply {
+                            textSize = 15f
+                            setTextColor(NexusUi.INK)
+                            setTextIsSelectable(true)
+                        },
                     )
                 },
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f,
-                ),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
             )
-            addView(BusTheme.gap(this@AssistantProductivityActivity, 14))
-            addView(
-                LinearLayout(this@AssistantProductivityActivity).apply {
+            panel.addView(
+                LinearLayout(this).apply {
                     gravity = Gravity.END
                     addView(
-                        NexusUi.textButton(this@AssistantProductivityActivity, "Close").apply {
-                            setOnClickListener { dialog.dismiss() }
+                        AssistantPhoneUi.errorButton(context, "Delete") {
+                            dialog.dismiss()
+                            confirmDeleteNote(note)
                         },
                     )
-                    addView(
-                        NexusUi.textButton(
-                            this@AssistantProductivityActivity,
-                            "Delete",
-                            danger = true,
-                        ).apply {
-                            setOnClickListener {
-                                dialog.dismiss()
-                                confirmDeleteNote(note)
-                            }
-                        },
-                    )
+                    addView(NexusUi.textButton(context, "Close").apply { setOnClickListener { dialog.dismiss() } })
                 },
                 NexusUi.block(),
             )
         }
-        dialog.setContentView(panel)
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        dialog.show()
-        dialog.window?.setLayout(
-            (resources.displayMetrics.widthPixels * 0.9f).toInt(),
-            (resources.displayMetrics.heightPixels * 0.6f).toInt(),
-        )
     }
 
     private fun confirmDeleteNote(note: AssistantNote) {
-        confirm(
+        AssistantPhoneUi.confirm(
+            this,
             title = "Delete this note",
             body = "“${note.title}” is removed from this phone. This cannot be undone.",
-            confirmLabel = "Delete",
+            action = "Delete",
         ) {
             Thread {
                 runCatching { noteStore.delete(note.id) }
@@ -471,75 +297,13 @@ class AssistantProductivityActivity : Activity() {
         }
     }
 
-    // ------------------------------------------------------------------ shared
-
-    private fun confirm(
-        title: String,
-        body: String,
-        confirmLabel: String,
-        onConfirm: () -> Unit,
-    ) {
-        val dialog = Dialog(this)
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = NexusUi.bordered(
-                this@AssistantProductivityActivity,
-                NexusUi.PANEL,
-                NexusUi.LINE2,
-                16,
-            )
-            setPadding(
-                NexusUi.dp(this@AssistantProductivityActivity, 18),
-                NexusUi.dp(this@AssistantProductivityActivity, 18),
-                NexusUi.dp(this@AssistantProductivityActivity, 18),
-                NexusUi.dp(this@AssistantProductivityActivity, 14),
-            )
-            addView(NexusUi.cardTitle(this@AssistantProductivityActivity, title))
-            addView(BusTheme.gap(this@AssistantProductivityActivity, 6))
-            addView(NexusUi.cardBody(this@AssistantProductivityActivity, body), NexusUi.block())
-            addView(BusTheme.gap(this@AssistantProductivityActivity, 14))
-            addView(
-                LinearLayout(this@AssistantProductivityActivity).apply {
-                    gravity = Gravity.END
-                    addView(
-                        NexusUi.textButton(this@AssistantProductivityActivity, "Keep").apply {
-                            setOnClickListener { dialog.dismiss() }
-                        },
-                    )
-                    addView(
-                        NexusUi.textButton(
-                            this@AssistantProductivityActivity,
-                            confirmLabel,
-                            danger = true,
-                        ).apply {
-                            setOnClickListener {
-                                dialog.dismiss()
-                                onConfirm()
-                            }
-                        },
-                    )
-                },
-                NexusUi.block(),
-            )
-        }
-        dialog.setContentView(panel)
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        dialog.show()
-        dialog.window?.setLayout(
-            (resources.displayMetrics.widthPixels * 0.9f).toInt(),
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        )
-    }
-
-    private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-    }
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 
     private companion object {
         const val REQUEST_NOTIFICATIONS = 41
+        const val REQUEST_CALENDAR = 1201
+        val CALENDAR_PERMISSIONS = arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
         val TIME_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH)
-        val DATE_FORMAT: DateTimeFormatter =
-            DateTimeFormatter.ofPattern("EEE d MMM · HH:mm", Locale.ENGLISH)
+        val DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE d MMM, HH:mm", Locale.ENGLISH)
     }
 }

@@ -1,6 +1,5 @@
 package com.anezium.rokidbus.plugin.assistant
 
-import com.anezium.rokidbus.client.plugin.NexusCardLine
 import com.anezium.rokidbus.client.plugin.NexusNotice
 import com.anezium.rokidbus.client.plugin.NexusNoticeAction
 import com.anezium.rokidbus.client.plugin.NexusNoticeCloseReason
@@ -24,23 +23,14 @@ internal interface AssistantUiRenderer {
 
     /**
      * [contentKey] decides what the glasses carry over: a card that omits a field inherits the
-     * previous card's when both share a key (or the new one has none). The anchor and the
-     * options menu use distinct keys so neither wears the other's subtitle or footer.
+     * previous card's when both share a key (or the new one has none), so the anchor and
+     * the cards that can replace it use distinct keys.
      */
     fun showCard(
         lines: List<String>,
         forceShow: Boolean,
         footer: String? = null,
         contentKey: String? = null,
-    ): NexusSdkResult
-
-    /** One card of list rows — the options menu — with its own subtitle and footer. */
-    fun showRichCard(
-        subtitle: String?,
-        lines: List<NexusCardLine>,
-        footer: String?,
-        forceShow: Boolean,
-        contentKey: String?,
     ): NexusSdkResult
 
     /** Whether the glasses can take a typed answer at all (the `EDITABLE_SURFACE` bit). */
@@ -189,7 +179,7 @@ internal class AssistantUiController(
     /**
      * True while the launcher card anchors the session. Unlike a card the wearer opened
      * into, it is not the conversation's render target: the band keeps drawing over it.
-     * It is there so the plugin owns the screen — which is what makes a swipe reach it.
+     * It is there so the plugin owns the screen — which is what makes a tap reach it.
      */
     private var anchorShown = false
 
@@ -273,30 +263,12 @@ internal class AssistantUiController(
         return shown
     }
 
-    /** The options menu replaces whatever band was up; its card is the render target while open. */
-    fun showOptions(view: AssistantOptionsMenu.View, forceShow: Boolean) {
-        cancelLauncherHint()
-        stopKeepalive()
-        // Whatever was being transcribed belongs to the capture the menu just cancelled.
-        startNewState(flushTranscript = false)
-        hideNoticeIfShown()
-        val result = renderer.showRichCard(
-            subtitle = OPTIONS_SUBTITLE,
-            lines = listOf(NexusCardLine(text = view.text, sub = view.sub, selected = true)),
-            footer = view.footer,
-            forceShow = forceShow || !surfaceShown,
-            contentKey = OPTIONS_CONTENT_KEY,
-        )
-        if (result == NexusSdkResult.SENT) surfaceShown = true
-    }
-
     /**
-     * Back from the options menu: the anchor card returns and the band is the target again.
-     * A fresh show under the anchor's own key: an update, or a show under the menu's key,
-     * would inherit the menu's subtitle on the glasses and leave "Options" over a card that
-     * has none.
+     * The anchor card returns after a cancelled typed question and the band is the target
+     * again. A fresh show under the anchor's own key: an update would inherit the replaced
+     * card's fields on the glasses.
      */
-    fun restoreAnchor() {
+    private fun restoreAnchor() {
         val result = showCard(
             anchorLines(),
             forceShow = true,
@@ -1314,8 +1286,7 @@ internal class AssistantUiController(
         val ANCHOR_LINES = listOf("Ask out loud.")
         val TYPE_FIRST_ANCHOR_LINES = listOf("Tap to type a question.")
         const val TYPE_FIRST_LAUNCHER_HINT = "Press the assist button to type a question."
-        const val ANCHOR_FOOTER = "tap to ask again · swipe for options"
-        const val OPTIONS_SUBTITLE = "Options"
+        const val ANCHOR_FOOTER = "tap to ask again"
         const val ANCHOR_CONTENT_KEY = "anchor"
         const val HOLDER_CONTENT_KEY = "holder"
 
@@ -1323,7 +1294,6 @@ internal class AssistantUiController(
 
         /** Longer than the longest answer the voice may read (1,024 characters). */
         const val HOLDER_SPEECH_BUDGET_MS = 120_000L
-        const val OPTIONS_CONTENT_KEY = "options"
         const val NOTICE_TITLE = "Assistant"
         const val CONFIRMATION_TITLE = "Send this?"
         const val CONFIRMATION_EXPIRED = "Not sent: the confirmation timed out."

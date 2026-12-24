@@ -570,8 +570,8 @@ class PluginPermissionsActivity : Activity() {
 
     /**
      * The everyday switch under the `assistant` grant. The grant above says the plugin may
-     * replace Rokid's assistant; this says whether the assist button does so right now. The
-     * plugin flips the same switch from the glasses, so this row reads the store each render
+     * replace Rokid's assistant; this says whether the assist button does so right now. A
+     * plugin can move the same switch over the bus, so this row reads the store each render
      * rather than keeping a copy.
      */
     private fun assistantTakeoverRow(): LinearLayout {
@@ -580,7 +580,7 @@ class PluginPermissionsActivity : Activity() {
         val note = if (enabled) {
             "Turn off to keep Rokid's assistant on the button. Nexus stays in the glasses launcher."
         } else {
-            "Rokid's assistant has the button. Nexus is still in the glasses launcher, where a swipe brings this switch too."
+            "Rokid's assistant has the button. Nexus is still in the glasses launcher."
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL

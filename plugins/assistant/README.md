@@ -4,20 +4,19 @@ Phone-side Rokid Nexus voice assistant plugin.
 
 Hold the assist button, ask out loud: the words transcribe live on the HUD, then
 the answer streams into the band, is spoken aloud, or hands over in place to a
-native Ink page. The *Input* setting can also let the wearer type: a *Type*
-chip while it listens, or *Type first*, which opens the field without the
+native Ink page. The *Start with* setting can also let the wearer type: a *Type*
+chip while it listens, or *Type*, which opens the field without the
 microphone. The band then becomes the text field, typed from the phone's
 Keyboard & remote, which comes up on its own, and Enter sends the question down
 the same path as speech (`EditableSurfaceField.inNotice`; a card on glasses hubs
-before 1.4.13, voice on older ones). *Voice only* is the default. Picking Assistant in the glasses launcher listens at once, no
-button needed — tap the card to ask again — and a swipe on that card opens the
-options: one row that hands the assist button to Nexus or back to Rokid's
-assistant. Pausing it there does not touch the plugin's grant; the wearer can
-also flip the same switch on the phone, under the *Replace the glasses
-assistant* permission. The model can take one photo through the glasses camera when
-the question needs eyes, and it can set reminders and timers, take notes, and
+before 1.4.13, voice on older ones). *Voice* is the default. Picking Assistant in the glasses launcher listens at once, no
+button needed; tap the card to ask again. The wearer hands the assist button to
+Nexus or back to Rokid's assistant on the phone, under the *Replace the glasses
+assistant* permission; pausing it there does not touch the plugin's grant.
+The model can take one photo through the glasses camera when the question needs
+eyes, and it can set reminders and timers, take notes, and
 add, list, or delete events in the phone calendar. An *Add note* button on the
-phone's Productivity screen opens an editable card on the glasses for a typed
+phone's *Notes & calendar* page opens an editable card on the glasses for a typed
 note instead — no model call, no microphone — while Assistant is open there.
 
 Answers come from the provider the wearer picks in Settings: a ChatGPT plan
@@ -29,9 +28,15 @@ which go through the Responses API (`OpenAiResponsesAdapter`); the preset
 catalog lives in `ProviderCatalog.kt`.
 Each provider keeps its own encrypted key, model, and endpoint.
 
+**On the phone.** The Assistant page opens on the last answer, the saved
+conversations and the background tasks, then one row per group of settings: *AI
+provider*, *Answers & voice*, *Background agent*, *Memory & files*, *Notes &
+calendar*. A finished background task opens as a page, with its sources and
+steps folded under the report.
+
 **Current models.** Settings checks every configured provider's model catalog
 on opening, reusing a list for up to six hours, and refreshes again while the
-screen stays open. **Refresh models** checks immediately. **Choose model** opens
+screen stays open. **Refresh** in the model list checks immediately. The *Model* row opens
 a searchable list, including newly published IDs without an APK update. API
 providers use their configured `/models` endpoint; ChatGPT uses its authenticated
 Codex catalog. The selected model stays selected even when a refreshed catalog
@@ -59,8 +64,8 @@ only `take_photo` additionally requires a model that can see, and photos are
 stripped gracefully for models that cannot. `render_ink_page` and
 `render_template` can turn suitable results into the same strict compiled Ink
 surface exposed by the public Nexus SDK; the template tool offers seven bounded
-layouts. The *Visual answers* setting decides which of the two the model is
-offered: *Templates only* by default, *Free pages* for both, or *Off* for none,
+layouts. The *Drawn answers* setting decides which of the two the model is
+offered: *Templates* by default, *Free pages* for both, or *Off* for none,
 which keeps every answer as text in the band. A server that rejects tools
 outright is retried once without them.
 
@@ -126,7 +131,7 @@ Rokid's private AIUI runtime.
 Calendar access is local to the phone plugin. It uses Android's Calendar
 Provider under the standard `READ_CALENDAR` and `WRITE_CALENDAR` runtime
 permissions; it is not a Nexus descriptor capability, SDK surface, receive
-prefix, or bus route. The settings screen owns that consent. Calendar failures
+prefix, or bus route. The *Notes & calendar* page owns that consent. Calendar failures
 are reported to the model instead of being hidden, and deletion proceeds only
 when one event exactly matches both title and start time. Multiple matches are
 left untouched. The provider identity is checked again immediately before the
@@ -142,7 +147,7 @@ see [plugins/AGENTS.md](../AGENTS.md) §1.
 
 Conversations thread with an idle window, ChatGPT memories and local notes ride
 along in the system prompt, and a Personality box holds the wearer's standing
-instructions. Notes and reminders live in their own settings screen.
+instructions. Notes and reminders live on the *Notes & calendar* page.
 
 Build and test:
 

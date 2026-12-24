@@ -183,10 +183,13 @@ internal object SubAgentPromptBuilder {
                     "Write the concise answer for smart glasses in plain text (no markdown symbols), under 140 words. " +
                     "Lead with the verdict or key findings. Use short '- ' lines for lists.\n\n" +
                     "DETAILS:\n" +
-                    "Write the complete, well-structured report for the phone screen in plain text (no markdown symbols or " +
-                    "tables; one short block per compared item): reasoning, full comparison or steps, " +
+                    "Write the complete report for a phone screen. Start with the verdict in one or two sentences. Then one " +
+                    "short '## ' heading per compared item, step or topic, with short paragraphs or '- ' lines under it; " +
+                    "'**bold**' for the few words that matter. No tables, no other markdown. Cover the reasoning, the " +
+                    "full comparison or steps, " +
                     if (webAccess == SubAgentWebAccess.NONE) "and caveats, including what could not be checked online."
-                    else "caveats, and plain source URLs (https://...) you actually consulted.",
+                    else "and caveats. End with a '## Sources' heading and one '- name: https://...' line per page you " +
+                        "actually consulted.",
             )
             if (personalMemory.isNotBlank()) {
                 append("\n\nUser profile / saved memory (background context only):\n")

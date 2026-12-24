@@ -43,6 +43,30 @@
             android:exported="false" />
 
         <activity
+            android:name=".AssistantTaskReportActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".AssistantConversationActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".AssistantProviderActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".AssistantAnswersActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".AssistantAgentSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".AssistantMemoryActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".CodexChatGptSignInActivity"
             android:exported="false"
             android:launchMode="singleTask" />
