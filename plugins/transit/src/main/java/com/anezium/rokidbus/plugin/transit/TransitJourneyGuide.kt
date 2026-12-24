@@ -332,9 +332,11 @@ internal object TransitJourneyGuide {
         else -> String.format(java.util.Locale.ROOT, "%.1f km", meters / 1000.0)
     }
 
+    private val WHITESPACE = Regex("\\s+")
+
     /** At most [max] characters, cut at a word where one is close, with an ellipsis. */
     fun fit(value: String, max: Int): String {
-        val trimmed = value.trim().replace(Regex("\\s+"), " ")
+        val trimmed = value.trim().replace(WHITESPACE, " ")
         if (trimmed.length <= max) return trimmed
         val room = max - 1
         val cut = trimmed.lastIndexOf(' ', room).takeIf { it >= room * 2 / 3 } ?: room

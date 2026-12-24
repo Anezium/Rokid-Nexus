@@ -227,7 +227,7 @@ internal class CheckboxMarkView(context: Context) : View(context) {
             selected -> PageStyle.phosphor
             else -> PageStyle.ink
         }
-        box.pathEffect = if (pending) DashPathEffect(floatArrayOf(4f, 3f), 0f) else null
+        box.pathEffect = if (pending) PENDING_DASH_EFFECT else null
         invalidate()
     }
 
@@ -253,6 +253,7 @@ internal class CheckboxMarkView(context: Context) : View(context) {
     companion object {
         const val SIZE_PX = 22
         const val STROKE = 2f
+        private val PENDING_DASH_EFFECT = DashPathEffect(floatArrayOf(4f, 3f), 0f)
         const val RADIUS = 4f
     }
 }

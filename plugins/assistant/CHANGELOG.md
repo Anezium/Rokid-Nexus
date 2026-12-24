@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.5
+
+- Spoken answers no longer read out web source references or raw URLs. Ordinary
+  link labels remain readable, and the answer displayed on the glasses and
+  stored in conversation history is unchanged (#122).
+
 ## 1.5.4
 
 - After a successful ChatGPT sign-in, bring the original Assistant settings

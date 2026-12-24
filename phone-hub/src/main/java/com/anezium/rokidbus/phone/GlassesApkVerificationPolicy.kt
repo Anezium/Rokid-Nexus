@@ -14,6 +14,8 @@ internal class GlassesApkVerificationException(val reason: String) : IOException
 
 /** Every check is required, including on phones unable to parse a newer APK. */
 internal object GlassesApkVerificationPolicy {
+    private val SHA256_HEX = Regex("[0-9a-fA-F]{64}")
+
     fun verifyDownloaded(
         apk: File,
         release: NexusReleaseAsset,
@@ -21,7 +23,7 @@ internal object GlassesApkVerificationPolicy {
         expectedPackageName: String,
         expectedSignerSha256: String,
     ) {
-        val digest = release.sha256?.takeIf { it.matches(Regex("[0-9a-fA-F]{64}")) }
+        val digest = release.sha256?.takeIf(SHA256_HEX::matches)
             ?: throw GlassesApkVerificationException("Latest glasses release has no valid SHA-256 digest.")
         if (!PluginInstaller.sha256Matches(apk, digest)) {
             throw GlassesApkVerificationException("Glasses APK SHA-256 verification failed.")
@@ -44,7 +46,7 @@ internal object GlassesApkVerificationPolicy {
             return GlassesApkVerdict.Reject("Glasses APK package does not match Nexus.")
         }
         val pins = expectedSignerSha256.split(',')
-        if (pins.any { !it.matches(Regex("[0-9a-fA-F]{64}")) }) {
+        if (pins.any { !SHA256_HEX.matches(it) }) {
             return GlassesApkVerdict.Reject("Glasses APK signer pin is not configured correctly.")
         }
         if (archive.signingCertificates.size != 1) {

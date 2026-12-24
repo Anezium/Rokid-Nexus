@@ -11,12 +11,12 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.core.view.doOnLayout
 import com.anezium.rokidbus.client.ui.BusTheme
 import com.anezium.rokidbus.shared.ActivityDisplayMode
 import com.anezium.rokidbus.shared.AmbientPreferencesContract
@@ -109,7 +109,19 @@ class PluginPermissionsActivity : Activity() {
             content.addView(card, NexusUi.block())
             if (scrollToTarget) {
                 scrollToTarget = false
-                scroll.doOnLayout { scroll.scrollTo(0, card.top - content.paddingTop) }
+                if (scroll.isLaidOut && !scroll.isLayoutRequested) {
+                    scroll.scrollTo(0, card.top - content.paddingTop)
+                } else {
+                    scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                        override fun onLayoutChange(
+                            v: View, left: Int, top: Int, right: Int, bottom: Int,
+                            oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int,
+                        ) {
+                            v.removeOnLayoutChangeListener(this)
+                            scroll.scrollTo(0, card.top - content.paddingTop)
+                        }
+                    })
+                }
             }
         }
     }
@@ -619,7 +631,7 @@ class PluginPermissionsActivity : Activity() {
             PluginCapability.TTS -> "Text to speech"
             PluginCapability.HTTP_PROXY -> "Nexus HTTP proxy"
             PluginCapability.CAMERA -> "Glasses camera"
-            PluginCapability.MEDIA_SYNC -> "Glasses photos and videos"
+            PluginCapability.MEDIA_SYNC -> "Photo sync (retired)"
             PluginCapability.ASSISTANT -> "Replace the glasses assistant"
             PluginCapability.WIRELESS_DEBUGGING -> "Wireless debugging"
             PluginCapability.INK_SURFACE -> "Ink pages on your glasses"
@@ -633,7 +645,7 @@ class PluginPermissionsActivity : Activity() {
             PluginCapability.TTS -> "Speak text aloud on the glasses"
             PluginCapability.HTTP_PROXY -> "Fetch through the phone connection"
             PluginCapability.CAMERA -> "Only while the camera view is open"
-            PluginCapability.MEDIA_SYNC -> "Copy captures to this phone over the glasses link"
+            PluginCapability.MEDIA_SYNC -> "Use Hi Rokid to sync captures. This permission no longer grants access."
             PluginCapability.ASSISTANT -> "Close Rokid's assistant while this plugin is open"
             PluginCapability.WIRELESS_DEBUGGING -> "Enable ADB and create temporary pairing codes"
             PluginCapability.INK_SURFACE -> "Render compiled interactive Ink pages on the HUD"

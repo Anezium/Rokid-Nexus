@@ -151,11 +151,18 @@ internal class AssistantToolRegistry(
         }
     }
 
-    fun newExecutionPhase(features: AssistantProviderFeatures,
+    fun newExecutionPhase(
+        features: AssistantProviderFeatures,
         workspaceVersion: Pair<Long, Long>? = null,
-        workspaceTurn: WorkspaceTurnAccess? = null): AssistantToolExecutionPhase =
-        AssistantToolExecutionPhase(availableDefinitions(features, workspaceVersion, workspaceTurn), progressReporter,
-            beforeExecution = { workspaceTurn?.beforeSend(false) })
+        workspaceTurn: WorkspaceTurnAccess? = null,
+        maxExecutedCalls: Int = SkillLimits.ASSISTANT_MAX_EXECUTED_CALLS,
+    ): AssistantToolExecutionPhase =
+        AssistantToolExecutionPhase(
+            availableDefinitions(features, workspaceVersion, workspaceTurn),
+            progressReporter,
+            beforeExecution = { workspaceTurn?.beforeSend(false) },
+            maxExecutedCalls = maxExecutedCalls,
+        )
 
     companion object {
         private val TOOL_NAME = Regex("[a-z][a-z0-9_]{0,63}")
@@ -167,6 +174,7 @@ internal class AssistantToolExecutionPhase(
     val availableDefinitions: List<AssistantToolDefinition>,
     private val progressReporter: (String) -> Unit,
     private val beforeExecution: () -> Unit = {},
+    private val maxExecutedCalls: Int = SkillLimits.ASSISTANT_MAX_EXECUTED_CALLS,
 ) {
     private val definitionsByName = availableDefinitions.associateBy(AssistantToolDefinition::name)
     private val resultsByCallId = mutableMapOf<String, AssistantToolResult>()
@@ -176,7 +184,7 @@ internal class AssistantToolExecutionPhase(
 
     /** No further call can execute this turn; the runner stops offering tools. */
     val budgetExhausted: Boolean
-        get() = executedCalls >= MAX_EXECUTED_CALLS
+        get() = executedCalls >= maxExecutedCalls
 
     suspend fun execute(call: AssistantToolCall): AssistantToolResult {
         beforeExecution()
@@ -208,7 +216,7 @@ internal class AssistantToolExecutionPhase(
 
         val guarded = definition.sideEffecting && definition.oncePerTurn
         if (
-            executedCalls >= MAX_EXECUTED_CALLS ||
+            executedCalls >= maxExecutedCalls ||
             (executionsByName[definition.name] ?: 0) >= definition.maxExecutionsPerTurn ||
             guarded && definition.name in executedSideEffectingTools
         ) {

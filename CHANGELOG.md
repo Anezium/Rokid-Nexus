@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.6.5
+
+Update both Nexus hubs together. Install Lens 1.2.1 for the new Bluetooth preview.
+
+- When a VPN blocks local camera video, Lens can now request individual images over Bluetooth. The preview refreshes more slowly than Wi-Fi video and leaves VPN settings unchanged.
+- The glasses now wait for a usable network before retrying background wireless debugging recovery. This avoids repeated retries when Wi-Fi is on but disconnected.
+- PhotoSync has been retired. Use Hi Rokid to sync captures. The Nexus Files browser remains available.
+- Reduced repeated work when rendering the glasses interface and removed unused hub code and dependencies.
+
+## 2.6.4
+
+The phone and glasses hubs move to 2.6.4 together. The phone hub has no
+functional change in this release.
+
+### Glasses hub
+
+- Long song titles in the Lyrics HUD now scroll at a steady pace with time
+  to read both ends. Lyric updates no longer restart the scroll for the
+  same title. Other HUD titles and the existing title length limit are
+  unchanged (#123).
+
 ## 2.6.3
 
 Update the glasses hub to move synced lyrics higher or change their size, with

@@ -76,14 +76,6 @@ class SkillsCoordinatorTest {
         packageRevision = revision,
     )
 
-    private class MemoryStorage : PluginGrantStorage {
-        var value: String? = null
-        override fun read(): String? = value
-        override fun write(value: String) {
-            this.value = value
-        }
-    }
-
     private data class Delivery(val pluginId: String, val path: String, val payload: JSONObject)
 
     private inner class FakeHost : SkillsHost {

@@ -1,8 +1,6 @@
 package com.anezium.rokidbus.glasses
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import com.anezium.rokidbus.shared.AmbientPolicy
 import com.anezium.rokidbus.shared.AmbientPreferencesContract
 import com.anezium.rokidbus.shared.ActivityDisplayPreference
@@ -193,7 +191,6 @@ internal class SharedPreferencesAmbientStorage(context: Context) : AmbientPrefer
  * page's edits out. Main thread only. A trusted hub-to-hub route: no plugin reaches it.
  */
 internal object AmbientPreferences {
-    private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private var mirror = AmbientPreferencesMirror(AmbientPreferencesStorage.memory(), ::sendEdit)
     private var started = false
@@ -273,7 +270,4 @@ internal object AmbientPreferences {
         listeners.forEach { listener -> runCatching { listener() } }
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
 }

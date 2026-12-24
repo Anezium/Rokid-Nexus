@@ -325,6 +325,30 @@ internal class WorkspaceController(
 
     override suspend fun revalidate(turn: WorkspaceTurn): Boolean = validatedSnapshot() != null && isLive(turn)
 
+    /** Whether an enabled folder has indexed text. It proves no access: [backgroundSnapshot] does. */
+    fun hasSearchableIndex(): Boolean = store.snapshot().state.let { state ->
+        !suppressed && state.settings.enabled && (state.index?.chunkCount ?: 0) > 0
+    }
+
+    /**
+     * The snapshot a background task may search, after the same grant, local-tree, and root checks
+     * a question gets. It never touches the live question's turn. The caller must be attached: a
+     * check still running is awaited, and a dirty or unvalidated index is checked again once.
+     */
+    suspend fun backgroundSnapshot(): WorkspaceSnapshot? {
+        repeat(2) { attempt ->
+            val running = synchronized(lock) { checkJob }
+            withTimeoutOrNull(BACKGROUND_CHECK_WAIT_MS) { running?.join() }
+            if (!dirty) validatedSnapshot()?.let { return it }
+            if (attempt == 0) refresh()
+        }
+        return null
+    }
+
+    /** False once the folder was turned off, replaced, or lost its grant since [generation]. */
+    fun allowsBackgroundEvidence(generation: Long): Boolean = !suppressed && store.isCurrent(generation) &&
+        runCatching { gateway.hasReadGrant(store.snapshot().state.settings.treeUri) }.getOrDefault(false)
+
     /**
      * Reads the file once, checks its current metadata, compares a known digest with the indexed
      * one, and renders those same bytes; a mismatch marks the folder changed. An older index whose
@@ -481,6 +505,7 @@ internal class WorkspaceController(
     companion object {
         private const val VIEW_TIMEOUT_MS = 8_000L
         private const val CHANGE_DEBOUNCE_MS = 250L
+        private const val BACKGROUND_CHECK_WAIT_MS = 10_000L
         const val READ_GRANT = 1
     }
 }

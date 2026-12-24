@@ -110,9 +110,11 @@ object DepartureFormatter {
         return value.take(maxChars - 3) + "..."
     }
 
+    private val DIACRITICS = Regex("\\p{Mn}+")
+
     private fun ascii(value: String): String =
         Normalizer.normalize(value, Normalizer.Form.NFD)
-            .replace(Regex("\\p{Mn}+"), "")
+            .replace(DIACRITICS, "")
             .filter { it.code in 32..126 }
 
     private data class DepartureGroup(

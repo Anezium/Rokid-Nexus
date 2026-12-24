@@ -442,9 +442,6 @@ internal object AssistantDisplayEpisode {
         log(formatDisplayHoldTransition(transition))
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) block() else main.post(block)
-    }
 }
 
 internal fun formatDisplayHoldTransition(transition: DisplayHoldTransition): String {

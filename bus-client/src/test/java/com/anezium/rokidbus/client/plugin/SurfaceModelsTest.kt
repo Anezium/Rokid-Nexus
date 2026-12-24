@@ -14,29 +14,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SurfaceModelsTest {
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        val sends = mutableListOf<Pair<String, JSONObject>>()
-        val binarySends = mutableListOf<Triple<String, JSONObject, ByteArray>>()
-        var featureBits = 0
-        var binaryAccepted = true
-        override fun connect(listener: NexusPluginTransport.Listener) { this.listener = listener }
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += path to JSONObject(payload.toString())
-            return true
-        }
-        override fun sendBinary(path: String, id: String, payload: JSONObject, data: ByteArray): Boolean {
-            binarySends += Triple(path, JSONObject(payload.toString()), data.copyOf())
-            return binaryAccepted
-        }
-        override fun capabilities(): Int = featureBits
-
-        // Null, so these keep exercising the registration-message path: the direct
-        // call is the fast path, not the only one.
-        override fun approvedCapabilities(): String? = null
-        override fun close() = Unit
-    }
-
     private val callbacks = object : NexusPluginCallbacks {
         override fun onOpen() = Unit
         override fun onClose() = Unit
@@ -45,8 +22,8 @@ class SurfaceModelsTest {
         override fun onRegistrationState(result: Int) = Unit
     }
 
-    private fun client(capabilities: String): Pair<NexusPluginClient, FakeTransport> {
-        val transport = FakeTransport()
+    private fun client(capabilities: String): Pair<NexusPluginClient, RecordingPluginTransport> {
+        val transport = RecordingPluginTransport()
         val client = NexusPluginClient("hello", callbacks, transport)
         client.connect()
         transport.listener.onMessage(
@@ -380,7 +357,7 @@ class SurfaceModelsTest {
 
     @Test
     fun `audio session requires approval before sending acquire`() {
-        val transport = FakeTransport()
+        val transport = RecordingPluginTransport()
         val unapproved = NexusPluginClient("hello", callbacks, transport)
         unapproved.connect()
         val stopped = mutableListOf<NexusAudioStopReason>()
@@ -402,7 +379,7 @@ class SurfaceModelsTest {
     @Test
     fun `audio session routes granted frame and revoke without raw callbacks`() {
         val genericMessages = mutableListOf<String>()
-        val transport = FakeTransport()
+        val transport = RecordingPluginTransport()
         val genericCallbacks = object : NexusPluginCallbacks {
             override fun onOpen() = Unit
             override fun onClose() = Unit

@@ -49,11 +49,6 @@ import java.util.concurrent.atomic.AtomicLong
 @Config(sdk = [32])
 @LooperMode(LooperMode.Mode.PAUSED)
 class KeptOffGlassesPresentationTest {
-    class OverlayService : AccessibilityService() {
-        override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-        override fun onInterrupt() = Unit
-    }
-
     private val app = RuntimeEnvironment.getApplication()
     private var render = ActivityRenderState()
     private var drawnPin: NexusPinSurface? = null
@@ -81,6 +76,7 @@ class KeptOffGlassesPresentationTest {
         GlassesHub.onRemoteEnvelope(
             BusEnvelope(path = BusPaths.ACTIVITY_END, payload = ActivitySurfaceContract.emptySlotAssertPayload(SEQ.incrementAndGet())),
         )
+        advance(ActivityStateMachine.RESEND_GRACE_MS)
         GlassesHub.onRemoteEnvelope(BusEnvelope(path = BusPaths.PIN_HIDE, payload = pinPayload().put("seq", SEQ.incrementAndGet())))
         policy(hidden = emptySet(), revision = Long.MAX_VALUE / 2)
         announce(phone(bundle = false))

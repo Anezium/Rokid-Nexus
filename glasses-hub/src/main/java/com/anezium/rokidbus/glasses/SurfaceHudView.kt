@@ -30,6 +30,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.anezium.rokidbus.client.ui.BusTheme
+import com.anezium.rokidbus.glasses.page.OverflowLineView
 import com.anezium.rokidbus.shared.EditableSurfaceContract
 import com.anezium.rokidbus.shared.EditableSurfaceField
 import java.text.SimpleDateFormat
@@ -88,6 +89,12 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
     }
 
     private val titleView = monoText(17f, BusTheme.text, bold = true)
+    private val lyricsTitleView = OverflowLineView(context).apply {
+        textSize = 17f
+        setTextColor(BusTheme.text)
+        typeface = titleView.typeface
+        visibility = GONE
+    }
     private val subtitleView = monoText(11f, BusTheme.muted)
     private val previousView = monoText(15f, BusTheme.dim)
     private val currentView = monoText(25f, BusTheme.phosphor, bold = true).apply {
@@ -241,6 +248,7 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
             bottomMargin = px(6)
         })
         addView(titleView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(lyricsTitleView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(subtitleView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = px(3)
         })
@@ -422,8 +430,7 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
             SurfaceHudMode.INK_CARD -> applyInkCardHost()
             SurfaceHudMode.FULL_BLEED -> applyFullBleedHost()
         }
-        titleView.text = surface.title
-        titleView.visibility = visibleIf(surface.title.isNotBlank())
+        renderTitle(surface)
         subtitleView.text = surface.subtitle
         subtitleView.visibility = visibleIf(surface.subtitle.isNotBlank())
         footerView.text = surface.footer
@@ -446,6 +453,28 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
             surface.kind == NexusSurface.KIND_CARD && surface.editable != null ->
                 renderEditableCard(surface, surface.editable)
             else -> renderCard(surface)
+        }
+    }
+
+    private fun renderTitle(surface: NexusSurface) {
+        val lyrics = surface.ownerPluginId == "lyrics" &&
+            (surface.isTimed || surface.kind == NexusSurface.KIND_CARD)
+        if (lyrics) {
+            // The timed body is redrawn on every tick. Do not rebind the same song title.
+            if (lyricsTitleView.text.toString() != surface.title) {
+                lyricsTitleView.active = false
+                lyricsTitleView.text = surface.title
+            }
+            val showLyricsTitle = surface.title.isNotBlank()
+            lyricsTitleView.visibility = visibleIf(showLyricsTitle)
+            lyricsTitleView.active = showLyricsTitle
+            titleView.visibility = GONE
+        } else {
+            lyricsTitleView.active = false
+            lyricsTitleView.visibility = GONE
+            if (lyricsTitleView.text.isNotEmpty()) lyricsTitleView.text = ""
+            titleView.text = surface.title
+            titleView.visibility = visibleIf(surface.title.isNotBlank())
         }
     }
 
@@ -517,6 +546,7 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
         if (on) {
             background = null
             titleView.visibility = GONE
+            lyricsTitleView.visibility = GONE
             subtitleView.visibility = GONE
             footerView.visibility = GONE
         } else if (surface?.isInk != true) {
@@ -583,6 +613,7 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
         mediaView.visibility = GONE
         imageView.visibility = GONE
         titleView.visibility = GONE
+        lyricsTitleView.visibility = GONE
         subtitleView.visibility = GONE
         previousView.visibility = GONE
         currentView.visibility = GONE
@@ -1355,6 +1386,9 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
         invalidatePendingListLayout()
         applyFullBleedHost()
         titleView.text = ""
+        lyricsTitleView.active = false
+        lyricsTitleView.visibility = GONE
+        lyricsTitleView.text = ""
         subtitleView.text = ""
         previousView.text = ""
         currentView.text = ""

@@ -21,6 +21,7 @@ internal class InkNxCanvasView(
     private val palette: InkColorPalette,
     private val frameGate: InkFrameGate,
 ) : View(context), InkAnimatedLeaf, InkFrameClient {
+    private val interpreter = InkCanvasInterpreter(palette)
     private var program = InkCanvasProgram(listOf(emptyList()), InkNxCanvasLogic.MAX_FPS, loop = true)
     private var frameIndex = 0
     private var lastFrameNanos = 0L
@@ -40,7 +41,7 @@ internal class InkNxCanvasView(
         super.onDraw(canvas)
         canvas.drawColor(palette.black)
         val commands = program.frames.getOrNull(frameIndex).orEmpty()
-        InkCanvasInterpreter(canvas, palette, resources.displayMetrics.density).draw(commands)
+        interpreter.draw(canvas, resources.displayMetrics.density, commands)
     }
 
     override fun onInkFrame(frameTimeNanos: Long): Boolean {
@@ -96,9 +97,7 @@ internal class InkNxCanvasView(
 }
 
 private class InkCanvasInterpreter(
-    private val canvas: Canvas,
     private val palette: InkColorPalette,
-    private val density: Float,
 ) {
     private data class GradientDefinition(
         val radial: Boolean,
@@ -109,28 +108,48 @@ private class InkCanvasInterpreter(
     private data class PaintState(val fill: Paint, val stroke: Paint)
 
     private val path = Path()
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = palette.phosphor
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.black
         style = Paint.Style.FILL
-        typeface = Typeface.MONOSPACE
-        textSize = 15f * density
     }
-    private val stroke = Paint(fill).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = density
-    }
+    private val tempRect = RectF()
+    private val tempPath = Path()
+    private val tempMatrix = Matrix()
+    private val identityMatrix = Matrix()
+    private val matrixValues = FloatArray(9)
     private val states = ArrayDeque<PaintState>()
     private val gradients = linkedMapOf<String, GradientDefinition>()
+    private val boldMonospace: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    private var density: Float = 1f
 
-    fun draw(commands: List<InkCanvasCommand>) {
-        commands.forEach(::execute)
+    fun draw(canvas: Canvas, density: Float, commands: List<InkCanvasCommand>) {
+        this.density = density
+        resetState(density)
+        commands.forEach { execute(canvas, it) }
         while (states.isNotEmpty()) {
             states.removeLast()
             canvas.restore()
         }
     }
 
-    private fun execute(command: InkCanvasCommand) {
+    private fun resetState(density: Float) {
+        path.reset()
+        states.clear()
+        gradients.clear()
+        fill.reset()
+        fill.isAntiAlias = true
+        fill.color = palette.phosphor
+        fill.style = Paint.Style.FILL
+        fill.typeface = Typeface.MONOSPACE
+        fill.textSize = 15f * density
+        stroke.set(fill)
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeWidth = density
+    }
+
+    private fun execute(canvas: Canvas, command: InkCanvasCommand) {
         val args = command.args
         when (command.name) {
             "fillStyle" -> applyStyle(fill, args.firstOrNull())
@@ -165,10 +184,7 @@ private class InkCanvasInterpreter(
             "textBaseline" -> Unit
             "fillRect" -> canvas.drawRect(number(args, 0), number(args, 1), number(args, 0) + number(args, 2), number(args, 1) + number(args, 3), fill)
             "strokeRect" -> canvas.drawRect(number(args, 0), number(args, 1), number(args, 0) + number(args, 2), number(args, 1) + number(args, 3), stroke)
-            "clearRect" -> {
-                val clear = Paint(fill).apply { color = palette.black; shader = null; alpha = 255 }
-                canvas.drawRect(number(args, 0), number(args, 1), number(args, 0) + number(args, 2), number(args, 1) + number(args, 3), clear)
-            }
+            "clearRect" -> canvas.drawRect(number(args, 0), number(args, 1), number(args, 0) + number(args, 2), number(args, 1) + number(args, 3), clearPaint)
             "beginPath" -> path.reset()
             "moveTo" -> path.moveTo(number(args, 0), number(args, 1))
             "lineTo" -> path.lineTo(number(args, 0), number(args, 1))
@@ -193,13 +209,11 @@ private class InkCanvasInterpreter(
             "quadraticCurveTo" -> path.quadTo(number(args, 0), number(args, 1), number(args, 2), number(args, 3))
             "closePath" -> path.close()
             "roundRect" -> {
-                val rect = RectF(
-                    number(args, 0),
-                    number(args, 1),
-                    number(args, 0) + number(args, 2),
-                    number(args, 1) + number(args, 3),
-                )
-                path.addRoundRect(rect, number(args, 4), number(args, 4), Path.Direction.CW)
+                val x = number(args, 0)
+                val y = number(args, 1)
+                tempRect.set(x, y, x + number(args, 2), y + number(args, 3))
+                val radius = number(args, 4)
+                path.addRoundRect(tempRect, radius, radius, Path.Direction.CW)
             }
             "clip" -> canvas.clipPath(path)
             "fill" -> canvas.drawPath(path, fill)
@@ -221,7 +235,7 @@ private class InkCanvasInterpreter(
             "scale" -> canvas.scale(number(args, 0), number(args, 1))
             "transform" -> canvas.concat(matrix(args))
             "setTransform" -> canvas.setMatrix(matrix(args))
-            "resetTransform" -> canvas.setMatrix(Matrix())
+            "resetTransform" -> canvas.setMatrix(identityMatrix)
             "setLineDash" -> {
                 val dash = (args.firstOrNull() as? List<*>)?.mapNotNull { (it as? Number)?.toFloat() }.orEmpty()
                 stroke.pathEffect = dash.takeIf(List<Float>::isNotEmpty)?.toFloatArray()?.let { DashPathEffect(it, 0f) }
@@ -279,7 +293,8 @@ private class InkCanvasInterpreter(
         val end = number(args, 4) * 180f / PI.toFloat()
         val anticlockwise = args.getOrNull(5) == true
         val sweep = if (anticlockwise) -((start - end) % 360f + 360f) % 360f else ((end - start) % 360f + 360f) % 360f
-        path.arcTo(RectF(centerX - radius, centerY - radius, centerX + radius, centerY + radius), start, sweep, false)
+        tempRect.set(centerX - radius, centerY - radius, centerX + radius, centerY + radius)
+        path.arcTo(tempRect, start, sweep, false)
     }
 
     private fun ellipse(args: List<Any?>) {
@@ -288,31 +303,36 @@ private class InkCanvasInterpreter(
         val radiusX = number(args, 2)
         val radiusY = number(args, 3)
         val rotation = number(args, 4) * 180f / PI.toFloat()
-        val oval = Path().apply {
-            addOval(RectF(centerX - radiusX, centerY - radiusY, centerX + radiusX, centerY + radiusY), Path.Direction.CW)
-            transform(Matrix().apply { setRotate(rotation, centerX, centerY) })
-        }
-        path.addPath(oval)
+        tempPath.reset()
+        tempRect.set(centerX - radiusX, centerY - radiusY, centerX + radiusX, centerY + radiusY)
+        tempPath.addOval(tempRect, Path.Direction.CW)
+        tempMatrix.setRotate(rotation, centerX, centerY)
+        tempPath.transform(tempMatrix)
+        path.addPath(tempPath)
     }
 
-    private fun matrix(args: List<Any?>): Matrix = Matrix().apply {
-        setValues(
-            floatArrayOf(
-                number(args, 0), number(args, 2), number(args, 4),
-                number(args, 1), number(args, 3), number(args, 5),
-                0f, 0f, 1f,
-            ),
-        )
+    private fun matrix(args: List<Any?>): Matrix {
+        matrixValues[0] = number(args, 0)
+        matrixValues[1] = number(args, 2)
+        matrixValues[2] = number(args, 4)
+        matrixValues[3] = number(args, 1)
+        matrixValues[4] = number(args, 3)
+        matrixValues[5] = number(args, 5)
+        matrixValues[6] = 0f
+        matrixValues[7] = 0f
+        matrixValues[8] = 1f
+        tempMatrix.setValues(matrixValues)
+        return tempMatrix
     }
 
     private fun applyFont(value: String) {
-        val size = Regex("([0-9]+(?:\\.[0-9]+)?)px").find(value)?.groupValues?.get(1)?.toFloatOrNull()
+        val size = FONT_SIZE_REGEX.find(value)?.groupValues?.get(1)?.toFloatOrNull()
         if (size != null) {
             fill.textSize = size * density
             stroke.textSize = size * density
         }
-        val bold = "bold" in value || Regex("[6-9]00").containsMatchIn(value)
-        val typeface = Typeface.create(Typeface.MONOSPACE, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        val bold = "bold" in value || BOLD_WEIGHT_REGEX.containsMatchIn(value)
+        val typeface = if (bold) boldMonospace else Typeface.MONOSPACE
         fill.typeface = typeface
         stroke.typeface = typeface
     }
@@ -322,4 +342,9 @@ private class InkCanvasInterpreter(
     private fun resolveColor(value: String?): Int = InkColorClamp.resolve(value, palette, InkColorTier.PHOSPHOR).color
 
     private fun number(args: List<Any?>, index: Int): Float = (args.getOrNull(index) as? Number)?.toFloat() ?: 0f
+
+    private companion object {
+        val FONT_SIZE_REGEX = Regex("([0-9]+(?:\\.[0-9]+)?)px")
+        val BOLD_WEIGHT_REGEX = Regex("[6-9]00")
+    }
 }

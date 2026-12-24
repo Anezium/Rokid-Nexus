@@ -640,7 +640,7 @@ internal class InkHudView(context: Context) : FrameLayout(context) {
             view.applyTokenFrame()
             return
         }
-        val borderWidthValue = style["border-width"] ?: style["border"]?.split(Regex("\\s+"))?.firstOrNull()
+        val borderWidthValue = style["border-width"] ?: style["border"]?.split(WHITESPACE_REGEX)?.firstOrNull()
         val borderWidth = borderWidthValue?.let { length(it, inkWidth()).roundToInt() } ?: 0
         val borderColor = InkColorClamp.resolve(style["border-color"], palette, InkColorTier.DIM).color
         val background = style["background-color"]?.let {
@@ -1191,6 +1191,8 @@ private class InkImagePlaceholderView(context: Context) : FrameLayout(context) {
         }
     }
 }
+
+private val WHITESPACE_REGEX = Regex("\\s+")
 
 private class InkGapDrawable(private val gap: Int) : Drawable() {
     override fun draw(canvas: Canvas) = Unit

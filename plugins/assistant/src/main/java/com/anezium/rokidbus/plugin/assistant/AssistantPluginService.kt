@@ -3,6 +3,10 @@ package com.anezium.rokidbus.plugin.assistant
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import com.anezium.rokidbus.client.PluginRegistrationResult
+import com.anezium.rokidbus.client.plugin.NexusActivity
+import com.anezium.rokidbus.client.plugin.NexusActivityCommand
+import com.anezium.rokidbus.client.plugin.NexusActivityCommandResult
 import com.anezium.rokidbus.client.plugin.NexusAudioCallbacks
 import com.anezium.rokidbus.client.plugin.NexusAudioFormat
 import com.anezium.rokidbus.client.plugin.NexusAudioSession
@@ -73,6 +77,19 @@ class AssistantPluginService : NexusPluginService() {
     private val reminderStore by lazy { AssistantReminderStore(applicationContext) }
     private val reminderScheduler by lazy { androidReminderScheduler(applicationContext) }
     private val calendarGateway by lazy { AndroidCalendarGateway(applicationContext) }
+    private val agentTaskStore by lazy { AgentTaskStore(applicationContext) }
+    private val subAgentRunner by lazy { createSubAgentRunner() }
+    private val agentTaskManagerLazy = lazy {
+        AgentTaskManager(
+            scope = serviceScope,
+            authStore = authStore,
+            taskStore = agentTaskStore,
+            backend = subAgentRunner,
+            fallbackMainProviderId = ::selectedProviderId,
+            host = agentTaskHost,
+        )
+    }
+    private val agentTaskManager: AgentTaskManager by agentTaskManagerLazy
     private val hermesCapabilitiesClient by lazy { HermesCapabilitiesClient() }
     private val conversationThreading by lazy { AssistantConversationThreading(threadStore) }
     private val inkPageToolCapabilities by lazy { createInkPageToolCapabilities() }
@@ -144,7 +161,12 @@ class AssistantPluginService : NexusPluginService() {
                     noteStore = noteStore,
                     reminderStore = reminderStore,
                     reminderScheduler = reminderScheduler,
-                ) + assistantCalendarTools(calendarGateway),
+                ) + assistantCalendarTools(calendarGateway) + assistantAgentTaskTools(
+                    managerProvider = { agentTaskManager },
+                    store = agentTaskStore,
+                    enabled = authStore::subAgentEnabled,
+                    webAccess = ::subAgentWebAccess,
+                ),
             sessionContext = ::assistantToolSessionContext,
             progressReporter = { label ->
                 // Tool labels name the step only, never its arguments or result.
@@ -313,7 +335,133 @@ class AssistantPluginService : NexusPluginService() {
     override fun onCreate() {
         super.onCreate()
         debugInstance = this
+        // Recover any orphaned local running tasks from an earlier process restart.
+        serviceScope.launch(Dispatchers.IO) {
+            agentTaskStore.recoverOrphanedLocalTasks()
+            agentTaskStore.purgeStaleChatGptTasks(authStore)
+        }
         scheduleAccountContextSyncIfStale()
+    }
+
+    private val agentTaskHost = object : AgentTaskManager.Host {
+        override val isApproved: Boolean
+            get() = nexusClient?.isApproved == true
+
+        override val isSessionOpen: Boolean
+            get() = isNexusSessionOpen
+
+        override val supportsNoticeSurface: Boolean
+            get() = nexusClient?.supportsNoticeSurface == true
+
+        override val supportsLauncherInteractive: Boolean
+            get() = nexusClient?.supportsLauncherInteractive() == true
+
+        override fun holdOngoingWork(): Boolean = holdNexusOngoingWork()
+
+        override fun releaseOngoingWork() = releaseNexusOngoingWork()
+
+        override fun startActivity(activity: NexusActivity): NexusSdkResult =
+            nexusClient?.startActivity(activity) ?: NexusSdkResult.NOT_REGISTERED
+
+        override fun updateActivity(activity: NexusActivity, significant: Boolean): NexusSdkResult =
+            nexusClient?.updateActivity(activity, significant = significant) ?: NexusSdkResult.NOT_REGISTERED
+
+        override fun endActivity(): NexusSdkResult =
+            nexusClient?.endActivity() ?: NexusSdkResult.NOT_REGISTERED
+
+        override fun showNotice(notice: NexusNotice): NexusSdkResult =
+            nexusClient?.showNotice(notice) ?: NexusSdkResult.NOT_REGISTERED
+
+        override fun hideNotice(): NexusSdkResult =
+            nexusClient?.hideNotice() ?: NexusSdkResult.NOT_REGISTERED
+    }
+
+    private fun subAgentWebAccess(): SubAgentWebAccess =
+        SubAgentWebAccess.of(authStore, authStore.subAgentProviderId() ?: selectedProviderId())
+
+    private fun createSubAgentRunner(): LocalProviderSubAgentRunner = LocalProviderSubAgentRunner(
+        authStore = authStore,
+        fallbackMainProviderId = ::selectedProviderId,
+        providerFactory = { target, toolRegistry ->
+            if (target.providerId == CodexAuthStore.CHATGPT_PROVIDER_ID) {
+                val expectedAccount = target.accountScope
+                val apiClient = ChatGptCodexApiClient(
+                    tokenProvider = authStore::oauthTokens,
+                    refreshTokens = {
+                        if (expectedAccount != null && authStore.chatGptAccountId() != expectedAccount) {
+                            throw IllegalStateException("ChatGPT account changed.")
+                        }
+                        CodexChatGptOAuth.refreshStoredTokens(applicationContext)
+                    },
+                    modelsProvider = {
+                        authStore.cachedModelCatalog(CodexAuthStore.CHATGPT_PROVIDER_ID)?.models.orEmpty()
+                    },
+                )
+                ChatGptCodexProvider(
+                    apiClient = apiClient,
+                    oauthConfigured = { authStore.oauthTokens() != null },
+                    toolRegistry = toolRegistry,
+                    modelProvider = { target.modelId },
+                    reasoningEffortProvider = { target.reasoningEffort },
+                    maxToolRounds = LocalProviderSubAgentRunner.SUBAGENT_MAX_TOOL_ROUNDS,
+                    toolBudgetMs = LocalProviderSubAgentRunner.SUBAGENT_TOOL_BUDGET_MS,
+                    maxExecutedCalls = LocalProviderSubAgentRunner.SUBAGENT_MAX_EXECUTED_CALLS,
+                )
+            } else {
+                val preset = ProviderCatalog.requirePreset(target.providerId)
+                val apiClient = OpenAiCompatApiClient(
+                    preset = preset,
+                    apiKeyProvider = { authStore.providerApiKey(preset.id) },
+                    baseUrlProvider = { authStore.providerBaseUrl(preset.id) },
+                    effortProvider = { target.reasoningEffort },
+                    backendProvider = { authStore.providerBackend(preset.id) },
+                    modelInfoProvider = { model ->
+                        authStore.availableModels(preset.id).firstOrNull { it.id == model }
+                    },
+                )
+                OpenAiCompatProvider(
+                    preset = preset,
+                    apiClient = apiClient,
+                    apiKeyConfigured = { !authStore.providerApiKey(preset.id).isNullOrBlank() },
+                    toolRegistry = toolRegistry,
+                    modelProvider = { target.modelId },
+                    supportsVision = { false },
+                    backendProvider = { authStore.providerBackend(preset.id) },
+                    maxToolRounds = LocalProviderSubAgentRunner.SUBAGENT_MAX_TOOL_ROUNDS,
+                    toolBudgetMs = LocalProviderSubAgentRunner.SUBAGENT_TOOL_BUDGET_MS,
+                    maxExecutedCalls = LocalProviderSubAgentRunner.SUBAGENT_MAX_EXECUTED_CALLS,
+                )
+            }
+        },
+        readOnlyBaseTools = {
+            listOf(
+                ListNotesTool(noteStore),
+                SearchNotesTool(noteStore),
+                ListRemindersTool(reminderStore),
+                ListCalendarEventsTool(calendarGateway),
+            )
+        },
+        openWorkspace = { SubAgentWorkspace(WorkspaceRuntime.get(applicationContext)) },
+        skillGateway = skillGateway,
+    )
+
+    override fun onNexusRegistrationState(result: Int) {
+        if (result != PluginRegistrationResult.APPROVED && agentTaskManagerLazy.isInitialized()) {
+            agentTaskManager.onRegistrationLost()
+        }
+    }
+
+    override fun onNexusActivityCommand(command: NexusActivityCommand): NexusActivityCommandResult? =
+        agentTaskManagerLazy.takeIf(Lazy<*>::isInitialized)?.value?.onActivityCommand(command)
+            ?: super.onNexusActivityCommand(command)
+
+    override fun onNexusActivityAction(id: String) {
+        if (agentTaskManagerLazy.isInitialized() && agentTaskManager.onActivityAction(id)) return
+        super.onNexusActivityAction(id)
+    }
+
+    override fun onNexusActivityClosed(reason: String) {
+        if (agentTaskManagerLazy.isInitialized()) agentTaskManager.onActivityClosed()
     }
 
     override fun onNexusOpen() = onNexusOpen(PluginOpenTypes.OPEN)
@@ -326,6 +474,7 @@ class AssistantPluginService : NexusPluginService() {
     override fun onNexusOpen(openType: String) {
         surface = nexusSurfaceSession(SURFACE_ID)
         inkSurface = nexusInkSurfaceSession(INK_SURFACE_ID)
+        agentTaskManager.onSessionOpened()
         optionsMenu.close()
         val anchored = openType == PluginOpenTypes.OPEN && uiController.onLauncherOpen()
         if (!anchored) uiController.onOpen()
@@ -354,6 +503,8 @@ class AssistantPluginService : NexusPluginService() {
         closeAnswerSpeechSession()
         inkSurface = null
         surface = null
+        // Last, so the alert follows the hide of whatever band the session left up.
+        if (agentTaskManagerLazy.isInitialized()) agentTaskManager.onSessionClosed()
     }
 
     override fun onNexusInput(event: NexusInputEvent) {
@@ -482,6 +633,7 @@ class AssistantPluginService : NexusPluginService() {
 
     override fun onNexusNoticeClosed(reason: NexusNoticeCloseReason) {
         if (reason == NexusNoticeCloseReason.USER) stopAnswerSpeech()
+        if (agentTaskManagerLazy.isInitialized()) agentTaskManager.onNoticeClosed(reason)
         uiController.onNoticeClosed(reason)
     }
 
@@ -491,6 +643,7 @@ class AssistantPluginService : NexusPluginService() {
      * before the tap landed has already gone to the model and wins.
      */
     override fun onNexusNoticeAction(id: String) {
+        if (agentTaskManagerLazy.isInitialized() && agentTaskManager.onNoticeAction(id)) return
         if (confirmationFlow.onAction(id)) return
         if (id.startsWith(AssistantSkillMemory.CHOICE_ACTION_PREFIX)) {
             onChoiceSelected(id)
@@ -610,6 +763,7 @@ class AssistantPluginService : NexusPluginService() {
     }
 
     override fun onDestroy() {
+        if (agentTaskManagerLazy.isInitialized()) agentTaskManager.dispose()
         workspaceOpenJob?.cancel()
         workspaceController?.detach(workspaceOwner)
         if (debugInstance === this) debugInstance = null
@@ -952,6 +1106,11 @@ class AssistantPluginService : NexusPluginService() {
         } else {
             availableToolDefinitions
         }
+        val agentTasksSummary = if (authStore.subAgentEnabled()) {
+            withContext(Dispatchers.IO) { agentTaskManager.promptSummary() }
+        } else {
+            null
+        }
         fun prompt(includeWorkspace: Boolean): String {
             val definitions = if (includeWorkspace) promptToolDefinitions
             else promptToolDefinitions.filterNot { it.name in WORKSPACE_TOOL_NAMES }
@@ -968,6 +1127,8 @@ class AssistantPluginService : NexusPluginService() {
                 allowTextToolFallback = hermesTextToolBackend,
                 pluginContext = skillMemory.promptContext(),
                 confirmedSendAvailable = confirmedSendAvailable,
+                agentTasksSummary = agentTasksSummary,
+                agentWebAccess = subAgentWebAccess(),
             )
         }
         val request = ChatRequest(
@@ -1084,7 +1245,7 @@ class AssistantPluginService : NexusPluginService() {
                     )
                 }
                 if (staged == null && workspaceEffectsAllowed()) {
-                    answerSpeaker.speakCompletedAnswer(stripHudMarkdown(finalAnswer.orEmpty()))
+                    answerSpeaker.speakCompletedAnswer(finalAnswer.orEmpty())
                 }
                 if (workspaceEffectsAllowed()) try {
                     val keepPhotosAtCompletion = authStore.keepPhotosInConversations()
@@ -1607,7 +1768,6 @@ class AssistantPluginService : NexusPluginService() {
         private const val FALLBACK_CAPTURE_DURATION_MS = 6_000L
         private const val HUD_UPDATE_INTERVAL_MS = 250L
         private const val MAX_HUD_LINES = 6
-        private const val MAX_HUD_LINE_CHARS = 42
         private const val MAX_CARD_LINE_CHARS = 240
         private const val MAX_ERROR_CHARS = 180
         private val HTTP_STATUS = Regex("\\((\\d{3})\\)")
@@ -1644,6 +1804,14 @@ class AssistantPluginService : NexusPluginService() {
          * same constraint [debugAsk] has: there is no surface session before
          * `onNexusOpen` has run.
          */
+        internal fun cancelRunningAgentTask(taskId: String): Boolean {
+            val service = debugInstance ?: return false
+            service.serviceScope.launch {
+                service.agentTaskManager.cancel(taskId)
+            }
+            return true
+        }
+
         internal fun requestNewNote(): Boolean {
             val service = debugInstance ?: return false
             if (!service.isNexusSessionOpen) return false
@@ -1704,14 +1872,8 @@ internal fun snapshotErrorMessage(error: NexusSnapshotError): String = when (err
     NexusSnapshotError.ERROR -> "Camera request failed. Try again."
 }
 
-internal fun snapshotStartErrorMessage(result: NexusSdkResult): String = when (result) {
-    NexusSdkResult.CAPABILITY_NOT_GRANTED -> "Grant Camera access in Nexus settings."
-    NexusSdkResult.NOT_REGISTERED -> "Assistant is not connected to Nexus."
-    else -> "Glasses camera is unavailable."
-}
-
 private fun normalizeTranscript(text: String): String =
-    text.replace(Regex("\\s+"), " ").trim()
+    text.replace(HUD_WHITESPACE, " ").trim()
 
 /**
  * The HUD renders one green monospace face, so emphasis markers arrive as literal
@@ -1733,20 +1895,26 @@ internal fun stripCitationMarkup(text: String): String {
         if (parts.size > 1 && parts.first() == "cite" && '.' in source && !source.startsWith("turn")) " ($source)" else ""
     }
         .replace(PRIVATE_USE, "")
-        .replace(Regex("[ \t]+\n"), "\n")
+        .replace(TRAILING_HORIZONTAL_SPACE, "\n")
         .trimEnd()
 }
 
 private val CITATION_TOKEN = Regex("[ \\t]*\uE200([^\uE201]*)(?:\uE201|$)")
 private val PRIVATE_USE = Regex("[\uE200-\uE2FF]")
+private val TRAILING_HORIZONTAL_SPACE = Regex("[ \t]+\n")
+private val HUD_WHITESPACE = Regex("\\s+")
+private val MD_BOLD_STAR = Regex("(?<!\\*)\\*\\*(?!\\s)(.+?)(?<!\\s)\\*\\*(?!\\*)", RegexOption.DOT_MATCHES_ALL)
+private val MD_BOLD_UNDER = Regex("__(?!\\s)(.+?)(?<!\\s)__", RegexOption.DOT_MATCHES_ALL)
+private val MD_ITALIC_STAR = Regex("(?<![\\w*])\\*(?!\\s)([^*\\n]+?)(?<!\\s)\\*(?![\\w*])")
+private val MD_CODE = Regex("`{1,3}([^`]+)`{1,3}", RegexOption.DOT_MATCHES_ALL)
 
 internal fun stripHudMarkdown(text: String): String {
     if (text.indexOf('*') < 0 && text.indexOf('_') < 0 && text.indexOf('`') < 0) return text
     return text
-        .replace(Regex("(?<!\\*)\\*\\*(?!\\s)(.+?)(?<!\\s)\\*\\*(?!\\*)", RegexOption.DOT_MATCHES_ALL), "$1")
-        .replace(Regex("__(?!\\s)(.+?)(?<!\\s)__", RegexOption.DOT_MATCHES_ALL), "$1")
-        .replace(Regex("(?<![\\w*])\\*(?!\\s)([^*\\n]+?)(?<!\\s)\\*(?![\\w*])"), "$1")
-        .replace(Regex("`{1,3}([^`]+)`{1,3}", RegexOption.DOT_MATCHES_ALL), "$1")
+        .replace(MD_BOLD_STAR, "$1")
+        .replace(MD_BOLD_UNDER, "$1")
+        .replace(MD_ITALIC_STAR, "$1")
+        .replace(MD_CODE, "$1")
 }
 
 internal fun wrapHudText(
@@ -1761,7 +1929,7 @@ internal fun wrapHudText(
         .replace('\r', '\n')
         .split('\n')
         .forEach { paragraph ->
-            val words = paragraph.trim().split(Regex("\\s+")).filter(String::isNotBlank)
+            val words = paragraph.trim().split(HUD_WHITESPACE).filter(String::isNotBlank)
             if (words.isEmpty()) return@forEach
             var line = ""
             words.forEach { word ->

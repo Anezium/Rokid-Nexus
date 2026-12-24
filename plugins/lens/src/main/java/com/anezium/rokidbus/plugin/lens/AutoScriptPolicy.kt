@@ -21,8 +21,6 @@ internal val NON_LATIN_OCR_SCRIPTS = listOf(
     OcrScript.DEVANAGARI,
 )
 
-private val OCR_SCRIPT_ROTATION = OcrScript.entries.toList()
-
 internal data class AutoScriptState(
     val effectiveScript: OcrScript = OcrScript.LATIN,
     val nextProbeScript: OcrScript = OcrScript.JAPANESE,
@@ -55,24 +53,6 @@ internal data class ScriptTextStats(
     val scriptShare: Double
         get() = if (nonSpaceCharacters == 0) 0.0 else scriptCharacters.toDouble() / nonSpaceCharacters
 }
-
-internal data class FrozenScriptState(
-    val primaryScript: OcrScript,
-    val retryScript: OcrScript = if (primaryScript == OcrScript.LATIN) {
-        OcrScript.JAPANESE
-    } else {
-        OcrScript.LATIN
-    },
-    val attemptedScripts: List<OcrScript> = emptyList(),
-    val bestScript: OcrScript? = null,
-    val bestNonSpaceCharacters: Int = -1,
-    val winnerScript: OcrScript? = null,
-)
-
-internal data class FrozenScriptResolution(
-    val winnerScript: OcrScript?,
-    val nextState: FrozenScriptState,
-)
 
 /** Pure state machine for serial AUTO recognizer selection. */
 internal object AutoScriptPolicy {
@@ -208,63 +188,12 @@ internal object AutoScriptPolicy {
         )
     }
 
-    fun seedLiveState(state: AutoScriptState, script: OcrScript, nowMs: Long): AutoScriptState {
-        require(nowMs >= 0L)
-        return state.copy(
-            effectiveScript = script,
-            nextProbeScript = if (script == OcrScript.LATIN) state.nextProbeScript else script,
-            lastSwitchAtMs = nowMs,
-            consecutiveLowScriptFrames = 0,
-            consecutiveLowLatinFrames = 0,
-            burstProbesRemaining = 0,
-            burstCooldownUntilMs = null,
-        )
-    }
-
     fun biasNextProbe(state: AutoScriptState, script: OcrScript?): AutoScriptState =
         if (script != null && script != OcrScript.LATIN) {
             state.copy(nextProbeScript = script)
         } else {
             state
         }
-
-    fun planFrozenRecognition(state: FrozenScriptState): OcrScript? {
-        if (state.winnerScript != null) return null
-        if (state.attemptedScripts.isEmpty()) return state.primaryScript
-        return frozenSweepOrder(state).firstOrNull { it !in state.attemptedScripts }
-    }
-
-    fun resolveFrozenResult(
-        state: FrozenScriptState,
-        script: OcrScript,
-        text: String,
-    ): FrozenScriptResolution {
-        require(state.winnerScript == null)
-        require(script == planFrozenRecognition(state))
-        val stats = textStats(text, script)
-        val isPrimary = state.attemptedScripts.isEmpty()
-        val isBetter = state.bestScript == null || stats.nonSpaceCharacters > state.bestNonSpaceCharacters
-        val bestScript = if (isBetter) script else state.bestScript
-        val bestCharacters = if (isBetter) stats.nonSpaceCharacters else state.bestNonSpaceCharacters
-        val attempted = state.attemptedScripts + script
-        val primaryComplete = isPrimary && stats.nonSpaceCharacters >= 8
-        val credibleSweepResult = !isPrimary &&
-            stats.nonSpaceCharacters >= 8 &&
-            stats.scriptShare >= 0.30
-        val sweepComplete = attempted.size == OCR_SCRIPT_ROTATION.size
-        val winner = when {
-            primaryComplete || credibleSweepResult -> script
-            sweepComplete -> bestScript
-            else -> null
-        }
-        val nextState = state.copy(
-            attemptedScripts = attempted,
-            bestScript = bestScript,
-            bestNonSpaceCharacters = bestCharacters,
-            winnerScript = winner,
-        )
-        return FrozenScriptResolution(winnerScript = winner, nextState = nextState)
-    }
 
     fun textStats(text: String, script: OcrScript): ScriptTextStats {
         var nonSpace = 0
@@ -298,13 +227,6 @@ internal object AutoScriptPolicy {
                 },
             ),
         )
-    }
-
-    private fun frozenSweepOrder(state: FrozenScriptState): List<OcrScript> {
-        val start = OCR_SCRIPT_ROTATION.indexOf(state.retryScript).takeIf { it >= 0 } ?: 0
-        return OCR_SCRIPT_ROTATION.indices
-            .map { offset -> OCR_SCRIPT_ROTATION[(start + offset).mod(OCR_SCRIPT_ROTATION.size)] }
-            .filter { it != state.primaryScript }
     }
 
     private fun matchesScript(unicodeScript: Character.UnicodeScript, script: OcrScript): Boolean =

@@ -1,8 +1,6 @@
 package com.anezium.rokidbus.plugin.lens
 
 import android.graphics.Bitmap
-import com.anezium.rokidbus.shared.LensFrozenOcrBlock
-import com.anezium.rokidbus.shared.LensFrozenOcrLine
 import com.anezium.rokidbus.shared.LensWireContract
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
@@ -27,17 +25,7 @@ internal enum class PhoneOcrScript(val wireValue: String) {
 internal data class PhoneFrozenOcrResult(
     val script: PhoneOcrScript,
     val text: Text,
-) {
-    fun wireBlocks(): List<LensFrozenOcrBlock> = text.textBlocks.mapNotNull { block ->
-        val lines = block.lines.mapNotNull { line ->
-            val box = line.boundingBox ?: return@mapNotNull null
-            line.text.takeIf { it.isNotBlank() }?.let {
-                LensFrozenOcrLine(it, intArrayOf(box.left, box.top, box.right, box.bottom))
-            }
-        }
-        lines.takeIf { it.isNotEmpty() }?.let(::LensFrozenOcrBlock)
-    }
-}
+)
 
 internal data class PhoneOcrTextStats(
     val nonSpaceCharacters: Int,

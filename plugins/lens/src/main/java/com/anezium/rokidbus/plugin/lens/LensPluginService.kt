@@ -6,6 +6,10 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Matrix
 import android.graphics.Rect
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.anezium.rokidbus.client.PluginRegistrationResult
@@ -17,6 +21,7 @@ import com.anezium.rokidbus.shared.CameraLinkOfferContract
 import com.anezium.rokidbus.shared.CameraLinkPacket
 import com.anezium.rokidbus.shared.CameraLinkPacketType
 import com.anezium.rokidbus.shared.CameraOverlayContract
+import com.anezium.rokidbus.shared.CameraSppPreview
 import com.anezium.rokidbus.shared.plugin.NexusInputEvent
 import com.google.mlkit.vision.text.Text
 import org.json.JSONArray
@@ -193,6 +198,9 @@ internal class LensCameraSession(
     private val frozenProcessingGate: FrozenProcessingGate
     private val decoder: LatestFrameDecoder
     private val imageLink: NexusCameraLink
+    private val previewHandler = Handler(Looper.getMainLooper())
+    private var pendingPreview: String? = null
+    private val previewPull = Runnable { requestPreview() }
     private val firstFrameLogged = AtomicBoolean(false)
     @Volatile private var sessionId: String? = null
     @Volatile private var latestVisionRequest: Pair<String, Long>? = null
@@ -248,7 +256,21 @@ internal class LensCameraSession(
     }
 
     override fun binary(path: String, id: String, payload: JSONObject, data: ByteArray) {
-        if (closed.get() || path != BusPaths.CAMERA_FREEZE_IMAGE_CHUNK) return
+        if (closed.get()) return
+        if (path == BusPaths.CAMERA_LINK_OFFER) {
+            val session = sessionId ?: return
+            val pending = pendingPreview ?: return
+            if (CameraSppPreview.pullId(payload, session) != pending) return
+            pendingPreview = null
+            if (imageLink.isConnected || frozenProcessingGate.isActive) return
+            val (config, frame) = CameraSppPreview.decode(data) ?: return
+            if (!configureVideo(config, frame)) return
+            host.log("cameraLinkStage stage=spp_preview bytes=" + data.size)
+            previewHandler.removeCallbacks(previewPull)
+            previewHandler.postDelayed(previewPull, CameraSppPreview.MIN_INTERVAL_MS)
+            return
+        }
+        if (path != BusPaths.CAMERA_FREEZE_IMAGE_CHUNK) return
         val assembled = frozenChunkAssembler.accept(payload, data) ?: return
         if (assembled.metadata.sessionId != sessionId) return
         processFrozen(
@@ -282,6 +304,10 @@ internal class LensCameraSession(
                 ) return
                 sessionGeneration.incrementAndGet()
                 sessionId = incomingSession
+                resetPreview()
+                if (config.opt(CameraSppPreview.CAPABILITY) == true) {
+                    previewHandler.postDelayed(previewPull, 10_000L)
+                }
                 sessionStartedAtMs = SystemClock.elapsedRealtime()
                 firstFrameLogged.set(false)
                 frozenChunkAssembler.clear()
@@ -293,6 +319,29 @@ internal class LensCameraSession(
             }
             "closed" -> if (sessionId == incomingSession) close()
         }
+    }
+
+    private fun resetPreview() {
+        previewHandler.removeCallbacks(previewPull)
+        pendingPreview = null
+    }
+
+    // Main-thread bus callbacks and this timer share a single outstanding pull.
+    private fun requestPreview() {
+        pendingPreview = null
+        val session = sessionId ?: return
+        if (closed.get() || imageLink.isConnected) return
+        val network = appContext.getSystemService(ConnectivityManager::class.java) ?: return
+        val capabilities = network.getNetworkCapabilities(network.activeNetwork)
+        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) return
+        if (!frozenProcessingGate.isActive) {
+            val id = UUID.randomUUID().toString()
+            if (host.send(BusPaths.CAMERA_LINK_OFFER, id, CameraSppPreview.request(session, id))) {
+                pendingPreview = id
+            }
+        }
+        // Allow a slow transfer to finish before replacing a lost request.
+        previewHandler.postDelayed(previewPull, 6_000L)
     }
 
     private fun handleLinkOffer(payload: JSONObject) {
@@ -313,26 +362,29 @@ internal class LensCameraSession(
         )
     }
 
+    private fun configureVideo(packet: CameraLinkPacket, preview: CameraLinkPacket? = null): Boolean {
+        val meta = runCatching { JSONObject(packet.meta) }.getOrNull() ?: return false
+        if (meta.optString("mimeType") != "video/avc") return false
+        val geometry = runCatching { LiveFrameGeometry.fromVideoConfigMetadata(meta) }
+            .getOrNull() ?: return false
+        val fps = meta.optInt("fps")
+        if (geometry.rasterWidth !in 1..MAX_IMAGE_EDGE ||
+            geometry.rasterHeight !in 1..MAX_IMAGE_EDGE || fps !in 1..60
+        ) return false
+        val oriented = geometry.orientedSize
+        host.log(
+            "video config raster=${geometry.rasterWidth}x${geometry.rasterHeight} " +
+                "remainingRotation=${geometry.remainingRotationDegrees} " +
+                "oriented=${oriented.width}x${oriented.height}",
+        )
+        decoder.configure(packet.payload, geometry, fps, preview)
+        return true
+    }
+
     private fun onLinkPacket(packet: CameraLinkPacket) {
         if (closed.get() || sessionId == null) return
         when (packet.type) {
-            CameraLinkPacketType.VIDEO_CONFIG -> {
-                val meta = runCatching { JSONObject(packet.meta) }.getOrNull() ?: return
-                if (meta.optString("mimeType") != "video/avc") return
-                val geometry = runCatching { LiveFrameGeometry.fromVideoConfigMetadata(meta) }
-                    .getOrNull() ?: return
-                val fps = meta.optInt("fps")
-                if (geometry.rasterWidth !in 1..MAX_IMAGE_EDGE ||
-                    geometry.rasterHeight !in 1..MAX_IMAGE_EDGE || fps !in 1..60
-                ) return
-                val oriented = geometry.orientedSize
-                host.log(
-                    "video config raster=${geometry.rasterWidth}x${geometry.rasterHeight} " +
-                        "remainingRotation=${geometry.remainingRotationDegrees} " +
-                        "oriented=${oriented.width}x${oriented.height}",
-                )
-                decoder.configure(packet.payload, geometry, fps)
-            }
+            CameraLinkPacketType.VIDEO_CONFIG -> configureVideo(packet)
             CameraLinkPacketType.VIDEO_FRAME -> decoder.queue(packet)
             CameraLinkPacketType.FROZEN_IMAGE -> processFrozen(packet, transport = "wifi")
             else -> Unit
@@ -935,6 +987,7 @@ internal class LensCameraSession(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         sessionId = null
+        resetPreview()
         frozenProcessingGate.close()
         frozenChunkAssembler.clear()
         synchronized(processedFrozenRequests) { processedFrozenRequests.clear() }

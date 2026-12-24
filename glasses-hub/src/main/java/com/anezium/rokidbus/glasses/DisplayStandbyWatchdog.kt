@@ -155,7 +155,6 @@ internal class DisplayStandbyWatchdog(
             speechCaptureActive = false,
             ttsUtteranceActive = conservativeBoolean(TtsController::isUtteranceActive),
             setupFlowActive = readSetupFlowActive(),
-            mediaSyncActive = conservativeBoolean(MediaSyncEngine::isSessionActive),
         )
     }
 

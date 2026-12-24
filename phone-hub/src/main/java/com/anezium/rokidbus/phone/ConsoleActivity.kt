@@ -76,7 +76,24 @@ class ConsoleActivity : Activity() {
 
         setContentView(
             NexusUi.fixedRoot(this).apply {
-                addView(titleHeader("CONSOLE"), NexusUi.block())
+                addView(
+                    phoneTitleHeader(
+                        title = "CONSOLE",
+                        trailing = NexusUi.metaLabel(this@ConsoleActivity, "SHARE", NexusUi.GREEN).apply {
+                            background = NexusUi.pressed(this@ConsoleActivity, Color.TRANSPARENT, 10)
+                            setPadding(
+                                NexusUi.dp(this@ConsoleActivity, 10),
+                                NexusUi.dp(this@ConsoleActivity, 8),
+                                NexusUi.dp(this@ConsoleActivity, 10),
+                                NexusUi.dp(this@ConsoleActivity, 8),
+                            )
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener { shareLog() }
+                        },
+                    ),
+                    NexusUi.block(),
+                )
                 addView(
                     content,
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
@@ -109,73 +126,4 @@ class ConsoleActivity : Activity() {
         )
     }
 
-    private fun titleHeader(title: String): LinearLayout =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(
-                LinearLayout(this@ConsoleActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(
-                        NexusUi.dp(this@ConsoleActivity, 10),
-                        NexusUi.dp(this@ConsoleActivity, 12),
-                        NexusUi.dp(this@ConsoleActivity, 22),
-                        NexusUi.dp(this@ConsoleActivity, 12),
-                    )
-                    addView(backButton())
-                    addView(
-                        NexusUi.metaLabel(this@ConsoleActivity, title, NexusUi.INK).apply {
-                            textSize = 12f
-                            letterSpacing = 0.2f
-                        },
-                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-                    )
-                    addView(
-                        NexusUi.metaLabel(this@ConsoleActivity, "SHARE", NexusUi.GREEN).apply {
-                            background = NexusUi.pressed(
-                                this@ConsoleActivity,
-                                Color.TRANSPARENT,
-                                10,
-                            )
-                            setPadding(
-                                NexusUi.dp(this@ConsoleActivity, 10),
-                                NexusUi.dp(this@ConsoleActivity, 8),
-                                NexusUi.dp(this@ConsoleActivity, 10),
-                                NexusUi.dp(this@ConsoleActivity, 8),
-                            )
-                            isClickable = true
-                            isFocusable = true
-                            setOnClickListener { shareLog() }
-                        },
-                    )
-                },
-                NexusUi.block(),
-            )
-            addView(
-                View(this@ConsoleActivity).apply {
-                    setBackgroundColor(NexusUi.LINE)
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        NexusUi.dp(this@ConsoleActivity, 1),
-                    )
-                },
-            )
-        }
-
-    private fun backButton(): TextView =
-        TextView(this).apply {
-            text = "‹"
-            textSize = 26f
-            includeFontPadding = false
-            gravity = Gravity.CENTER
-            setTextColor(NexusUi.INK)
-            background = NexusUi.pressed(this@ConsoleActivity, Color.TRANSPARENT, 22)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { finish() }
-            layoutParams = LinearLayout.LayoutParams(
-                NexusUi.dp(this@ConsoleActivity, 44),
-                NexusUi.dp(this@ConsoleActivity, 44),
-            )
-        }
 }

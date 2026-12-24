@@ -563,18 +563,16 @@ internal object SelfArmBootRepairCoordinator {
     private fun decideWifiRestore(context: Context): Pair<SelfArmBootRepairPolicy.WifiRestore, String> {
         val wifiHubOwned = GlassesHub.isWifiHubOwned()
         val setupSessionActive = SelfArmOnboardingStore.currentActiveSessionId(context).isNotBlank()
-        val mediaSyncSessionActive = MediaSyncEngine.isSessionActive()
         val cameraSessionActive = GlassesHub.isCameraSessionActive()
         val action = SelfArmBootRepairPolicy.restoreWifi(
             repairOwesWifiOff = wifiObligation.isOwed(),
             wifiEnabledNow = SelfArmWirelessAdbController.isWifiEnabled(context),
             wifiHubOwned = wifiHubOwned,
             setupSessionActive = setupSessionActive,
-            mediaSyncSessionActive = mediaSyncSessionActive,
             cameraSessionActive = cameraSessionActive,
         )
         return action to "hubOwned=$wifiHubOwned setupSession=$setupSessionActive " +
-            "mediaSync=$mediaSyncSessionActive cameraSession=$cameraSessionActive"
+            "cameraSession=$cameraSessionActive"
     }
 
     private fun awaitWifiOff(context: Context): Boolean {

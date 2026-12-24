@@ -19,8 +19,8 @@ android {
         applicationId = "com.anezium.rokidbus.phone"
         minSdk = 30
         targetSdk = 36
-        versionCode = 20603
-        versionName = "2.6.3"
+        versionCode = 20605
+        versionName = "2.6.5"
         buildConfigField("String", "GLASSES_APK_SIGNER_SHA256", "\"${glassesApkSignerSha256.lowercase()}\"")
     }
 
@@ -30,9 +30,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            val optimize = providers.gradleProperty("nexusOptimizeHubs")
+                .map { it.toBooleanStrict() }.getOrElse(false)
+            isMinifyEnabled = optimize
+            isShrinkResources = optimize
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
+                rootProject.file("gradle/hub-r8.pro"),
                 "proguard-rules.pro",
             )
         }
@@ -54,8 +58,7 @@ dependencies {
     implementation(project(":shared"))
     implementation(project(":bus-client"))
     implementation(project(":ink-engine"))
-    implementation("androidx.activity:activity:1.10.1")
-    implementation("androidx.exifinterface:exifinterface:1.4.2")
+    implementation("androidx.core:core:1.13.1")
     implementation("com.example.cxrglobal:lib:0.3.0")
     implementation(project(":kadb-compat"))
     implementation("com.android.tools.build:apksig:9.2.0")

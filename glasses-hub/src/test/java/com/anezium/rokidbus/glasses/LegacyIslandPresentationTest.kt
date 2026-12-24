@@ -43,11 +43,6 @@ import java.util.concurrent.atomic.AtomicLong
 @Config(sdk = [32])
 @LooperMode(LooperMode.Mode.PAUSED)
 class LegacyIslandPresentationTest {
-    class OverlayService : AccessibilityService() {
-        override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-        override fun onInterrupt() = Unit
-    }
-
     private val app = RuntimeEnvironment.getApplication()
     private var render = ActivityRenderState()
     private var unobserve: (() -> Unit)? = null
@@ -72,6 +67,7 @@ class LegacyIslandPresentationTest {
         GlassesHub.onRemoteEnvelope(
             BusEnvelope(path = BusPaths.ACTIVITY_END, payload = ActivitySurfaceContract.emptySlotAssertPayload(SEQ.incrementAndGet())),
         )
+        advance(ActivityStateMachine.RESEND_GRACE_MS)
         savePreferences(sizes = emptyMap(), modes = emptyMap(), revision = 1_000_000)
         announce(phone(bundle = false))
         cxrUp(false)

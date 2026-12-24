@@ -145,6 +145,9 @@ class NexusCameraLink(
     private val persistentGroupJanitorWaiters = mutableListOf<() -> Unit>()
     @Volatile private var state = PhoneLensLinkState.IDLE
 
+    /** True while encoded video can arrive over the direct Wi-Fi link. */
+    val isConnected: Boolean get() = state == PhoneLensLinkState.CONNECTED
+
     private val timeout = Runnable {
         failP2p("lensLinkP2pTimeout")
     }

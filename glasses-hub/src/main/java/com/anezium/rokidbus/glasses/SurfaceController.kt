@@ -1079,14 +1079,6 @@ object SurfaceController {
         backFailsafe = null
     }
 
-    private fun runOnMain(action: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            action()
-        } else {
-            main.post(action)
-        }
-    }
-
     private fun showActivity(context: Context, surface: NexusSurface) {
         SurfaceOverlayRenderer.hide()
         runCatching {

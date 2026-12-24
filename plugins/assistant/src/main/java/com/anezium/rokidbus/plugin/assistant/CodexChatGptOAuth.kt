@@ -115,6 +115,9 @@ object CodexChatGptOAuth {
             apiKeyExchangeError = apiKeyResult.exceptionOrNull()?.message,
         )
         store.markChatGptSignInCompleted(attempt.state)
+        withContext(Dispatchers.IO) {
+            runCatching { AgentTaskStore(context).purgeStaleChatGptTasks(store) }
+        }
         return tokens
     }
 

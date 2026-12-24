@@ -196,7 +196,7 @@ internal class BindingRenderer(
         val classValue = node.attributes["class"]?.let {
             renderString(evaluateBinding(it, context, "$contextKey:class:${node.structuralIndex}").value)
         }.orEmpty()
-        val classes = classValue.split(Regex("\\s+")).filter(String::isNotBlank).toSet()
+        val classes = classValue.split(WHITESPACE_REGEX).filter(String::isNotBlank).toSet()
         val inlineStyle = node.attributes["style"]?.let {
             renderString(evaluateBinding(it, context, "$contextKey:style:${node.structuralIndex}").value)
         }.orEmpty()
@@ -450,6 +450,8 @@ private fun findTopLevelComma(value: String): Int {
     }
     return -1
 }
+
+private val WHITESPACE_REGEX = Regex("\\s+")
 
 private fun stableNodeId(seed: String): String {
     var hash = -3750763034362895579L

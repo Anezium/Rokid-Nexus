@@ -1,5 +1,6 @@
 package com.anezium.rokidbus.plugin.assistant
 
+import com.anezium.rokidbus.shared.skills.SkillLimits
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -93,7 +94,7 @@ internal class OpenAiCompatApiClient(
     }
 
     private fun usesResponses(modelId: String): Boolean = preset.id == "openai" &&
-        (Regex("^gpt-([0-9]+)").find(modelId)?.groupValues?.get(1)?.toIntOrNull() ?: 0) >= 6 &&
+        (GPT_MAJOR_VERSION.find(modelId)?.groupValues?.get(1)?.toIntOrNull() ?: 0) >= 6 &&
         (responsesOverride ?: (baseUrlProvider().trim().trimEnd('/') == preset.defaultBaseUrl))
 
     internal fun requestBody(request: OpenAiCompatChatRequest): JSONObject =
@@ -296,6 +297,9 @@ internal class OpenAiCompatProvider(
     private val modelProvider: () -> String = { preset.defaultModel },
     private val supportsVision: () -> Boolean,
     private val backendProvider: () -> ProviderBackend = { preset.backend },
+    private val maxToolRounds: Int = SkillLimits.ASSISTANT_MAX_TOOL_ROUNDS,
+    private val toolBudgetMs: Long = SkillLimits.ASSISTANT_TURN_DEADLINE_MS,
+    private val maxExecutedCalls: Int = SkillLimits.ASSISTANT_MAX_EXECUTED_CALLS,
 ) : AiProvider {
     override val id: String = preset.id
     override val displayName: String = preset.displayName
@@ -319,6 +323,7 @@ internal class OpenAiCompatProvider(
                 ),
                 request.workspaceVersion,
                 request.workspaceTurn,
+                maxExecutedCalls = maxExecutedCalls,
             )
             val textToolNames = toolPhase.availableDefinitions
                 .filter { definition -> definition.name in HERMES_TEXT_TOOL_NAMES }
@@ -485,7 +490,11 @@ internal class OpenAiCompatProvider(
                 }
             }
 
-            val finalText = AssistantToolLoop(toolPhase).run(adapter)
+            val finalText = AssistantToolLoop(
+                phase = toolPhase,
+                maxRounds = maxToolRounds,
+                toolBudgetMs = toolBudgetMs,
+            ).run(adapter)
 
             emit(
                 AiProviderEvent.MessageDone(
@@ -647,6 +656,8 @@ internal fun ChatRequest.forVisionSupport(supportsVision: Boolean): ChatRequest 
 
 internal const val PHOTO_UNSUPPORTED_NOTE =
     "[A photo was attached, but the selected model cannot view images.]"
+
+private val GPT_MAJOR_VERSION = Regex("^gpt-([0-9]+)")
 
 private val INLINE_THINK_BLOCKS =
     Regex("<think>.*?</think>|<think>.*$", RegexOption.DOT_MATCHES_ALL)

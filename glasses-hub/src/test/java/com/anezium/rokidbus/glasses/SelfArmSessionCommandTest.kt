@@ -34,6 +34,7 @@ class SelfArmSessionCommandTest {
         )
 
         assertTrue(command.contains("pm grant \"\$PKG\" android.permission.WRITE_SECURE_SETTINGS"))
+        assertTrue(command.contains("settings put secure enabled_accessibility_services"))
         assertTrue(command.contains("base64 -d > \"\$WATCHDOG\""))
         assertTrue(command.contains("base64 -d > \"\$BRIDGE\""))
         assertTrue(command.contains("setprop persist.adb.tcp.port -1"))

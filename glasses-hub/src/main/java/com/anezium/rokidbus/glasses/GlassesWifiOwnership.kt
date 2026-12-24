@@ -172,7 +172,6 @@ internal object WifiOwnershipReconciliationPolicy {
         setupWifiOwned: Boolean,
         cameraSessionActive: Boolean,
         setupSessionActive: Boolean,
-        mediaSyncSessionActive: Boolean,
         selfArmOperationActive: Boolean,
         setupEnableRequestActive: Boolean,
         cameraGraceRequested: Boolean,
@@ -180,7 +179,7 @@ internal object WifiOwnershipReconciliationPolicy {
         cameraGraceSatisfied: Boolean,
     ): WifiOwnershipReconciliationAction {
         if (!cameraLeaseOwned && !setupWifiOwned) return WifiOwnershipReconciliationAction.NONE
-        if (cameraSessionActive || setupSessionActive || mediaSyncSessionActive ||
+        if (cameraSessionActive || setupSessionActive ||
             selfArmOperationActive || setupEnableRequestActive
         ) {
             return WifiOwnershipReconciliationAction.NONE

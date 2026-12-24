@@ -1,8 +1,11 @@
 package com.anezium.rokidbus.phone
 
+import com.anezium.rokidbus.shared.BusEnvelope
+import com.anezium.rokidbus.shared.BusPaths
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -109,6 +112,36 @@ class PluginBusJournalTest {
         assertTrue(done.await(10, TimeUnit.SECONDS))
         executor.shutdownNow()
         assertEquals(workers * recordsPerWorker, journal.snapshot().size)
+    }
+
+    @Test
+    fun `route diagnostics distinguish received input from outgoing binary transfers`() {
+        val journal = enabledJournal()
+        journal.recordRemoteRoute(
+            BusEnvelope(
+                path = BusPaths.SURFACE_INPUT,
+                payload = JSONObject().put("surfaceId", "lens:preview"),
+            ),
+            PluginBusJournal.Verdict.OK,
+        )
+        journal.recordRemoteTransport(
+            BusEnvelope(
+                path = "/data",
+                payload = JSONObject().put("ownerPluginId", "files").put("pluginId", "other"),
+                binary = byteArrayOf(1, 2),
+            ),
+            PluginBusJournal.Verdict.REJECTED,
+            "NO_DATA_PLANE",
+        )
+        val (input, transfer) = journal.snapshot()
+        assertEquals("lens", input.pluginId)
+        assertEquals(PluginBusJournal.Direction.GLASSES_TO_HUB, input.direction)
+        assertEquals(PluginBusJournal.Category.INPUT, input.category)
+        assertEquals("files", transfer.pluginId)
+        assertEquals(PluginBusJournal.Direction.HUB_TO_GLASSES, transfer.direction)
+        assertEquals(PluginBusJournal.Category.BINARY, transfer.category)
+        assertEquals(2, transfer.sizeBytes)
+        assertEquals("NO_DATA_PLANE", transfer.reason)
     }
 
     private fun enabledJournal(capacity: Int = PluginBusJournal.DEFAULT_CAPACITY): PluginBusJournal =

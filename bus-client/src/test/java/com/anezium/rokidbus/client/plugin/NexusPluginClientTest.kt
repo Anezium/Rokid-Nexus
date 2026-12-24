@@ -18,36 +18,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexusPluginClientTest {
-    private class FakeTransport : NexusPluginTransport {
-        lateinit var listener: NexusPluginTransport.Listener
-        var connected = false
-        var closeCount = 0
-        var featureBits = 0
-        var sendAccepted = true
-        val sends = mutableListOf<Pair<String, JSONObject>>()
-        val sendIds = mutableListOf<String>()
-        override fun connect(listener: NexusPluginTransport.Listener) {
-            this.listener = listener
-            connected = true
-        }
-        override fun send(path: String, id: String, payload: JSONObject): Boolean {
-            sends += path to JSONObject(payload.toString())
-            sendIds += id
-            return sendAccepted
-        }
-        override fun sendBinary(path: String, id: String, payload: JSONObject, data: ByteArray) = true
-        override fun capabilities(): Int = featureBits
-
-        /**
-         * Null by default, so every other test keeps exercising the
-         * registration-message path: the direct call is a fast path, not the only
-         * one. Set it to make the hub answer grants synchronously.
-         */
-        var directCapabilities: String? = null
-        override fun approvedCapabilities(): String? = directCapabilities
-        override fun close() { closeCount += 1 }
-    }
-
     private class RecordingCallbacks : NexusPluginCallbacks {
         val events = mutableListOf<String>()
         var lastOpenType: String? = null
@@ -68,8 +38,8 @@ class NexusPluginClientTest {
         override fun onMessage(path: String, id: String, payload: JSONObject) { events += "message:$path" }
     }
 
-    private fun fixture(): Triple<NexusPluginClient, FakeTransport, RecordingCallbacks> {
-        val transport = FakeTransport()
+    private fun fixture(): Triple<NexusPluginClient, RecordingPluginTransport, RecordingCallbacks> {
+        val transport = RecordingPluginTransport()
         val callbacks = RecordingCallbacks()
         val client = NexusPluginClient("hello", callbacks, transport)
         client.connect()

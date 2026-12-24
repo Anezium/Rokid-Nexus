@@ -86,16 +86,7 @@ class WhatsNewActivity : Activity() {
     private fun header(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(22), dp(16), dp(22), dp(14))
-        addView(
-            NexusUi.metaLabel(this@WhatsNewActivity, "‹ Back", NexusUi.INK3).apply {
-                letterSpacing = 0.2f
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { finish() }
-                background = NexusUi.pressed(this@WhatsNewActivity, Color.TRANSPARENT, 12)
-                setPadding(0, dp(8), dp(8), dp(8))
-            },
-        )
+        addView(phoneBackLink("‹ Back"))
         addView(BusTheme.gap(this@WhatsNewActivity, 8))
         addView(
             NexusUi.hero(this@WhatsNewActivity, 26f).apply {
