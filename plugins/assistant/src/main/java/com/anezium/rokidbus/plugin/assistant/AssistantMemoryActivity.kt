@@ -334,22 +334,24 @@ class AssistantMemoryActivity : Activity() {
                 WorkspaceRetriever.SOURCE_RULE.length + 40 ->
                 "No prompt space left after Memory and notes"
             index.documents.isEmpty() -> "No supported readable documents, ${index.skippedFiles} skipped"
-            else -> WorkspaceStatusText.summary(index) +
-                (if (index.skippedFiles > 0) " · ${index.skippedFiles} skipped" else "") +
-                leftOutReason(index.documents.map { it.status }.toSet()) +
-                " · indexed ${relativeAge(index.indexedAtMs)}"
+            else -> listOfNotNull(
+                (WorkspaceStatusText.summary(index) + if (index.skippedFiles > 0) " · ${index.skippedFiles} skipped" else "")
+                    .replace(" · ", ", ") + ".",
+                leftOutReason(index.documents.map { it.status }.toSet()),
+                "Indexed ${relativeAge(index.indexedAtMs)}.",
+            ).joinToString(" ")
         }
     }
 
-    private fun leftOutReason(found: Set<WorkspaceDocumentStatus>): String = when {
+    private fun leftOutReason(found: Set<WorkspaceDocumentStatus>): String? = when {
         WorkspaceDocumentStatus.METADATA_UNAVAILABLE in found ->
-            " · Some files have no reliable modification time or size."
-        found.any { it in UNEXTRACTED } -> " · Some files could not be extracted within the limits."
+            "Some files have no reliable modification time or size."
+        found.any { it in UNEXTRACTED } -> "Some files could not be extracted within the limits."
         WorkspaceDocumentStatus.PROTECTED in found || WorkspaceDocumentStatus.NO_TEXT in found ->
-            " · Some files are password-protected or have no readable text."
+            "Some files are password-protected or have no readable text."
         WorkspaceDocumentStatus.PENDING in found ->
-            " · Some files are still being read. Keep Assistant open or tap Re-index now."
-        else -> ""
+            "Some files are still being read. Keep Assistant open or tap Re-index now."
+        else -> null
     }
 
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()

@@ -22,6 +22,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.anezium.rokidbus.client.ui.BusTheme
 import com.anezium.rokidbus.client.ui.NexusUi
+import kotlin.math.roundToInt
 
 /**
  * One background task as a page to read: the report, then what it is based on, what was asked
@@ -141,7 +142,8 @@ class AssistantTaskReportActivity : Activity() {
             block is ReportBlock.Item -> Triple(15.5f, REPORT_INK, 8)
             else -> Triple(15.5f, REPORT_INK, 14)
         }
-        return text(styled(block), size, color, 6).apply {
+        return text("", size, color, 6).apply {
+            text = styled(block, paint)
             if (block is ReportBlock.Heading) {
                 typeface = AssistantPhoneUi.medium
                 isAccessibilityHeading = true
@@ -150,7 +152,7 @@ class AssistantTaskReportActivity : Activity() {
         }
     }
 
-    private fun styled(block: ReportBlock): CharSequence = SpannableStringBuilder().apply {
+    private fun styled(block: ReportBlock, paint: TextPaint): CharSequence = SpannableStringBuilder().apply {
         if (block is ReportBlock.Item) append(block.marker).append("  ")
         val indent = length
         block.spans.forEach { span ->
@@ -163,7 +165,8 @@ class AssistantTaskReportActivity : Activity() {
             span.url?.let { setSpan(Link(it), start, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
         }
         if (indent > 0) {
-            val margin = NexusUi.dp(this@AssistantTaskReportActivity, if (indent > 3) 24 else 16)
+            // Wrapped lines start under the first word, whatever the marker's width.
+            val margin = paint.measureText(this, 0, indent).roundToInt()
             setSpan(LeadingMarginSpan.Standard(0, margin), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
@@ -252,13 +255,12 @@ class AssistantTaskReportActivity : Activity() {
 
     private fun renderBar(task: AgentTask) {
         val report = task.report ?: task.summary
-        val delete = NexusUi.outlinePillButton(this, "Delete").apply {
-            NexusUi.stylePillAsDanger(context, this)
+        val delete = NexusUi.pillButton(this, "Delete", danger = true).apply {
             setOnClickListener { confirmDelete(task) }
         }
         val buttons = when {
             task.status.isRunning -> listOf(
-                NexusUi.outlinePillButton(this, "Stop").apply {
+                NexusUi.pillButton(this, "Stop", danger = true).apply {
                     setOnClickListener { stopAgentTask(taskStore, task.id) }
                 },
             )

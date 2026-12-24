@@ -136,10 +136,11 @@ class AssistantAnswersActivity : Activity() {
                     addView(
                         LinearLayout(context).apply {
                             orientation = LinearLayout.VERTICAL
-                            gravity = Gravity.CENTER_HORIZONTAL
-                            addView(AssistantPhoneUi.hudText(context, point.first, 12f, NexusUi.GREEN_DIM))
-                            addView(AssistantPhoneUi.hudText(context, point.second, 22f))
-                            addView(AssistantPhoneUi.hudText(context, sky, 12f))
+                            listOf(
+                                AssistantPhoneUi.hudText(context, point.first, 12f, NexusUi.GREEN_DIM),
+                                AssistantPhoneUi.hudText(context, point.second, 22f),
+                                AssistantPhoneUi.hudText(context, sky, 12f),
+                            ).forEach { addView(it.apply { gravity = Gravity.CENTER_HORIZONTAL }, NexusUi.block()) }
                         },
                         AssistantPhoneUi.weighted(),
                     )

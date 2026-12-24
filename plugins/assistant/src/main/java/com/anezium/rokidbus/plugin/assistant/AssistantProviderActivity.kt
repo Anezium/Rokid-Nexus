@@ -100,7 +100,8 @@ class AssistantProviderActivity : Activity() {
             return
         }
         val plan = tokens.planType?.trim()?.takeIf(String::isNotEmpty)?.replaceFirstChar(Char::uppercaseChar)
-        val account = authStore.accountLabel() ?: "Signed in"
+        // Without an email the stored label is only "ChatGPT <plan>", which the row already says.
+        val account = authStore.accountLabel()?.takeUnless { it.startsWith("ChatGPT", ignoreCase = true) } ?: "Signed in"
         add(
             AssistantPhoneUi.group(this,
                 *listOfNotNull(

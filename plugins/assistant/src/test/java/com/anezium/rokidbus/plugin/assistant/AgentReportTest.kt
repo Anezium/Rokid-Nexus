@@ -44,7 +44,7 @@ class AgentReportTest {
 
     @Test
     fun `a table reads as one block per row`() {
-        val report = parseAgentReport("| Model | Price | Noise |\n|---|:-:|---|\n| **A** | 349 | |\n| B | 329 | loud |")
+        val report = parseAgentReport("| Model | Price | Noise |\n|---|:-:|---|\n| **A** | 349 | \u2014 |\n| B | 329 | loud |")
 
         assertEquals(
             listOf("A", "Price: 349", "B", "Price: 329", "Noise: loud"),

@@ -29,8 +29,7 @@ class AssistantConversationActivity : Activity() {
             AssistantPhoneUi.column(this).apply { addView(transcript, NexusUi.block()) },
             AssistantPhoneUi.bar(
                 this,
-                NexusUi.outlinePillButton(this, "Delete").apply {
-                    NexusUi.stylePillAsDanger(context, this)
+                NexusUi.pillButton(this, "Delete", danger = true).apply {
                     setOnClickListener { confirmDelete() }
                 },
             ),

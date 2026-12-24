@@ -94,7 +94,7 @@ internal fun parseAgentReport(report: String): AgentReport {
                     blocks += ReportBlock.Heading(spans(cells.first().replace("**", "")))
                     cells.drop(1).forEachIndexed { index, cell ->
                         val name = header.getOrNull(index + 1)?.replace("**", "").orEmpty()
-                        if (cell.isNotEmpty()) {
+                        if (cell.any(Char::isLetterOrDigit)) {
                             blocks += ReportBlock.Item("•", spans(if (name.isEmpty()) cell else "$name: $cell"))
                         }
                     }
