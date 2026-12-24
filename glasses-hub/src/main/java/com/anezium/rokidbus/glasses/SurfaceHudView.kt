@@ -28,6 +28,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TextClock
 import android.widget.TextView
 import com.anezium.rokidbus.client.ui.BusTheme
 import com.anezium.rokidbus.glasses.page.OverflowLineView
@@ -73,9 +74,10 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
         gravity = Gravity.END
         textAlignment = TEXT_ALIGNMENT_VIEW_END
     }
-    private val promptClock = android.widget.TextClock(context).apply {
-        format12Hour = "MM/dd HH:mm"
-        format24Hour = "MM/dd HH:mm"
+    private val promptClock = TextClock(context).apply {
+        // A spelled month: digits alone read as either day or month first.
+        format12Hour = PROMPT_CLOCK_FORMAT
+        format24Hour = PROMPT_CLOCK_FORMAT
         textSize = 12f
         isSingleLine = true
         gravity = Gravity.CENTER
@@ -313,8 +315,8 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
             inkPresentationGeneration = null
         }
         surface = next
-        val assistantPrompt = next != null && next.ownerPluginId == "assistant" &&
-            next.kind == NexusSurface.KIND_CARD && next.contentKey == "anchor" && next.editable == null
+        val assistantPrompt = next != null && next.ownerPluginId == NoticeDisplayHoldPolicy.ASSISTANT_PLUGIN_ID &&
+            next.kind == NexusSurface.KIND_CARD && next.contentKey == ASSISTANT_PROMPT_CONTENT_KEY && next.editable == null
         dateStatusView.visibility = visibleIf(!assistantPrompt)
         promptClock.visibility = visibleIf(assistantPrompt)
         if (next == null) {
@@ -1444,6 +1446,11 @@ class SurfaceHudView(context: Context) : LinearLayout(context) {
         private const val TICK_MS = 100L
         private const val MEDIA_TICK_MS = 500L
         private const val STATUS_ROW_TICK_MS = 30_000L
+
+        /** The card Assistant leaves up between questions; matches its ANCHOR_CONTENT_KEY. */
+        private const val ASSISTANT_PROMPT_CONTENT_KEY = "anchor"
+        private const val PROMPT_CLOCK_FORMAT = "d MMM HH:mm"
+
         /** Long enough for the plugin to hide its field after its band closes; see watchNotice. */
         private const val INLINE_FALLBACK_DELAY_MS = 1_500L
 

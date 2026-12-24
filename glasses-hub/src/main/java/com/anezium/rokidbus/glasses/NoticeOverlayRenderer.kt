@@ -24,6 +24,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextClock
 import android.widget.TextView
 import com.anezium.rokidbus.client.ui.BusTheme
 import com.anezium.rokidbus.glasses.page.OverflowLineView
@@ -370,10 +371,10 @@ object NoticeOverlayRenderer {
         movingTitle: OverflowLineView? = null,
     ) : LinearLayout(context) {
         private val title = row(bold = true, sizeSp = TITLE_SP, color = BusTheme.phosphor, view = movingTitle ?: TextView(context))
-        private val assistantClock = android.widget.TextClock(context).apply {
+        private val assistantClock = TextClock(context).apply {
             format12Hour = "HH:mm"
             format24Hour = "HH:mm"
-            textSize = 15f
+            textSize = TITLE_SP
             isSingleLine = true
             setTextColor(BusTheme.phosphor)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
@@ -574,7 +575,7 @@ object NoticeOverlayRenderer {
             measuredPageCount = notice.pageCount
             pageCountReportPending = true
             renderTitle(notice.content.title, null)
-            val assistant = notice.ownerPluginId == "assistant"
+            val assistant = notice.ownerPluginId == NoticeDisplayHoldPolicy.ASSISTANT_PLUGIN_ID
             assistantClock.visibility = visibleIf(assistant)
             val hasImage = notice.imageBitmap?.takeUnless { it.isRecycled } != null
             val paging = notice.content.actions.size <= 1
@@ -808,11 +809,11 @@ object NoticeOverlayRenderer {
             paging: Boolean,
             readable: Boolean = false,
         ) {
-            // Clear the override on every subsequent non-Assistant bind.
+            // One view serves every plugin's band, so each bind sets the whole style.
             paint.color = if (readable) BusTheme.phosphor else BusTheme.muted
             paint.textSize = TypedValue.applyDimension(
                 TypedValue.COMPLEX_UNIT_SP,
-                if (readable) 15f else BODY_SP,
+                if (readable) READABLE_BODY_SP else BODY_SP,
                 resources.displayMetrics,
             )
             paint.typeface = Typeface.create(
@@ -915,6 +916,7 @@ object NoticeOverlayRenderer {
     private const val MAX_IMAGE_HEIGHT_PX = 150
     private const val TITLE_SP = 15f
     private const val BODY_SP = 12f
+    private const val READABLE_BODY_SP = 15f
     private const val FOOTER_SP = 11f
     private const val COMPOSE_LINES = 2
     private const val GLYPH_SIZE_DP = 36
