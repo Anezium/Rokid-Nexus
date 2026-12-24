@@ -157,7 +157,7 @@ internal object AssistantPhoneUi {
         fun leading(view: View, sizeDp: Int) = apply { leading.fill(view, dp(sizeDp)) }
 
         fun trailing(view: View, sizeDp: Int? = null) = apply {
-            trailing.fill(view, sizeDp?.let(::dp) ?: ViewGroup.LayoutParams.WRAP_CONTENT)
+            trailing.fill(view, sizeDp?.let { dp(it) } ?: ViewGroup.LayoutParams.WRAP_CONTENT)
         }
 
         fun opens(onClick: () -> Unit) = apply {
