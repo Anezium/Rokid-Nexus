@@ -187,6 +187,8 @@ class LauncherHostLinkLossTest {
             GlassesHub.onRemoteEnvelope(
                 BusEnvelope(path = BusPaths.ACTIVITY_END, payload = ActivitySurfaceContract.emptySlotAssertPayload(SEQ.incrementAndGet())),
             )
+            // The session is process-wide and keeps a cleared card until the resend grace is over.
+            advance(ActivityStateMachine.RESEND_GRACE_MS)
         }
         // An all-default announcement resets the collection's size and the bundle the hub holds.
         step {
@@ -438,6 +440,28 @@ class LauncherHostLinkLossTest {
         freshPress()
         assertEquals("nexus:activity:maps", top().pageId)
         assertTrue(outbound(logs().drop(from)).none { it in REPLAYABLE || it.startsWith(COMPOSE_PREFIX) })
+    }
+
+    @Test
+    fun `the resync that answers an announcement leaves the open root's cards live`() {
+        linkUp()
+        startActivity("alpha", card().copy(primary = "Timer"))
+        startActivity("maps", card().copy(primary = "120 m"))
+        openRoot()
+        fun activityStops() = (NexusSession.state as SessionState.Root).stops.filter { it.kind == RootStopKind.ACTIVITY }
+        val ids = activityStops().map(RootStop::id)
+
+        GlassesHub.onRemoteEnvelope(
+            BusEnvelope(path = BusPaths.ACTIVITY_END, payload = ActivitySurfaceContract.emptySlotAssertPayload(SEQ.incrementAndGet())),
+        )
+        idle()
+        startActivity("alpha", card().copy(primary = "Timer"))
+        startActivity("maps", card().copy(primary = "90 m"))
+        advance(ActivityStateMachine.RESEND_GRACE_MS)
+
+        assertEquals(ids, activityStops().map(RootStop::id))
+        assertTrue(activityStops().none(RootStop::ended))
+        assertEquals("90 m", activityStops().single { it.id.startsWith("maps") }.text)
     }
 
     @Test
