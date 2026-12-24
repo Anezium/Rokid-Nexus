@@ -39,6 +39,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".AssistantAgentTasksActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".CodexChatGptSignInActivity"
             android:exported="false"
             android:launchMode="singleTask" />

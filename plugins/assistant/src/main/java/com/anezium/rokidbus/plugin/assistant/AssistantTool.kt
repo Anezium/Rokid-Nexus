@@ -62,6 +62,10 @@ internal val HERMES_TEXT_TOOL_NAMES = setOf(
     CREATE_CALENDAR_EVENT_TOOL_NAME,
     LIST_CALENDAR_EVENTS_TOOL_NAME,
     DELETE_CALENDAR_EVENT_TOOL_NAME,
+    DELEGATE_TASK_TOOL_NAME,
+    LIST_AGENT_TASKS_TOOL_NAME,
+    GET_AGENT_TASK_TOOL_NAME,
+    CANCEL_AGENT_TASK_TOOL_NAME,
     // Bounded template cards fit one control line; render_ink_page stays out because a
     // whole freeform page does not.
     RENDER_TEMPLATE_TOOL_NAME,

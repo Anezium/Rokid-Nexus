@@ -1,5 +1,6 @@
 package com.anezium.rokidbus.plugin.assistant
 
+import com.anezium.rokidbus.shared.skills.SkillLimits
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -542,6 +543,9 @@ internal class ChatGptCodexProvider(
     private val reasoningEffortProvider: () -> String = {
         ChatGptCodexApiClient.DEFAULT_REASONING_EFFORT
     },
+    private val maxToolRounds: Int = SkillLimits.ASSISTANT_MAX_TOOL_ROUNDS,
+    private val toolBudgetMs: Long = SkillLimits.ASSISTANT_TURN_DEADLINE_MS,
+    private val maxExecutedCalls: Int = SkillLimits.ASSISTANT_MAX_EXECUTED_CALLS,
 ) : AiProvider {
     override val id: String = ID
     override val displayName: String = "ChatGPT"
@@ -555,8 +559,12 @@ internal class ChatGptCodexProvider(
         }
 
         try {
-            val toolPhase = toolRegistry.newExecutionPhase(CODEX_PROVIDER_FEATURES, request.workspaceVersion,
-                request.workspaceTurn)
+            val toolPhase = toolRegistry.newExecutionPhase(
+                CODEX_PROVIDER_FEATURES,
+                request.workspaceVersion,
+                request.workspaceTurn,
+                maxExecutedCalls = maxExecutedCalls,
+            )
             val originalInput = request.toCodexResponsesInput()
             val modelId = request.model ?: modelProvider()
             val reasoningEffort = reasoningEffortProvider()
@@ -631,7 +639,11 @@ internal class ChatGptCodexProvider(
 
                 override suspend fun resetVisibleText() = resetStreamedText()
             }
-            val finalText = AssistantToolLoop(toolPhase).run(adapter)
+            val finalText = AssistantToolLoop(
+                phase = toolPhase,
+                maxRounds = maxToolRounds,
+                toolBudgetMs = toolBudgetMs,
+            ).run(adapter)
 
             send(
                 AiProviderEvent.MessageDone(
