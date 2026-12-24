@@ -176,7 +176,9 @@ class WhatsAppCallActivity : Activity() {
         val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
             .setAudioAttributes(WhatsAppCallAudio.attributes)
             .setOnAudioFocusChangeListener({ change ->
-                if (change < 0 && activeCall === call) endCall("Audio was interrupted.")
+                // Speech audio also hears about ducking: a notification or a spoken direction must not hang up.
+                val lost = change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                if (lost && activeCall === call) endCall("Audio was interrupted.")
             }, main)
             .build()
         check(manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
