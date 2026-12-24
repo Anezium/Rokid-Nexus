@@ -2714,7 +2714,7 @@ The [live camera wire contract](../BUSSPEC.md#live-camera-sessions) defines
 the opening state and the owned control paths.
 
 `NexusCameraLink` in `com.anezium.rokidbus.client.camera` is the Android receiver
-for that session. Create it for the open session, validate the `sessionId` on
+for that session; it needs Android 11 (API 30). Create it for the open session, validate the `sessionId` on
 offers before calling `updateOffer`, and send its reverse offers only for the
 same owned session. Its packet callback supplies encoded H.264 configuration
 and access units. Close it on session close or loss of plugin registration.

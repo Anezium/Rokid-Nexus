@@ -3,6 +3,8 @@ package com.anezium.rokidbus.client.camera
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pManager
+import android.os.Build
+import androidx.annotation.RequiresApi
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
@@ -60,6 +62,7 @@ internal interface LensPersistentGroupStore {
 }
 
 /** Best-effort removal of only the persistent P2P profiles created by the Nexus camera link. */
+@RequiresApi(Build.VERSION_CODES.R)
 internal class LensPersistentGroupJanitor(
     private val logger: (String) -> Unit,
 ) {
@@ -300,6 +303,7 @@ private class ReflectiveLensPersistentGroupStore(
 }
 
 /** Marks credential joins temporary on platforms that retain AOSP's public netId field. */
+@RequiresApi(Build.VERSION_CODES.R)
 internal object LensTemporaryP2pConfig {
     private val failureLogged = AtomicBoolean(false)
 

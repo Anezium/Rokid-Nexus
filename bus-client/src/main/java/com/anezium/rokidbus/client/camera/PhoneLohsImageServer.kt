@@ -4,16 +4,17 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.net.wifi.SoftApConfiguration
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.annotation.RequiresApi
 import com.anezium.rokidbus.shared.CameraLinkEndpointOffer
 import com.anezium.rokidbus.shared.CameraLinkMode
 import com.anezium.rokidbus.shared.CameraLinkPacket
 import com.anezium.rokidbus.shared.CameraLinkPacketType
 import com.anezium.rokidbus.shared.CameraLinkProtocol
 import com.anezium.rokidbus.shared.CameraLinkSecurity
-import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -22,8 +23,10 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONObject
 
 /** Phone-side LOHS owner and TCP server used only while the phone STA toggle is off. */
+@RequiresApi(Build.VERSION_CODES.R)
 internal class PhoneLohsImageServer(
     context: Context,
     private val sourceOffer: PhoneLensLinkOffer,
