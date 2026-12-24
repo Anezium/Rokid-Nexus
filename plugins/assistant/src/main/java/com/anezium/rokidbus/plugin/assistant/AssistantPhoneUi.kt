@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -36,6 +37,7 @@ internal object AssistantPhoneUi {
     private const val SEGMENT_ON = 0xFF173322.toInt()
     private const val HUD_LINE = 0xFF27402F.toInt()
     private const val LABEL_INK = 0xFF6F8C79.toInt()
+    private const val TRACK_OFF = 0xFF2B4033.toInt()
 
     val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 
@@ -200,6 +202,10 @@ internal object AssistantPhoneUi {
     /** An on/off row whose second line says what the current position does. */
     class SwitchRow(context: Context, title: String, private val describe: (Boolean) -> String) {
         private val control: Switch = NexusUi.switch(context).apply {
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(NexusUi.GREEN_DIM, TRACK_OFF),
+            )
             isClickable = false
             isFocusable = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
