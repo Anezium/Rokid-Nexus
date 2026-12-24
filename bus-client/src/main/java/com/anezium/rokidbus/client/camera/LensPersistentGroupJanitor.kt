@@ -206,6 +206,7 @@ private object LensHiddenApiReflection {
 }
 
 /** Hidden WifiP2pManager APIs are contained here so the janitor remains unit-testable. */
+@RequiresApi(Build.VERSION_CODES.R)
 private class ReflectiveLensPersistentGroupStore(
     private val manager: WifiP2pManager,
     private val channel: WifiP2pManager.Channel,
