@@ -185,7 +185,7 @@ class AssistantAgentTasksActivity : Activity() {
                     NexusUi.block(),
                 )
                 addView(BusTheme.gap(this@AssistantAgentTasksActivity, 6))
-                val reportView = NexusUi.cardBody(this@AssistantAgentTasksActivity, reportText).apply {
+                val reportView = NexusUi.cardBody(this@AssistantAgentTasksActivity, plainReportText(reportText)).apply {
                     setTextIsSelectable(true)
                     Linkify.addLinks(this, Linkify.WEB_URLS)
                     setLinkTextColor(NexusUi.GREEN)
@@ -222,8 +222,13 @@ class AssistantAgentTasksActivity : Activity() {
                     NexusUi.block(),
                 )
                 addView(BusTheme.gap(this@AssistantAgentTasksActivity, 6))
-                val stepsText = task.steps.joinToString("\n") { step -> "• ${step.label}" }
-                addView(NexusUi.rowSub(this@AssistantAgentTasksActivity, stepsText), NexusUi.block())
+                // rowSub is a single ellipsized line, so every step needs its own view.
+                task.steps.forEach { step ->
+                    addView(
+                        NexusUi.rowSub(this@AssistantAgentTasksActivity, "• ${step.label}"),
+                        NexusUi.block(),
+                    )
+                }
             }
         }
 
@@ -415,3 +420,13 @@ class AssistantAgentTasksActivity : Activity() {
                 "plan — it delegates to the sub-agent automatically and notifies you when done."
     }
 }
+
+private val REPORT_HEADING = Regex("(?m)^[ \\t]{0,3}#{1,6}[ \\t]+")
+private val REPORT_BOLD = Regex("\\*\\*(?!\\s)([^\\n]+?)(?<!\\s)\\*\\*")
+private val REPORT_CODE = Regex("`([^`\\n]+)`")
+
+/** The report is shown as plain text. Underscores are left alone: they occur in source URLs. */
+internal fun plainReportText(report: String): String = report
+    .replace(REPORT_HEADING, "")
+    .replace(REPORT_BOLD, "$1")
+    .replace(REPORT_CODE, "$1")

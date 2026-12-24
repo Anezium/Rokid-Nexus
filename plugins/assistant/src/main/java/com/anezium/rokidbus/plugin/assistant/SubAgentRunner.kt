@@ -183,7 +183,8 @@ internal object SubAgentPromptBuilder {
                     "Write the concise answer for smart glasses in plain text (no markdown symbols), under 140 words. " +
                     "Lead with the verdict or key findings. Use short '- ' lines for lists.\n\n" +
                     "DETAILS:\n" +
-                    "Write the complete, well-structured report for the phone screen: reasoning, full comparison or steps, " +
+                    "Write the complete, well-structured report for the phone screen in plain text (no markdown symbols or " +
+                    "tables; one short block per compared item): reasoning, full comparison or steps, " +
                     if (webAccess == SubAgentWebAccess.NONE) "and caveats, including what could not be checked online."
                     else "caveats, and plain source URLs (https://...) you actually consulted.",
             )
@@ -508,9 +509,10 @@ internal class LocalProviderSubAgentRunner(
 
     companion object {
         const val SUBAGENT_MAX_TOOL_ROUNDS = 8
-        const val SUBAGENT_TOOL_BUDGET_MS = 150_000L
+        const val SUBAGENT_TOOL_BUDGET_MS = 240_000L
         const val SUBAGENT_MAX_EXECUTED_CALLS = 16
-        const val DEFAULT_TIMEOUT_MS = 180_000L
+        // An eight-product comparison took 150 s on device, and a timeout discards all of the work.
+        const val DEFAULT_TIMEOUT_MS = 300_000L
 
         private val SUBAGENT_HERMES_READ_TOOL_NAMES = setOf(
             LIST_NOTES_TOOL_NAME,

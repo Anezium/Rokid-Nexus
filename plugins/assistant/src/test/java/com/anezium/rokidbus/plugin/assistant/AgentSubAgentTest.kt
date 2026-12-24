@@ -911,6 +911,17 @@ class AgentSubAgentTest {
         }
     }
 
+    @Test
+    fun `phone report drops markdown symbols and keeps source urls intact`() {
+        assertEquals(
+            "Dreame L50S\n\nNavigation. Fast mapping; run auto mode.\nhttps://example.com/a__b__c",
+            plainReportText(
+                "### Dreame L50S\n\n**Navigation.** Fast mapping; run `auto` mode.\nhttps://example.com/a__b__c",
+            ),
+        )
+        assertEquals("Issue #3 costs 2 ** 3", plainReportText("Issue #3 costs 2 ** 3"))
+    }
+
     private class TestSharedPreferences : SharedPreferences {
         private val values = mutableMapOf<String, Any?>()
         private val listeners = mutableSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
