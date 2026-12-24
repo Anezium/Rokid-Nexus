@@ -59,6 +59,28 @@ class CameraConsumerReadinessTest {
     }
 
     @Test
+    fun `explicit live camera choice is pinned to the approved signer`() {
+        val lens = principal("lens")
+        val meta = principal("meta-messages")
+        var installed = listOf(meta, lens)
+        var preferred: String? = null
+        val readiness = CameraConsumerReadiness(
+            installedPrincipals = { installed },
+            grantState = { PluginGrantState.Approved(setOf(PluginCapability.CAMERA)) },
+            preferredKey = { preferred },
+        )
+        readiness.recompute()
+        assertEquals(lens, readiness.resolveApproved())
+        preferred = readiness.choices().single { it.name == "meta-messages" }.key
+        readiness.recompute()
+        assertEquals(meta, readiness.resolveApproved())
+
+        installed = listOf(lens, meta.copy(signingDigestSha256 = "different-signer"))
+        readiness.recompute()
+        assertEquals(lens, readiness.resolveApproved())
+    }
+
+    @Test
     fun `snapshot-only camera grant is not a live camera consumer`() {
         val assistant = principal(
             "assistant",

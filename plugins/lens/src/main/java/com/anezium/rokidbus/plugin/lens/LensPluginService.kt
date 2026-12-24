@@ -15,6 +15,7 @@ import android.util.Log
 import com.anezium.rokidbus.client.PluginRegistrationResult
 import com.anezium.rokidbus.client.plugin.NexusPluginService
 import com.anezium.rokidbus.shared.BusPaths
+import com.anezium.rokidbus.client.camera.NexusCameraLink
 import com.anezium.rokidbus.shared.CameraLinkEndpointOffer
 import com.anezium.rokidbus.shared.CameraLinkOfferContract
 import com.anezium.rokidbus.shared.CameraLinkPacket
@@ -196,7 +197,7 @@ internal class LensCameraSession(
     private val liveOcr: LiveOcrRunner
     private val frozenProcessingGate: FrozenProcessingGate
     private val decoder: LatestFrameDecoder
-    private val imageLink: PhoneLensImageLink
+    private val imageLink: NexusCameraLink
     private val previewHandler = Handler(Looper.getMainLooper())
     private var pendingPreview: String? = null
     private val previewPull = Runnable { requestPreview() }
@@ -237,7 +238,7 @@ internal class LensCameraSession(
                 host.log("$message type=${failure?.javaClass?.simpleName ?: "unknown"}")
             },
         )
-        imageLink = PhoneLensImageLink(
+        imageLink = NexusCameraLink(
             context = appContext,
             logger = host::log,
             onPacket = ::onLinkPacket,
@@ -261,7 +262,7 @@ internal class LensCameraSession(
             val pending = pendingPreview ?: return
             if (CameraSppPreview.pullId(payload, session) != pending) return
             pendingPreview = null
-            if (imageLink.state == PhoneLensLinkState.CONNECTED || frozenProcessingGate.isActive) return
+            if (imageLink.isConnected || frozenProcessingGate.isActive) return
             val (config, frame) = CameraSppPreview.decode(data) ?: return
             if (!configureVideo(config, frame)) return
             host.log("cameraLinkStage stage=spp_preview bytes=" + data.size)
@@ -329,7 +330,7 @@ internal class LensCameraSession(
     private fun requestPreview() {
         pendingPreview = null
         val session = sessionId ?: return
-        if (closed.get() || imageLink.state == PhoneLensLinkState.CONNECTED) return
+        if (closed.get() || imageLink.isConnected) return
         val network = appContext.getSystemService(ConnectivityManager::class.java) ?: return
         val capabilities = network.getNetworkCapabilities(network.activeNetwork)
         if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) return
@@ -344,7 +345,7 @@ internal class LensCameraSession(
     }
 
     private fun handleLinkOffer(payload: JSONObject) {
-        val offer = PhoneLensLinkOffer.parse(payload) ?: return
+        val offer = CameraLinkOfferContract.decode(payload) ?: return
         if (offer.sessionId != sessionId) return
         imageLink.updateOffer(payload)
     }

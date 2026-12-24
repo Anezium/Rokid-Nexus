@@ -1,4 +1,4 @@
-package com.anezium.rokidbus.plugin.lens
+package com.anezium.rokidbus.client.camera
 
 internal enum class PhoneLensTransportMode {
     P2P,
@@ -29,7 +29,7 @@ internal data class PhoneLensDiscoveryPrimingDecision(
     val stopCallbackFallbackMs: Long,
 )
 
-/** Pure per-join-cycle discovery decision; Android callbacks remain in PhoneLensImageLink. */
+/** Pure per-join-cycle discovery decision; Android callbacks remain in NexusCameraLink. */
 internal class PhoneLensDiscoveryPrimingPolicy(
     private val discoveryWaitMs: Long,
     private val stopCallbackFallbackMs: Long,
@@ -80,7 +80,7 @@ internal data class PhoneLensJoinWatchdogDecision(
     val timeoutMs: Long,
 )
 
-/** Pure identity-aware join window; persistence and Android timing remain in PhoneLensImageLink. */
+/** Pure identity-aware join window; persistence and Android timing remain in NexusCameraLink. */
 internal class PhoneLensJoinWatchdogPolicy(
     private val unseenFirstAttemptMs: Long,
     private val knownRecentFirstAttemptMs: Long,
@@ -122,7 +122,7 @@ internal class PhoneLensJoinWatchdogPolicy(
     }
 }
 
-/** Pure bounded backoff; Android operation cleanup remains in PhoneLensImageLink. */
+/** Pure bounded backoff; Android operation cleanup remains in NexusCameraLink. */
 internal class PhoneLensJoinRetryPolicy(
     private val initialDelayMs: Long,
     private val delayStepMs: Long,
@@ -160,7 +160,7 @@ internal enum class PhoneLensJoinRecoveryAction {
     RESET_CHANNEL,
 }
 
-/** Pure escalation ladder; WifiP2pManager operations remain in PhoneLensImageLink. */
+/** Pure escalation ladder; WifiP2pManager operations remain in NexusCameraLink. */
 internal class PhoneLensJoinRecoveryPolicy(
     private val removeGroupAfterFailures: Int = 2,
     private val resetChannelAfterFailures: Int = 4,

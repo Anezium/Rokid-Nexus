@@ -1,4 +1,4 @@
-package com.anezium.rokidbus.plugin.lens
+package com.anezium.rokidbus.client.camera
 
 import android.net.wifi.SoftApConfiguration
 import com.anezium.rokidbus.shared.CameraLinkSecurity

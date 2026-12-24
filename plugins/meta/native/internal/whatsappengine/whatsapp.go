@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/purpshell/meowcaller"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/store"
@@ -94,6 +95,8 @@ type WhatsApp struct {
 	changed           chan struct{}
 	wrapConnection    func(*whatsmeow.Client) connection
 	connectDone       chan struct{}
+	callClient        *meowcaller.Client
+	outgoingCall      *OutgoingCall
 	// naming holds the groups whose name is being fetched, so one fetch serves a burst of messages.
 	naming sync.Map
 }
@@ -137,11 +140,24 @@ func (w *WhatsApp) installClient(device *store.Device) {
 		cn = w.wrapConnection(client)
 	}
 	client.AddEventHandler(func(event any) { w.handleEvent(client, event) })
+	// Meowcaller installs stanza hooks in the client's dispatch table. Install
+	// once, before the transport starts reading from that table.
+	client.AddEventHandlerWithSuccessStatus(func(event any) bool {
+		// Inbound offers still get whatsmeow's transport ACK, but this
+		// outgoing-only feature must not preaccept them.
+		_, incoming := event.(*events.CallOffer)
+		return !incoming
+	})
+	calls := meowcaller.NewClient(client)
 	account := ""
 	if id := device.GetJID(); !id.IsEmpty() {
 		account = id.String()
 	}
 	w.mu.Lock()
+	if w.outgoingCall != nil {
+		w.outgoingCall.Hangup()
+	}
+	w.callClient, w.outgoingCall = calls, nil
 	w.client, w.conn, w.account, w.blocker = client, cn, account, ""
 	w.link = Link{}
 	w.linkAuthenticated = false
@@ -157,7 +173,7 @@ func (w *WhatsApp) handleEvent(client *whatsmeow.Client, event any) {
 		}
 	}
 	switch event.(type) {
-	case *events.Connected, *events.PairSuccess, *events.LoggedOut, *events.StreamReplaced, *events.TemporaryBan, *events.ClientOutdated:
+	case *events.Connected, *events.Disconnected, *events.PairSuccess, *events.LoggedOut, *events.StreamReplaced, *events.TemporaryBan, *events.ClientOutdated:
 	default:
 		return
 	}
@@ -165,6 +181,12 @@ func (w *WhatsApp) handleEvent(client *whatsmeow.Client, event any) {
 	defer w.mu.Unlock()
 	if client != w.client {
 		return
+	}
+	switch event.(type) {
+	case *events.Disconnected, *events.LoggedOut, *events.StreamReplaced, *events.TemporaryBan, *events.ClientOutdated:
+		if w.outgoingCall != nil {
+			w.outgoingCall.Hangup()
+		}
 	}
 	switch event := event.(type) {
 	case *events.Connected:

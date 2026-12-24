@@ -1,4 +1,4 @@
-package com.anezium.rokidbus.plugin.lens
+package com.anezium.rokidbus.client.camera
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
