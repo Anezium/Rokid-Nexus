@@ -1,0 +1,152 @@
+{
+  "itineraries": [
+    {
+      "startTime": "2026-12-26T08:00:00Z",
+      "endTime": "2026-12-26T08:24:00Z",
+      "duration": 1440,
+      "transfers": 1,
+      "legs": [
+        {
+          "mode": "WALK",
+          "startTime": "2026-12-26T08:00:00Z",
+          "endTime": "2026-12-26T08:02:00Z",
+          "duration": 120,
+          "from": {
+            "lat": 48.0,
+            "lon": 2.0,
+            "name": "Origin"
+          },
+          "to": {
+            "lat": 48.001,
+            "lon": 2.0,
+            "name": "Museum",
+            "track": "2",
+            "departure": "2026-12-26T08:05:00Z"
+          },
+          "legGeometry": {
+            "points": "__upzA_gayBo}@?",
+            "precision": 6
+          },
+          "steps": [
+            {
+              "polyline": {
+                "points": "__upzA_gayBg^?",
+                "precision": 6
+              },
+              "streetName": "Market Road",
+              "relativeDirection": "DEPART"
+            },
+            {
+              "polyline": {
+                "points": "g~upzA_gayBg^?",
+                "precision": 6
+              },
+              "streetName": "Museum Way",
+              "relativeDirection": "LEFT"
+            }
+          ]
+        },
+        {
+          "mode": "SUBWAY",
+          "startTime": "2026-12-26T08:05:00Z",
+          "endTime": "2026-12-26T08:10:00Z",
+          "duration": 300,
+          "from": {
+            "lat": 48.001,
+            "lon": 2.0,
+            "name": "Museum",
+            "track": "2",
+            "departure": "2026-12-26T08:05:00Z"
+          },
+          "to": {
+            "lat": 48.01,
+            "lon": 2.0,
+            "name": "Central",
+            "arrival": "2026-12-26T08:10:00Z"
+          },
+          "legGeometry": {
+            "points": "o}vpzA_gayBoqP?",
+            "precision": 6
+          },
+          "routeShortName": "M2",
+          "headsign": "North End",
+          "realTime": true,
+          "scheduledStartTime": "2026-12-26T08:04:00Z",
+          "scheduledEndTime": "2026-12-26T08:09:00Z",
+          "intermediateStops": [
+            {
+              "lat": 48.005,
+              "lon": 2.0,
+              "name": "Plaza",
+              "arrival": "2026-12-26T08:07:00Z",
+              "departure": "2026-12-26T08:07:00Z"
+            }
+          ]
+        },
+        {
+          "mode": "WALK",
+          "startTime": "2026-12-26T08:10:00Z",
+          "endTime": "2026-12-26T08:12:00Z",
+          "duration": 120,
+          "from": {
+            "lat": 48.01,
+            "lon": 2.0,
+            "name": "Central",
+            "arrival": "2026-12-26T08:10:00Z"
+          },
+          "to": {
+            "lat": 48.011,
+            "lon": 2.0,
+            "name": "Central North"
+          },
+          "legGeometry": {
+            "points": "_phqzA_gayBo}@?",
+            "precision": 6
+          }
+        },
+        {
+          "mode": "BUS",
+          "startTime": "2026-12-26T08:15:00Z",
+          "endTime": "2026-12-26T08:22:00Z",
+          "duration": 420,
+          "from": {
+            "lat": 48.011,
+            "lon": 2.0,
+            "name": "Central North"
+          },
+          "to": {
+            "lat": 48.02,
+            "lon": 2.0,
+            "name": "Library"
+          },
+          "legGeometry": {
+            "points": "onjqzA_gayBoqP?",
+            "precision": 6
+          },
+          "routeShortName": "24",
+          "intermediateStops": []
+        },
+        {
+          "mode": "WALK",
+          "startTime": "2026-12-26T08:22:00Z",
+          "endTime": "2026-12-26T08:24:00Z",
+          "duration": 120,
+          "from": {
+            "lat": 48.02,
+            "lon": 2.0,
+            "name": "Library"
+          },
+          "to": {
+            "lat": 48.021,
+            "lon": 2.0,
+            "name": "Park"
+          },
+          "legGeometry": {
+            "points": "_a|qzA_gayBo}@?",
+            "precision": 6
+          }
+        }
+      ]
+    }
+  ]
+}

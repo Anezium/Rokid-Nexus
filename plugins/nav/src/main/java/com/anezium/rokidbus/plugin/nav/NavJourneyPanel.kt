@@ -3,6 +3,7 @@ package com.anezium.rokidbus.plugin.nav
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -14,6 +15,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
 import com.anezium.rokidbus.client.ui.BusTheme
 import com.anezium.rokidbus.client.ui.NexusUi
@@ -21,7 +24,7 @@ import java.util.concurrent.Executors
 
 /**
  * Destination selection and location consent stay on the phone. The panel is
- * one flow: search a place, pick it, start walking, then watch the journey it
+ * one flow: search a place, pick it, start a journey, then watch the journey it
  * started, with the live card replacing the planner while the route runs.
  * Location is asked for when Start is tapped, never before; granting it from
  * the permission row alone starts nothing.
@@ -32,6 +35,9 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
     private val field = NexusUi.field(activity, "Place or address")
     private val search = NexusUi.pillButton(activity, "Search")
     private val start = NexusUi.pillButton(activity, "Start walking")
+    private var mode = NavMode.WALK
+    private val options = LinearLayout(activity).apply { orientation = VERTICAL }
+    private var displayed: NavChoices? = null
     private val stop = NexusUi.pillButton(activity, "Stop journey", danger = true)
     private val change = NexusUi.textButton(activity, "Change")
     private val statusDot = NexusUi.dot(activity)
@@ -58,6 +64,7 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
     private val planner = NexusUi.card(activity)
     private val live = NexusUi.card(activity).apply { visibility = GONE }
     private val liveDistance = NexusUi.hero(activity, 40f)
+    private val liveLeft = NexusUi.metaLabel(activity, "left", NexusUi.INK3)
     private val liveDestination = NexusUi.rowTitle(activity, "")
     private val liveArrival = NexusUi.rowValue(activity)
     private val liveSignal = NexusUi.rowValue(activity)
@@ -76,7 +83,29 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
     init {
         orientation = VERTICAL
         planner.apply {
-            addView(NexusUi.rowTitle(activity, "Where are you walking?"))
+            addView(NexusUi.rowTitle(activity, "Where are you going?"))
+            addView(RadioGroup(activity).apply {
+                orientation = HORIZONTAL
+                NavMode.entries.forEach { choice ->
+                    addView(RadioButton(activity).apply {
+                        id = View.generateViewId()
+                        text = if (choice == NavMode.WALK) "Walk" else "Transit"
+                        setTextColor(NexusUi.INK2)
+                        buttonTintList = ColorStateList(
+                            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                            intArrayOf(NexusUi.GREEN, NexusUi.INK3),
+                        )
+                        layoutParams = RadioGroup.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = BusTheme.dp(activity, 12)
+                        }
+                        isChecked = mode == choice
+                        setOnClickListener {
+                            mode = choice
+                            refresh()
+                        }
+                    })
+                }
+            }, NexusUi.block())
             addView(BusTheme.gap(activity, 4))
             addView(NexusUi.cardBody(activity, DISCLOSURE))
             addView(BusTheme.gap(activity, 14))
@@ -103,7 +132,7 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
                     gravity = Gravity.BOTTOM
                     addView(liveDistance)
                     addView(
-                        NexusUi.metaLabel(activity, "left", NexusUi.INK3),
+                        liveLeft,
                         LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                             marginStart = BusTheme.dp(activity, 8)
                             bottomMargin = BusTheme.dp(activity, 8)
@@ -120,6 +149,7 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
             addView(valueRow("GPS", liveSignal))
             addView(BusTheme.gap(activity, 12))
             addView(liveStep)
+            addView(options, NexusUi.block())
             addView(BusTheme.gap(activity, 14))
             addView(stop, NexusUi.block())
             addView(BusTheme.gap(activity, 10))
@@ -161,20 +191,48 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
         val active = NavControl.journeyActive
         val snapshot = NavState.journey
         start.isEnabled = destination != null && !active && SystemClock.elapsedRealtime() >= startingUntilMs
-        start.text = if (destination == null) "Choose a destination" else "Start walking"
+        start.text = when {
+            destination == null -> "Choose a destination"
+            mode == NavMode.TRANSIT -> "Plan transit"
+            else -> "Start walking"
+        }
+        val choices = NavState.choices
+        if (displayed !== choices) {
+            displayed = choices
+            options.removeAllViews()
+            choices?.plans?.forEach { plan ->
+                options.addView(NexusUi.pressableCard(activity).apply {
+                    addView(LinearLayout(activity).apply {
+                        orientation = VERTICAL
+                        addView(NexusUi.rowTitle(activity, plan.summary))
+                        val first = plan.rides.firstOrNull()
+                        val subtitle = if (first == null) "Start walking" else
+                            "Start · ${first.departure} · ${first.from.label}${first.direction}"
+                        addView(NexusUi.cardBody(activity, subtitle))
+                    }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                    setOnClickListener {
+                        if (!closed && NavState.choices === choices) choices.choose(plan)
+                        refresh()
+                    }
+                }, NexusUi.block().apply { topMargin = BusTheme.dp(activity, 8) })
+            }
+        }
         stop.isEnabled = active
         planner.visibility = if (active) GONE else VISIBLE
         live.visibility = if (active) VISIBLE else GONE
         permission.text = if (locationGranted()) "ALLOWED" else "NEEDED"
         permission.setTextColor(if (locationGranted()) NexusUi.GREEN_DIM else NexusUi.AMBER)
-        if (active) renderLive(snapshot) else renderIdleStatus()
+        if (active) {
+            localMessage = null
+            renderLive(snapshot)
+        } else renderIdleStatus()
     }
 
     private fun renderIdleStatus() {
         val message = when {
             request != null -> "Searching places"
             localMessage != null && SystemClock.elapsedRealtime() < localMessageUntilMs -> localMessage!!
-            else -> NavState.journeyMessage ?: "No walking journey yet"
+            else -> NavState.journeyMessage ?: "No journey yet"
         }
         status.text = message
         NexusUi.setDotColor(
@@ -189,19 +247,33 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
     }
 
     private fun renderLive(snapshot: NavRouteSnapshot?) {
+        liveLeft.visibility = if (snapshot != null && (snapshot.ride == null ||
+            snapshot.riding && snapshot.quality == RouteQuality.TRACKING)) VISIBLE else GONE
         if (snapshot == null) {
             liveDistance.text = "—"
             liveDestination.text = NavState.journeyMessage ?: "Waiting for GPS"
             liveArrival.text = "—"
-            liveSignal.text = (NavState.journeyMessage ?: "Waiting for GPS").uppercase()
+            liveSignal.text = if (displayed != null) "—" else (NavState.journeyMessage ?: "Waiting for GPS").uppercase()
             liveSignal.setTextColor(NexusUi.AMBER)
-            liveStep.text = "The route is planned from your first accurate fix."
+            liveStep.text = if (displayed == null) "The route is planned from your first accurate fix."
+                else "Tap a route to start. Times are from this request and do not refresh."
             return
         }
         val guidance = snapshot.guidance()
-        liveDistance.text = distanceLabel(snapshot.remainingMeters)
-        liveDestination.text = "To ${snapshot.route.destination.name}"
-        liveArrival.text = (guidance.eta ?: "—").uppercase()
+        val ride = snapshot.ride
+        liveDistance.text = when {
+            ride == null -> distanceLabel(snapshot.remainingMeters)
+            snapshot.quality != RouteQuality.TRACKING -> guidance.primary
+            !snapshot.riding -> "Board ${ride.line}"
+            else -> guidance.measure ?: "—"
+        }
+        val context = snapshot.itinerary?.takeIf { it.legs.size > 1 }?.let {
+            val leg = " · Leg ${snapshot.legIndex + 1}/${it.legs.size}"
+            if (snapshot.legIndex == it.legs.lastIndex || snapshot.route.destination.name == it.destination.name) leg
+            else "$leg · Final destination ${it.destination.name}"
+        }.orEmpty()
+        liveDestination.text = "To ${snapshot.route.destination.name}$context"
+        liveArrival.text = snapshot.itinerary?.end?.let { "Plan · ${it.localTime()}" } ?: (guidance.eta ?: "—").uppercase()
         liveSignal.text = snapshot.quality.message.uppercase()
         liveSignal.setTextColor(
             when (snapshot.quality) {
@@ -219,7 +291,7 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
         if (locationGranted()) {
             if (startRequested) startJourney() else showMessage("Precise location allowed")
         }
-        else showMessage("Precise location is needed for walking guidance. You can keep using notification guidance.")
+        else showMessage("Precise location is needed for guidance. You can keep using notification guidance.")
         refresh()
     }
 
@@ -244,7 +316,7 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
                 orientation = VERTICAL
                 addView(NexusUi.rowTitle(activity, "Precise location"))
                 addView(BusTheme.gap(activity, 4))
-                addView(NexusUi.rowSub(activity, "Used only while a walking journey runs"))
+                addView(NexusUi.rowSub(activity, "Used only while a journey runs"))
             },
             LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f),
         )
@@ -340,12 +412,13 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
         val launched = runCatching {
             activity.startService(
                 Intent(activity, NavJourneyService::class.java).setAction(NavJourneyService.ACTION_START)
+                    .putExtra(NavJourneyService.EXTRA_MODE, mode.name)
                     .putExtra(NavJourneyService.EXTRA_NAME, target.name)
                     .putExtra(NavJourneyService.EXTRA_LAT, target.point.lat)
                     .putExtra(NavJourneyService.EXTRA_LON, target.point.lon),
             )
         }.getOrNull() != null
-        showMessage(if (launched) "Starting walking journey" else "Could not start guidance. Reopen this screen and try again.")
+        showMessage(if (launched) "Starting journey" else "Could not start guidance. Reopen this screen and try again.")
     }
 
     // A message outlives the one-second refresh, which would otherwise overwrite it at once.
@@ -358,6 +431,8 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
     fun close() {
         closed = true
         token++
+        displayed = null
+        options.removeAllViews()
         request?.cancel()
         worker.shutdownNow()
     }

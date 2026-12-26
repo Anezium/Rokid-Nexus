@@ -62,7 +62,7 @@ internal object NavMapProjection {
 
     /** The ground [view] shows: what [geometry] draws and the street tiles it asks for. */
     fun window(snapshot: NavRouteSnapshot, view: NavMapView, budget: NavMapBudget = NavMapBudget()): NavMapWindow =
-        routeOnly(snapshot, view, budget).first
+        if (view == NavMapView.OVERVIEW) overviewWindow(snapshot) else routeOnly(snapshot, view, budget).first
 
     /** The street tiles [view] would draw from [source], or none when the view is too wide for them. */
     fun tiles(snapshot: NavRouteSnapshot, view: NavMapView, source: BasemapSource): List<TileKey> =
@@ -91,7 +91,7 @@ internal object NavMapProjection {
     private val recent = ArrayDeque<Drawn>()
 
     private fun routeOnly(snapshot: NavRouteSnapshot, view: NavMapView, budget: NavMapBudget): Pair<NavMapWindow, RouteGeometry> {
-        if (view == NavMapView.OVERVIEW) return overviewWindow(snapshot).let { it to build(snapshot, it, budget) }
+        if (view == NavMapView.OVERVIEW) return overviewWindow(snapshot).let { it to build(snapshot, it, budget, overview = true) }
         // Off the route, the follow frame widens around the wearer until the route is back in it,
         // instead of drawing a connector nobody measured.
         val center = followCenter(snapshot)
@@ -111,7 +111,9 @@ internal object NavMapProjection {
 
     private fun overviewWindow(snapshot: NavRouteSnapshot): NavMapWindow {
         val line = snapshot.route.line
-        val extent = line.meters + line.toMeters(snapshot.route.destination.point) +
+        val plan = snapshot.itinerary
+        val extent = (plan?.legs?.flatMap { it.route.line.meters } ?: line.meters) +
+            line.toMeters(plan?.destination?.point ?: snapshot.route.destination.point) +
             listOfNotNull(snapshot.position?.let(line::toMeters))
         val left = extent.minOf { it.x }
         val right = extent.maxOf { it.x }
@@ -122,7 +124,7 @@ internal object NavMapProjection {
         return NavMapWindow(MapMeters((left + right) / 2.0, (top + bottom) / 2.0), span)
     }
 
-    private fun build(snapshot: NavRouteSnapshot, window: NavMapWindow, budget: NavMapBudget): RouteGeometry {
+    private fun build(snapshot: NavRouteSnapshot, window: NavMapWindow, budget: NavMapBudget, overview: Boolean = false): RouteGeometry {
         val route = snapshot.route
         val line = route.line
         fun mark(point: MapMeters): RoutePoint? = inside(window.normalized(point))
@@ -138,10 +140,20 @@ internal object NavMapProjection {
         val step = snapshot.nextStep
         val turnMeters = if (step.direction == "ARRIVE" || snapshot.quality == RouteQuality.ARRIVED) null else line.metersAt(step.atMeters)
         val turn = turnMeters?.let(::mark)
-        val destination = mark(line.toMeters(route.destination.point))
-        val labels = labels(snapshot, window, turn, destination)
-        val fragments = fragments(line, snapshot.progressMeters, window)
-            .sortedWith(compareBy<Fragment>({ if (it.role == RoutePathRole.ROUTE) 0 else 1 }, { it.priority }))
+        val plan = snapshot.itinerary.takeIf { overview }
+        val target = plan?.destination ?: route.destination
+        val destination = mark(line.toMeters(target.point))
+        val labels = labels(snapshot, window, turn, destination, target)
+        // Each leg shares the tile origin. Keep separate paths across station entrances and platforms.
+        val runs = plan?.legs?.flatMapIndexed { index, leg ->
+            val progress = when {
+                index < snapshot.legIndex -> leg.route.lengthMeters
+                index == snapshot.legIndex -> snapshot.progressMeters
+                else -> 0.0
+            }
+            fragments(leg.route.line, progress, window)
+        } ?: fragments(line, snapshot.progressMeters, window)
+        val fragments = runs.sortedWith(compareBy<Fragment>({ if (it.role == RoutePathRole.ROUTE) 0 else 1 }, { it.priority }))
             .take(budget.maxPaths)
 
         fun assemble(paths: List<RoutePath>) = RouteGeometry(
@@ -168,7 +180,7 @@ internal object NavMapProjection {
     }
 
     /** Street names the planner returned, where they are on the frame: next turn first. */
-    private fun labels(snapshot: NavRouteSnapshot, window: NavMapWindow, turn: RoutePoint?, destination: RoutePoint?): List<RouteLabel> {
+    private fun labels(snapshot: NavRouteSnapshot, window: NavMapWindow, turn: RoutePoint?, destination: RoutePoint?, target: NavDestination): List<RouteLabel> {
         val route = snapshot.route
         val line = route.line
         val step = snapshot.nextStep
@@ -181,7 +193,7 @@ internal object NavMapProjection {
             val ahead = (snapshot.progressMeters + window.spanMeters * 0.15).coerceAtMost(min(step.atMeters, route.lengthMeters))
             inside(window.normalized(line.metersAt(ahead)))?.let { labels += RouteLabel(NavText.fit(current, LABEL_CHARS), it.x, it.y, 1) }
         }
-        val name = route.destination.name.substringBefore(", ").takeIf(String::isNotBlank)
+        val name = target.name.substringBefore(", ").takeIf(String::isNotBlank)
         if (name != null && destination != null) labels += RouteLabel(NavText.fit(name, LABEL_CHARS), destination.x, destination.y, 2)
         return labels.take(RouteGeometryContract.MAX_LABELS)
     }

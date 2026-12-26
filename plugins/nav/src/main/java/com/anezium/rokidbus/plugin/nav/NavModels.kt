@@ -93,6 +93,7 @@ internal data class NavGuidance(
     val instruction: String? = null,
     /** [detail] before its bound, for the activity's lines that scroll. */
     val wholeDetail: List<String> = emptyList(),
+    val sourceLabel: String = source.label,
 )
 
 /** Stops or stages of a ride, mirroring the SDK track without depending on it in parsers. */
