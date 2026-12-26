@@ -416,7 +416,7 @@ class NavTransitTest {
 
     @Test
     fun nearbyReturningLineCannotBoardDuringWalk() {
-        for (lat in listOf(48.0001, 47.9965)) {
+        for (lat in listOf(48.0001, 47.9965, 48.00065)) {
             val start = GeoPoint(lat, 2.0)
             val line = GeoPoint(lat, 2.00074)
             val trip = walkToBoarding(start, line)
@@ -426,11 +426,26 @@ class NavTransitTest {
                 assertEquals(RouteQuality.TRACKING, walk.quality)
                 assertFalse(walk.riding)
             }
-            val off = trip.at(line, 10_000)
-            assertEquals(0, off.legIndex)
-            assertEquals(RouteQuality.OFF_ROUTE, off.quality)
-            assertFalse(off.riding)
+            for (ms in listOf(3_000L, 10_000L, 19_000L, 25_000L, 40_000L)) {
+                val off = trip.at(line, ms)
+                assertEquals(0, off.legIndex)
+                assertEquals(RouteQuality.OFF_ROUTE, off.quality)
+                assertFalse(off.riding)
+            }
         }
+    }
+
+    @Test
+    fun confirmedMovingRideStillRecoversFromOffRouteWalk() {
+        val start = GeoPoint(48.00065, 2.0)
+        val trip = walkToBoarding(start)
+        assertEquals(0, trip.at(start, 0).legIndex)
+        val first = trip.at(GeoPoint(48.0020, 2.0), 20_000)
+        assertEquals(0, first.legIndex)
+        assertEquals(RouteQuality.OFF_ROUTE, first.quality)
+        val moved = trip.at(GeoPoint(48.0025, 2.0), 25_000)
+        assertEquals(1, moved.legIndex)
+        assertTrue(moved.riding)
     }
 
     @Test

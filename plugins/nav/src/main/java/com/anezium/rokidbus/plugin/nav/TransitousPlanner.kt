@@ -23,15 +23,16 @@ internal class TransitousPlanner(private val fetch: ((String, Map<String, String
         return (0 until json.length().coerceAtMost(5)).mapNotNull { index ->
             runCatching {
                 val match = json.getJSONObject(index)
-                val area = match.optJSONArray("areas")?.let { areas ->
-                    (0 until areas.length()).mapNotNull { areas.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank) }
-                        .takeLast(2).joinToString(", ")
+                val name = NavText.fit((match.opt("name") as? String).orEmpty(), 160)
+                val areas = match.optJSONArray("areas")?.let { list ->
+                    (0 until list.length()).mapNotNull {
+                        NavText.fit((list.optJSONObject(it)?.opt("name") as? String).orEmpty(), 80)
+                            .takeIf(String::isNotBlank)
+                    }.takeLast(2)
                 }.orEmpty()
-                NavDestination(
-                    NavText.fit(listOf(match.getString("name"), area).filter(String::isNotBlank).joinToString(", "), 160)
-                        .ifBlank { return@runCatching null },
-                    GeoPoint(match.getDouble("lat"), match.getDouble("lon")),
-                )
+                val label = NavText.fit((listOfNotNull(name.takeIf(String::isNotBlank)) + areas).joinToString(", "), 160)
+                    .ifBlank { return@runCatching null }
+                NavDestination(label, GeoPoint(match.getDouble("lat"), match.getDouble("lon")))
             }.getOrNull()
         }.distinctBy { it.point }
     }
