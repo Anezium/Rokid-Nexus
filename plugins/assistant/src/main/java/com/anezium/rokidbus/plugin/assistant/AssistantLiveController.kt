@@ -44,6 +44,7 @@ internal interface LiveHost {
     fun notice(model: NexusNotice): NexusSdkResult
     fun updateNotice(update: NexusNoticeUpdate): NexusSdkResult
     fun hideNotice(): NexusSdkResult
+    fun statusChanged(status: LiveStatus) = Unit
     fun publish(status: LiveStatus)
     fun ended(error: String?)
     fun cameraAllowed(): Boolean
@@ -651,6 +652,7 @@ internal class AssistantLiveController(
         val model = hud.activity(status, flare, user)
         val current = if (flare == null && showingFlare != null) model.copy(headline = showingFlare) else model
         if (!host.activity(current, flare != null)) return stop("Live controls unavailable")
+        host.statusChanged(status)
         if (publishPage) host.publish(status)
     }
 

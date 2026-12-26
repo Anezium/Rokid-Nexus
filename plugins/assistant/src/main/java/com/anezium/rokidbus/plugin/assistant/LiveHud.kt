@@ -100,12 +100,18 @@ internal class LiveHud {
 
     fun activity(status: LiveStatus, flare: String?, question: String = ""): NexusActivity {
         if (flare != null) eventKey = UUID.randomUUID().toString()
+        val snippet = (messages.lastOrNull { it.role == ConversationRole.RECEIVED }?.text
+            ?: question.takeIf(String::isNotBlank) ?: messages.lastOrNull()?.text)
+            ?.let { AssistantPages.line(it, 60) }?.takeIf(String::isNotBlank)
+        val wholeSecondary = listOfNotNull(status.cameraDetail, snippet)
+            .joinToString(" · ")
+            .ifBlank { status.route.title }
+            .let { AssistantPages.line(it, 60) }
+            .takeIf(String::isNotBlank)
         return NexusActivity(
             glyph = "assistant", primary = "Live",
             headline = flare?.let { AssistantPages.line(it, 40) }?.takeIf(String::isNotBlank) ?: "Live · ${status.state.title}",
-            wholeSecondary = (messages.lastOrNull { it.role == ConversationRole.RECEIVED }?.text
-                ?: question.takeIf(String::isNotBlank) ?: messages.lastOrNull()?.text)
-                ?.let { AssistantPages.line(it, 60) }?.takeIf(String::isNotBlank),
+            wholeSecondary = wholeSecondary,
             secondary = listOfNotNull(status.state.title, status.cameraDetail).joinToString(" · "),
             actions = status.actions(), eventKey = eventKey,
             defaultActionId = if (status.state == LiveState.MUTED) "live-unmute" else "live-mute",

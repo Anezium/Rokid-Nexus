@@ -29,14 +29,20 @@ class LiveHudTest {
         val status = LiveStatus(LiveState.LISTENING, LiveRoute.NO_PRIVATE_OUTPUT, false, true)
         val card = hud.activity(status, null)
         assertEquals(NexusActivityActivation.COMMANDS, card.activation)
+        assertEquals("Live · Listening", card.headline)
+        assertEquals(status.route.title, card.wholeSecondary)
         assertEquals(listOf("Mute", "Photo", "End"), card.actions.map { it.label })
+        val streaming = hud.activity(status.copy(supportsStream = true, cameraSeconds = 54), null)
+        assertEquals("CAM 0:54", streaming.wholeSecondary)
         val capturing = hud.activity(status.copy(capturingPhoto = true), null)
         assertEquals("Listening · Photo…", capturing.secondary)
+        assertEquals("Photo…", capturing.wholeSecondary)
         assertEquals("Listening · Photo… · ${status.route.title}",
             (hud.page(status.copy(capturingPhoto = true)).body as PageBody.Conversation).caption)
         assertEquals("controls stay put", card.actions, capturing.actions)
         assertEquals(listOf("Mute", "End"), hud.activity(status.copy(visionEnabled = false), null).actions.map { it.label })
         hud.add(false, "Hello")
+        assertEquals("CAM 0:54 · Hello", hud.activity(status.copy(supportsStream = true, cameraSeconds = 54), null).wholeSecondary)
         for (version in 0..1) {
             for (mode in VoiceMode.entries) {
                 val entry = assistantEntryPage(1, mode, configured = true)

@@ -662,6 +662,10 @@ class AssistantPluginService : NexusPluginService() {
 
         override fun hideNotice() = nexusClient?.hideNotice() ?: NexusSdkResult.NOT_REGISTERED
 
+        override fun statusChanged(status: LiveStatus) {
+            liveStatus.value = status
+        }
+
         override fun publish(status: LiveStatus) {
             liveStatus.value = status
             if (livePublish?.isActive == true) return
