@@ -1,0 +1,334 @@
+package com.anezium.rokidbus.plugin.assistant
+
+import com.anezium.rokidbus.client.plugin.NexusActivity
+import com.anezium.rokidbus.client.plugin.NexusNotice
+import com.anezium.rokidbus.client.plugin.NexusPage
+import com.anezium.rokidbus.client.plugin.NexusPin
+import com.anezium.rokidbus.shared.LinkStateBits
+import com.anezium.rokidbus.shared.skills.SkillLimits
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+
+internal class LiveSetup(
+    val config: LiveConfig,
+    val tools: LiveToolAdapter,
+    val valid: () -> Boolean = { true },
+    val record: (String, String, Boolean) -> Unit,
+)
+
+internal interface LiveHost {
+    fun microphone(): Boolean
+    fun activity(model: NexusActivity, significant: Boolean): Boolean
+    fun pin(model: NexusPin?): Boolean
+    fun notice(model: NexusNotice)
+    fun publish(status: LiveStatus)
+    fun ended(error: String?)
+    fun cameraAllowed(): Boolean
+    fun seconds(): Int
+    suspend fun capture(): ByteArray?
+    suspend fun prepare(vision: LiveVisionController, fullDuplex: Boolean): LiveSetup
+}
+
+internal fun liveLinked(bits: Int): Boolean =
+    bits and LinkStateBits.CXR_CONTROL_UP != 0 && bits and LinkStateBits.SPP_DATA_UP != 0
+
+/** A single-use session. The host, SDK callbacks and state changes run on main. */
+internal class AssistantLiveController(
+    parent: CoroutineScope,
+    private val host: LiveHost,
+    private val transport: LiveSessionTransport,
+    private val output: LiveOutput,
+    private val now: () -> Long,
+) {
+    private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
+    private val hud = LiveHud()
+    private var setup: LiveSetup? = null
+    private var connected = false
+    private var acquired = false
+    private var lastSpeech = now()
+    private var unworn: Long? = null
+    private var user = ""
+    private var inputItem: String? = null
+    private var toolRounds = 0
+    private var toolsStarted = 0L
+    // Realtime input transcription is asynchronous and may trail response.done.
+    private val pendingAnswers = linkedMapOf<String, Pair<String, Boolean>>()
+    private var answer = ""
+    private var needsText = false
+    private var hadImage = false
+    private var pendingChoice: String? = null
+    private var activeCalls = emptySet<String>()
+    private var toolsJob: Job? = null
+    private var flareJob: Job? = null
+    private var showingFlare: String? = null
+    private var seconds = 0
+    var state = LiveState.IDLE
+        private set
+    private val running get() = state in setOf(LiveState.CONNECTING, LiveState.LISTENING, LiveState.SPEAKING, LiveState.MUTED)
+    val status get() = LiveStatus(state, output.route, seconds, host.cameraAllowed())
+    private val vision = LiveVisionController(scope, now,
+        { running && acquired && connected && unworn == null && host.cameraAllowed() }, host::seconds, host::pin, host::capture,
+        { hadImage = true; transport.image(it) },
+        { left ->
+            val toggle = (seconds == 0) != (left == 0)
+            seconds = left
+            if (running) render(if (toggle) if (left > 0) "Vision on" else "Vision off" else null)
+        },
+    )
+
+    fun start(bits: Int) {
+        check(state == LiveState.IDLE)
+        state = LiveState.CONNECTING
+        link(bits)
+        if (!running) return
+        render()
+        if (!running) return
+        if (!host.microphone()) return stop("Glasses microphone unavailable")
+        scope.launch {
+            val started = now()
+            while (running) {
+                delay(1000)
+                when {
+                    state == LiveState.CONNECTING && now() - started >= 20_000 -> stop("Live connection timed out")
+                    unworn?.let { now() - it >= 10_000 } == true || now() - lastSpeech >= 300_000 -> stop()
+                    setup?.valid?.invoke() == false -> stop("Workspace access changed")
+                }
+            }
+        }
+        scope.launch {
+            try {
+                val prepared = host.prepare(vision, output.route == LiveRoute.EARBUDS_FULL_DUPLEX)
+                ensureActive()
+                setup = prepared
+                transport.connect(prepared.config) { event -> scope.launch { receive(event) } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                stop("Unable to start Live")
+            }
+        }
+    }
+
+    fun microphoneStarted() {
+        acquired = true
+        ready()
+    }
+
+    private fun ready() {
+        if (connected && acquired && state == LiveState.CONNECTING) {
+            transport.duplex(output.route == LiveRoute.EARBUDS_FULL_DUPLEX)
+            change(LiveState.LISTENING)
+        }
+    }
+
+    fun microphoneFrame(pcm: ByteArray) {
+        if (state != LiveState.LISTENING && state != LiveState.SPEAKING) return
+        if (unworn == null && pcm.size % 2 == 0 && output.microphoneAllowed()) transport.audio(pcm)
+    }
+
+    fun link(bits: Int) {
+        if (!running) return
+        if (!liveLinked(bits)) return stop("Glasses disconnected")
+        if (bits and LinkStateBits.GLASSES_WORN != 0) unworn = null
+        else if (unworn == null) {
+            unworn = now()
+            vision.stop()
+            output.flush()
+        }
+    }
+
+    fun routeChanged() {
+        if (running) {
+            if (connected) transport.duplex(output.route == LiveRoute.EARBUDS_FULL_DUPLEX)
+            if (state == LiveState.SPEAKING) needsText = true
+            render()
+        }
+    }
+
+    fun command(id: String): Boolean {
+        if (!running) return false
+        when (id) {
+            "live-end" -> stop()
+            "live-mute" -> if (state == LiveState.LISTENING || state == LiveState.SPEAKING) {
+                if (state == LiveState.SPEAKING) transport.interrupt()
+                change(LiveState.MUTED)
+                interrupt()
+            } else return false
+            "live-unmute" -> if (state == LiveState.MUTED) change(LiveState.LISTENING) else return false
+            "live-see" -> if (unworn != null || !vision.start()) {
+                render("Vision unavailable")
+                return false
+            }
+            "live-blind" -> vision.stop()
+            else -> return false
+        }
+        return true
+    }
+
+    fun choose(id: String) {
+        if (!running || !id.startsWith(LIVE_CHOICE)) return
+        val parts = id.removePrefix(LIVE_CHOICE).split(':')
+        if (parts.size != 2 || parts.first() != pendingChoice) return
+        val selected = setup?.tools?.select(parts.first(), parts.last().toIntOrNull() ?: return) ?: return
+        pendingChoice = null
+        lastSpeech = now()
+        user = selected.first
+        transport.choice(selected.second)
+    }
+
+    fun noticeClosed() { pendingChoice = null }
+
+    private fun receive(event: LiveEvent) {
+        if (!running) return
+        if (setup?.valid?.invoke() == false) return stop("Workspace access changed")
+        when (event) {
+            LiveEvent.Ready -> {
+                connected = true
+                ready()
+            }
+            LiveEvent.Failed -> stop("Live connection failed. Check key and model.")
+            LiveEvent.Interrupted -> {
+                lastSpeech = now()
+                interrupt()
+            }
+            is LiveEvent.Audio -> if (state != LiveState.MUTED && unworn == null) {
+                change(LiveState.SPEAKING)
+                if (!output.play(event.pcm)) needsText = true
+            }
+            is LiveEvent.InputItem -> inputItem = event.id
+            is LiveEvent.Transcript -> {
+                if (event.user) {
+                    val late = event.itemId?.let(pendingAnswers::remove)
+                    if (late != null) {
+                        if (event.text.isNotBlank()) {
+                            hud.completeInput(event.itemId, event.text)
+                            setup?.record?.invoke(event.text, late.first, late.second)
+                            host.publish(status)
+                        }
+                        return
+                    }
+                    if (event.itemId != null && inputItem != null && event.itemId != inputItem) return
+                    if (event.text.isNotBlank()) lastSpeech = now()
+                    user = (if (event.replace) event.text else user + event.text).take(8192)
+                } else answer = (if (event.replace) event.text else answer + event.text).take(8192)
+            }
+            is LiveEvent.Calls -> execute(event.calls)
+            is LiveEvent.Cancel -> if (event.ids.any { it in activeCalls }) toolsJob?.cancel()
+            LiveEvent.Done -> finishTurn()
+        }
+    }
+
+    private fun execute(calls: List<AssistantToolCall>) {
+        val prepared = setup ?: return
+        if (toolsJob?.isActive == true || state == LiveState.MUTED || unworn != null) {
+            transport.results(calls.map { it to liveJson("ok" to false, "code" to "unavailable") })
+            return
+        }
+        if (toolRounds++ == 0) toolsStarted = now()
+        if (toolRounds > SkillLimits.ASSISTANT_MAX_TOOL_ROUNDS ||
+            now() - toolsStarted >= SkillLimits.ASSISTANT_TURN_DEADLINE_MS
+        ) return stop("Live tool limit reached")
+        activeCalls = calls.map { it.callId }.toSet()
+        toolsJob = scope.launch {
+            try {
+                val outputs = calls.map { call ->
+                    call to prepared.tools.execute(call) { event ->
+                        if (event.choices != null) {
+                            pendingChoice = event.choices.token
+                            host.notice(hud.choices(event.choices))
+                        } else if (call.name != "start_vision" && call.name != "stop_vision") render(event.summary)
+                    }
+                }
+                ensureActive()
+                if (prepared.valid()) transport.results(outputs) else stop("Workspace access changed")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                stop("Live tool unavailable")
+            }
+        }
+    }
+
+    private fun interrupt() {
+        toolsJob?.cancel()
+        pendingChoice = null
+        inputItem = null
+        output.flush()
+        answer = ""
+        user = ""
+        hadImage = false
+        if (toolRounds > 0) {
+            toolRounds = 0
+            setup?.tools?.nextTurn()
+        }
+        if (state == LiveState.SPEAKING) change(LiveState.LISTENING)
+    }
+
+    private fun finishTurn() {
+        val text = answer.trim()
+        if (text.isNotEmpty()) {
+            val id = inputItem
+            if (user.isBlank() && id != null) {
+                if (pendingAnswers.size == 6) pendingAnswers.remove(pendingAnswers.keys.first())
+                pendingAnswers[id] = text to hadImage
+                hud.reserveInput(id)
+            } else if (user.isNotBlank()) {
+                hud.add(true, user)
+                setup?.record?.invoke(user.trim(), text, hadImage)
+            }
+            hud.add(false, text)
+            if (pendingChoice == null && (needsText || output.route == LiveRoute.NO_PRIVATE_OUTPUT ||
+                    text.length > 180 || '\n' in text)
+            ) host.notice(NexusNotice(title = "Live", body = text.take(600), ttlMs = 12_000))
+        }
+        answer = ""
+        user = ""
+        hadImage = false
+        needsText = false
+        toolRounds = 0
+        inputItem = null
+        setup?.tools?.nextTurn()
+        if (state == LiveState.SPEAKING) change(LiveState.LISTENING) else host.publish(status)
+    }
+
+    private fun change(next: LiveState) {
+        if (state == next) return
+        state = next
+        render()
+    }
+
+    private fun render(flare: String? = null) {
+        if (flare != null) {
+            flareJob?.cancel()
+            showingFlare = flare.filterNot(Char::isISOControl).trim().take(40).ifBlank { "Live" }
+            flareJob = scope.launch {
+                delay(3500)
+                showingFlare = null
+                render()
+            }
+        }
+        val model = hud.activity(status, flare)
+        val current = if (flare == null && showingFlare != null) model.copy(headline = showingFlare) else model
+        if (!host.activity(current, flare != null)) return stop("Live controls unavailable")
+        host.publish(status)
+    }
+
+    fun page(floor: Long = 0): NexusPage.Content = hud.page(status.takeIf { running }, floor)
+
+    fun stop(error: String? = null) {
+        if (!running) return
+        state = LiveState.ENDING
+        vision.stop()
+        scope.cancel()
+        transport.close()
+        output.close()
+        state = if (error == null) LiveState.IDLE else LiveState.ERROR
+        host.ended(error)
+    }
+}

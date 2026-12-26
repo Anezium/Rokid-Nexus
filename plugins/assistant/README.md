@@ -28,9 +28,37 @@ which go through the Responses API (`OpenAiResponsesAdapter`); the preset
 catalog lives in `ProviderCatalog.kt`.
 Each provider keeps its own encrypted key, model, and endpoint.
 
+**Live voice.** Tap stays the default. In *Live voice*, choose Gemini Live
+or OpenAI Realtime and supply that engine's API key. OpenAI shares the OpenAI
+provider key. A ChatGPT subscription alone does not provide Realtime API access.
+Both engines use their own fixed WebSocket endpoint, independent of the selected
+Tap provider and its base URL. The model ID can be changed per engine.
+
+With a key and the glasses connected, tap *Start Live* on the phone or
+*Go Live* on a completed Tap answer. Choosing *Live* as the voice mode makes
+Open app and the assist button start it directly. The selected engine receives
+glasses microphone audio, recent text from the current conversation when
+history is enabled, and results from tools it calls. API charges may apply.
+Completed turns follow the same conversation-history preference. Assistant
+does not save audio or Live images.
+
+Open the Live activity in the launcher to read the conversation, mute voice,
+control Vision or end the session. Earbuds allow interruption while speaking.
+On glasses speakers the microphone feed pauses during playback and briefly
+afterwards. Unverified audio routes get text replies. Muting pauses voice only.
+Vision starts off each session and shares a snapshot about every four seconds
+on request, with a CAM pin and a 30, 60 or 120 second cutoff. Turning Vision
+off in settings disables single photos in Live too. Removing the glasses for
+ten seconds, five minutes without speech, losing the link or microphone, or a
+failed connection ends Live.
+
+Live uses the existing local productivity, calendar, Workspace search and
+approved plugin tools. Operations requiring Assistant's dedicated confirmation
+screen, including sending a Relay message, remain available through Tap.
+
 **On the phone.** The Assistant page opens on the last answer, the saved
 conversations and the background tasks, then one row per group of settings: *AI
-provider*, *Answers & voice*, *Background agent*, *Memory & files*, *Notes &
+provider*, *Answers & voice*, *Live voice*, *Background agent*, *Memory & files*, *Notes &
 calendar*. A finished background task opens as a page, with its sources and
 steps folded under the report.
 

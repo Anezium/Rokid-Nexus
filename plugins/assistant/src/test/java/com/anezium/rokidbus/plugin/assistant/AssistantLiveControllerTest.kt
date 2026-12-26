@@ -1,0 +1,224 @@
+package com.anezium.rokidbus.plugin.assistant
+
+import com.anezium.rokidbus.client.plugin.NexusActivity
+import com.anezium.rokidbus.client.plugin.NexusNotice
+import com.anezium.rokidbus.client.plugin.NexusPin
+import com.anezium.rokidbus.shared.LinkStateBits
+import com.anezium.rokidbus.shared.PageBody
+import com.anezium.rokidbus.shared.skills.SkillChoice
+import com.anezium.rokidbus.shared.skills.SkillInputRequest
+import com.anezium.rokidbus.shared.skills.SkillStatus
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AssistantLiveControllerTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val linked = LinkStateBits.CXR_CONTROL_UP or LinkStateBits.SPP_DATA_UP
+    private val worn = linked or LinkStateBits.GLASSES_WORN
+
+    private inner class Session(scope: TestScope) : LiveHost, LiveSessionTransport, LiveOutput {
+        val history = AssistantThreadStore(folder.newFolder())
+        val skills = FakeSkillTransport()
+        val cards = mutableListOf<Pair<NexusActivity, Boolean>>()
+        val notices = mutableListOf<NexusNotice>()
+        var cue: NexusPin? = null
+        var sent = 0
+        var images = 0
+        var flushes = 0
+        var closes = 0
+        var ended = 0
+        var choice = ""
+        lateinit var emit: (LiveEvent) -> Unit
+        val live = AssistantLiveController(scope, this, this, this) { scope.testScheduler.currentTime }
+        override val route = LiveRoute.NO_PRIVATE_OUTPUT
+        override fun microphone() = true
+        override fun play(bytes: ByteArray) = false
+        override fun microphoneAllowed() = true
+        override fun flush() { flushes++ }
+        override fun activity(model: NexusActivity, significant: Boolean) = cards.add(model to significant)
+        override fun pin(model: NexusPin?): Boolean { cue = model; return true }
+        override fun notice(model: NexusNotice) { notices += model }
+        override fun publish(status: LiveStatus) = Unit
+        override fun ended(error: String?) { ended++ }
+        override fun cameraAllowed() = true
+        override fun seconds() = 60
+        override suspend fun capture() = byteArrayOf(1)
+        override suspend fun prepare(vision: LiveVisionController, fullDuplex: Boolean): LiveSetup {
+            val memory = AssistantSkillMemory()
+            val gateway = AssistantSkillGateway(skills).also { skills.gateway = it }
+            val tool = PluginSkillTool(skillEntry("stops"), gateway, { "test-session" }, { "test-turn" }, memory)
+            val registry = AssistantToolRegistry(liveCameraTools(vision), dynamicDefinitions = { listOf(tool) })
+            val id = history.newThreadId()
+            return LiveSetup(LiveConfig("", "", "", false, liveArray()), LiveToolAdapter(registry, memory)) { u, a, im ->
+                history.appendTurn(id, u, a, im)
+            }
+        }
+        override fun connect(config: LiveConfig, listener: (LiveEvent) -> Unit) { emit = listener }
+        override fun audio(pcm: ByteArray) { sent++ }
+        override fun image(jpeg: ByteArray) { images++ }
+        override fun choice(text: String) { choice += text }
+        override fun results(outputs: List<Pair<AssistantToolCall, JSONObject>>) = Unit
+        override fun interrupt() = Unit
+        override fun close() { closes++ }
+    }
+
+    private fun TestScope.start(): Session = Session(this).also {
+        it.live.start(worn)
+        runCurrent()
+        it.emit(LiveEvent.Ready)
+        runCurrent()
+        assertEquals(LiveState.CONNECTING, it.live.state)
+        it.live.microphoneStarted()
+        assertEquals(LiveState.LISTENING, it.live.state)
+    }
+
+    @Test fun liveActivityCameraFallbackAndConversation() = runTest {
+        val s = start()
+        val first = s.cards.last().first
+        assertEquals(LIVE_PAGE, first.destination?.pageId)
+        assertFalse(s.cards.last().second)
+        assertEquals("Listening", first.secondary)
+        assertNull(s.cue)
+        assertTrue(s.live.command("live-see"))
+        runCurrent()
+        assertEquals(1, s.images)
+        assertTrue(s.cards.last().second)
+        val flare = s.cards.last().first
+        assertNotEquals(first.eventKey, flare.eventKey)
+        assertEquals("CAM", s.cue?.title)
+        advanceTimeBy(18000)
+        runCurrent()
+        assertEquals("Listening · CAM 0:42", s.cards.last().first.secondary)
+        assertEquals(flare.eventKey, s.cards.last().first.eventKey)
+        s.emit(LiveEvent.Transcript(true, "question"))
+        s.emit(LiveEvent.Audio(ByteArray(2)))
+        s.emit(LiveEvent.Transcript(false, "answer"))
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        assertEquals("answer", s.notices.single().body)
+        val page = s.live.page(10)
+        assertTrue(page.revision > 10)
+        assertEquals(listOf("question", "answer"), (page.body as PageBody.Conversation).messages.map { it.text })
+        assertEquals(listOf("Mute", "Vision off", "End"), page.actions.map { it.label })
+        val thread = s.history.threads().single()
+        assertTrue(thread.messages.first().hadPhoto)
+        assertTrue(liveInstructions("prompt", thread.messages).contains("answer"))
+        assertTrue(s.live.command("live-end"))
+        assertNull(s.cue)
+        assertEquals(2, s.closes)
+        assertFalse(s.live.page().live)
+        s.emit(LiveEvent.Ready)
+        runCurrent()
+        assertEquals(LiveState.IDLE, s.live.state)
+    }
+
+    @Test fun delayedTranscriptionIsMatchedByItemId() = runTest {
+        val s = start()
+        s.emit(LiveEvent.InputItem("first"))
+        s.emit(LiveEvent.Transcript(false, "first answer"))
+        s.emit(LiveEvent.Done)
+        s.emit(LiveEvent.InputItem("next"))
+        s.emit(LiveEvent.Transcript(true, "first question", replace = true, itemId = "first"))
+        runCurrent()
+        assertEquals(listOf("first question", "first answer"), s.history.threads().single().messages.map { it.text })
+        val page = s.live.page().body as PageBody.Conversation
+        assertEquals("first question", page.messages.first().text)
+        s.live.stop()
+    }
+
+    @Test fun applicationsEntryPreservesExplicitOpen() {
+        val page = assistantEntryPage(14, VoiceMode.TAP)
+        assertEquals(15L, page.revision)
+        assertEquals("Open app", page.actions.single().label)
+    }
+
+    @Test fun muteBargeInAndDisconnect() = runTest {
+        val s = start()
+        s.emit(LiveEvent.Audio(ByteArray(2)))
+        runCurrent()
+        assertEquals(LiveState.SPEAKING, s.live.state)
+        s.emit(LiveEvent.Interrupted)
+        runCurrent()
+        assertEquals(1, s.flushes)
+        s.live.command("live-mute")
+        s.live.microphoneFrame(ByteArray(2))
+        assertEquals(0, s.sent)
+        assertEquals("Unmute", s.live.page().actions.first().label)
+        s.live.command("live-unmute")
+        s.live.microphoneFrame(ByteArray(2))
+        assertEquals(1, s.sent)
+        s.live.link(LinkStateBits.CXR_CONTROL_UP)
+        s.live.stop()
+        assertEquals(1, s.ended)
+        assertEquals(LiveState.ERROR, s.live.state)
+    }
+
+    @Test fun skillChoicesOnlyAcceptOneFreshAction() = runTest {
+        val s = start()
+        s.skills.handler = { request ->
+            skillResult(request, SkillStatus.NEEDS_INPUT, input = SkillInputRequest("ambiguous", "Which stop?",
+                listOf(SkillChoice("North", null, "r_NORTHNORTHNORTHNORTHNO"))))
+        }
+        s.emit(LiveEvent.Calls(listOf(AssistantToolCall("c", "sk_transit__stops", "{}"))))
+        runCurrent()
+        val chip = s.notices.single().actions.single()
+        assertEquals("North", chip.label)
+        s.live.choose("live-choice:stale:0")
+        assertTrue(s.choice.isEmpty())
+        s.live.choose(chip.id)
+        s.live.choose(chip.id)
+        assertEquals("North", JSONObject(s.choice).getString("selected"))
+        s.live.stop()
+    }
+
+    @Test fun cancellingSessionCancelsAnInFlightSkillAndCamera() = runTest {
+        val s = start()
+        s.skills.handler = { null }
+        s.live.command("live-see")
+        s.emit(LiveEvent.Calls(listOf(AssistantToolCall("c", "sk_transit__stops", "{}"))))
+        runCurrent()
+        assertEquals(1, s.skills.invocations.size)
+        s.live.stop("Microphone revoked")
+        runCurrent()
+        assertEquals(1, s.skills.cancels.size)
+        assertNull(s.cue)
+        assertEquals(LiveState.ERROR, s.live.state)
+    }
+
+    @Test fun unwornGraceIdleAndSocketFailure() = runTest {
+        val s = start()
+        s.live.link(linked)
+        advanceTimeBy(9000)
+        s.live.link(worn)
+        advanceTimeBy(2000)
+        assertEquals(0, s.ended)
+        s.live.link(linked)
+        advanceTimeBy(10000)
+        runCurrent()
+        assertEquals(1, s.ended)
+        val idle = start()
+        advanceTimeBy(300000)
+        runCurrent()
+        assertEquals(1, idle.ended)
+        val failed = start()
+        failed.emit(LiveEvent.Failed)
+        runCurrent()
+        assertEquals(LiveState.ERROR, failed.live.state)
+    }
+
+    @Test fun escalationRequiresConfiguredTapWithoutOtherChoices() {
+        assertNull(goLiveAction(VoiceMode.LIVE, true, false, "t"))
+        assertNull(goLiveAction(VoiceMode.TAP, false, false, "t"))
+        assertNull(goLiveAction(VoiceMode.TAP, true, true, "t"))
+        assertEquals("Go Live", goLiveAction(VoiceMode.TAP, true, false, "t")?.label)
+    }
+}

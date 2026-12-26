@@ -489,6 +489,10 @@ internal class AgentTaskManager(
         }
     }
 
+    fun restoreActivity() {
+        running.keys.firstOrNull()?.let(taskStore::task)?.let { publishRunningActivity(it, forceStart = true) }
+    }
+
     private fun refreshActivityOrEnd() {
         val nextTask = running.keys.firstOrNull()?.let(taskStore::task)
         if (nextTask != null) {
