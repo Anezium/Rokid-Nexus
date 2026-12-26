@@ -4442,3 +4442,22 @@ existing Binder transaction order. It introduced the raw SPP binary frame and
 moved every HTTP reply chunk, terminal marker, and error to raw binary data with
 JSON metadata. API version 3 later appended plugin registration and capability
 reporting; the full current AIDL appears in the main contract.
+
+## Vision stream v1
+
+Bit 19 (GLASSES_VISION_STREAM) in glasses features is negotiated through the phone
+hub. Absence disables streaming. The existing camera grant covers these exact routes.
+Every payload carries sessionId (1?64 ASCII letters, digits, underscore or hyphen).
+The phone authenticates the caller, replaces the session ID with a fresh transport ID,
+stamps pluginId on start and maps replies back only to the requesting binding.
+
+* /camera/vision/start requires integer intervalMs (1000?5000, SDK default 2000)
+  and maxDurationMs (15000?120000, default 60000). Both hubs reject out-of-range values
+  and independently expire the exclusive lease. /camera/vision/stop takes sessionId.
+* /camera/vision/state carries state started or stopped. Only stopped carries reason,
+  one of STOPPED, EXPIRED, BUSY, LINK_DOWN, PERMISSION_DENIED, UNSUPPORTED, REVOKED,
+  CAPTURE_FAILED, CAMERA_PREEMPTED or ERROR.
+* /camera/vision/frame carries binary JPEG over SPP (1?98304 bytes), mimeType
+  image/jpeg, increasing nonnegative integer seq, upright integer width and height
+  (1?640 each) and nonnegative integer elapsedRealtimeMs on the glasses. Frames may
+  be dropped. No replay, persistence or snapshot fallback.
