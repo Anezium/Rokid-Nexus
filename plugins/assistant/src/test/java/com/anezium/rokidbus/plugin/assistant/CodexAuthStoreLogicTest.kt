@@ -10,6 +10,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CodexAuthStoreLogicTest {
+    @Test fun liveKeysAndModelsStaySeparateAndVisionAlwaysExpires() {
+        val prefs = FakeSharedPreferences()
+        val store = CodexAuthStore(prefs, { it.reversed() }, { it.reversed() })
+        assertEquals(VoiceMode.TAP, store.voiceMode)
+        assertEquals(LiveEngine.GEMINI_LIVE, store.liveEngine)
+        assertEquals(LiveVisionPolicy.ON_REQUEST, store.liveVisionPolicy)
+        store.geminiLiveApiKey = "example"
+        assertEquals("elpmaxe", prefs.getString("gemini_live_key", null))
+        assertEquals("example", store.liveKey())
+        store.liveModel = "custom"
+        store.liveEngine = LiveEngine.OPENAI_REALTIME
+        assertEquals(LiveEngine.OPENAI_REALTIME.defaultModel, store.liveModel)
+        assertEquals(null, store.liveKey())
+        store.liveVisionAutoOffSeconds = 0
+        assertEquals(60, store.liveVisionAutoOffSeconds)
+    }
     @Test
     fun conversationSettingsHaveExpectedDefaults() {
         val store = CodexAuthStore(FakeSharedPreferences())

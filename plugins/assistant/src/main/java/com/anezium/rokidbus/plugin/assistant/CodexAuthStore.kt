@@ -31,6 +31,38 @@ class CodexAuthStore internal constructor(
 
     fun hasApiKey(): Boolean = !apiKey().isNullOrBlank()
 
+    internal var voiceMode: VoiceMode
+        get() = VoiceMode.entries.find { it.name == prefs.getString("voice_mode", null) } ?: VoiceMode.TAP
+        set(value) = prefs.edit().putString("voice_mode", value.name).apply()
+
+    internal var liveEngine: LiveEngine
+        get() = LiveEngine.entries.find { it.name == prefs.getString("live_engine", null) } ?: LiveEngine.GEMINI_LIVE
+        set(value) = prefs.edit().putString("live_engine", value.name).apply()
+
+    internal var liveVisionPolicy: LiveVisionPolicy
+        get() = LiveVisionPolicy.entries.find { it.name == prefs.getString("live_vision", null) }
+            ?: LiveVisionPolicy.ON_REQUEST
+        set(value) = prefs.edit().putString("live_vision", value.name).apply()
+
+    internal var liveVisionAutoOffSeconds: Int
+        get() = liveDuration(prefs.getInt("live_vision_seconds", 60))
+        set(value) = prefs.edit().putInt("live_vision_seconds", liveDuration(value)).apply()
+
+    internal var geminiLiveApiKey: String?
+        get() = prefs.getString("gemini_live_key", null)?.let { runCatching { decryptSecret(it) }.getOrNull() }
+        set(value) {
+            val key = value?.trim()?.takeIf(String::isNotBlank)
+            prefs.edit().putString("gemini_live_key", key?.let(encryptSecret)).apply()
+        }
+
+    internal fun liveKey(engine: LiveEngine = liveEngine): String? =
+        if (engine == LiveEngine.GEMINI_LIVE) geminiLiveApiKey else apiKey()
+
+    internal var liveModel: String
+        get() = prefs.getString("live_model.${liveEngine.name}", null)?.takeIf(String::isNotBlank)
+            ?: liveEngine.defaultModel
+        set(value) = prefs.edit().putString("live_model.${liveEngine.name}", value.trim().take(128)).apply()
+
     fun hasUsableAuth(): Boolean {
         val selected = selectedProviderId()
         return when {

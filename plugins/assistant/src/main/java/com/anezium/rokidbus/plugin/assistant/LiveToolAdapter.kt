@@ -1,0 +1,119 @@
+package com.anezium.rokidbus.plugin.assistant
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal class LiveToolEvent(val summary: String, val choices: AssistantSkillMemory.PendingChoices? = null)
+
+internal class LiveToolAdapter(
+    private val registry: AssistantToolRegistry,
+    private val memory: AssistantSkillMemory,
+    private val workspace: WorkspaceTurnAccess? = null,
+) {
+    private val features = AssistantProviderFeatures(true, true)
+    private fun phase() = registry.newExecutionPhase(features, workspace?.version, workspace)
+    private var turn = phase()
+    private val seen = mutableSetOf<String>()
+    val names get() = turn.availableDefinitions.map { it.name }
+
+    fun nextTurn() {
+        memory.endTurn()
+        turn = phase()
+    }
+
+    fun declarations(engine: LiveEngine) = JSONArray().apply {
+        turn.availableDefinitions.forEach { tool ->
+            val schema = tool.parametersSchema.toJsonObject()
+            if (engine == LiveEngine.GEMINI_LIVE) sanitizeGemini(schema)
+            put(liveJson(
+                "type" to "function".takeIf { engine == LiveEngine.OPENAI_REALTIME },
+                "name" to tool.name, "description" to tool.description, "parameters" to schema,
+            ))
+        }
+    }
+
+    suspend fun execute(call: AssistantToolCall, event: (LiveToolEvent) -> Unit): JSONObject {
+        currentCoroutineContext().ensureActive()
+        if (call.callId.length !in 1..128 || call.argumentsJson.length > 65536 ||
+            seen.size >= 1024 || !seen.add(call.callId)
+        ) return liveJson("ok" to false, "code" to TOOL_ERROR_INVALID_CALL)
+        val result = withTimeoutOrNull(20_000) { turn.execute(call) } ?: AssistantToolResult.Error("timeout")
+        currentCoroutineContext().ensureActive()
+        val output = when (result) {
+            is AssistantToolResult.Json -> JSONObject(result.text)
+            is AssistantToolResult.Error -> (result.detailsJson?.let(::JSONObject) ?: JSONObject())
+                .put("ok", false).put("code", result.code)
+            is AssistantToolResult.Image -> liveJson("ok" to false, "code" to "unsupported_image")
+        }
+        val status = output.optString("status")
+        val provider = output.optString("provider")
+        val label = output.optString("operation").ifBlank { call.name.replace('_', ' ') }
+        val summary = when {
+            status == "needs_input" -> "Choose an option"
+            status == "accepted" -> "Request sent"
+            status == "failed" || !output.optBoolean("ok", true) -> "Request failed"
+            status == "completed" -> output.optJSONObject("data")?.optString("summary").orEmpty().ifBlank { label }
+            status.isNotEmpty() -> status.replace('_', ' ')
+            else -> label
+        }
+        event(LiveToolEvent(listOf(provider, summary).filter(String::isNotBlank).joinToString(" · "),
+            if (status == "needs_input") memory.hudChoices() else null))
+        return output
+    }
+
+    fun select(token: String, index: Int): Pair<String, String>? {
+        val pending = memory.hudChoices() ?: return null
+        val label = memory.select(token, index) ?: return null
+        return label to liveJson("selected" to label, "ref" to pending.references[index]).toString()
+    }
+
+    companion object {
+        internal fun sanitizeGemini(schema: JSONObject) {
+            schema.keys().asSequence().toList().filterNot {
+                it in setOf("type", "description", "properties", "required", "items", "enum", "nullable",
+                    "minimum", "maximum", "minItems", "maxItems", "minLength", "maxLength", "format")
+            }.forEach { schema.remove(it) }
+            schema.optJSONArray("type")?.let { types ->
+                val values = List(types.length(), types::getString)
+                schema.put("type", values.firstOrNull { it != "null" } ?: "string")
+                if ("null" in values) schema.put("nullable", true)
+            }
+            schema.optJSONArray("enum")?.let { values ->
+                val strings = List(values.length()) { values.opt(it) }.filterIsInstance<String>()
+                if (strings.isEmpty()) schema.remove("enum") else schema.put("enum", JSONArray(strings))
+            }
+            schema.optJSONObject("items")?.let(::sanitizeGemini)
+            schema.optJSONObject("properties")?.let { props ->
+                props.keys().forEach { key -> props.optJSONObject(key)?.let(::sanitizeGemini) }
+            }
+        }
+    }
+}
+
+internal fun liveCameraTools(vision: LiveVisionController): List<AssistantToolDefinition> = listOf(
+    LiveCameraTool(TAKE_PHOTO_TOOL_NAME, TAKE_PHOTO_TOOL_DESCRIPTION) { vision.photo() },
+    LiveCameraTool("start_vision", "Only on explicit request, share periodic snapshots until the automatic cutoff.") {
+        vision.start()
+    },
+    LiveCameraTool("stop_vision", "Stop sharing snapshots immediately.") { vision.stop(); true },
+)
+
+private class LiveCameraTool(
+    override val name: String,
+    override val description: String,
+    private val run: suspend () -> Boolean,
+) : AssistantToolDefinition {
+    override val parametersSchema = TAKE_PHOTO_PARAMETERS_SCHEMA
+    override val sideEffecting = true
+    override val progressLabel: String? = null
+    override fun isAvailable(context: AssistantToolAvailabilityContext) = context.session.active
+    override fun validate(argumentsJson: String): AssistantToolValidation {
+        val args = JSONObject(argumentsJson)
+        return if (args.length() == 0) AssistantToolValidation.Valid(args) else AssistantToolValidation.Invalid()
+    }
+    override suspend fun execute(call: AssistantToolCall, arguments: JSONObject): AssistantToolResult =
+        if (run()) AssistantToolResult.Json("""{"ok":true}""") else AssistantToolResult.Error("camera_unavailable")
+}
