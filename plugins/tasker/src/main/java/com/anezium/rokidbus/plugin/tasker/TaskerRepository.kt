@@ -5,8 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.CancellationSignal
 import android.os.SystemClock
-import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -47,7 +47,7 @@ class TaskerRepository(private val context: Context) {
 
         val prefs = queryPrefs()
         val runPermissionGranted = hasRunTaskPermission()
-        val tasks = queryTasks()
+        val tasks = queryTasks().orEmpty().distinctBy { it.name.lowercase() }
         val message = when {
             prefs != null && !prefs.enabled -> "Tasker is disabled."
             prefs != null && !prefs.externalAccess -> "Enable Tasker external access in Tasker preferences."
@@ -89,18 +89,31 @@ class TaskerRepository(private val context: Context) {
             ?: return@withContext TaskerRunResult(taskName, false, "Tasker package disappeared.")
 
         runCatching {
-            val intent = Intent(ACTION_TASKER_TASK)
-                .setComponent(ComponentName(packageName, "$packageName.ReceiverStaticRunTasks"))
-                .putExtra(EXTRA_TASK_NAME, taskName)
-                .putExtra(EXTRA_VERSION_NUMBER, "1.1")
-                .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
-            intent.data = Uri.parse("taskerbridge://${SystemClock.elapsedRealtimeNanos()}")
-            Log.i(TAG, "Sending Tasker run broadcast for task=${taskName.take(48)}")
-            context.sendBroadcast(intent)
+            broadcast(packageName, taskName)
         }.fold(
             onSuccess = { TaskerRunResult(taskName, true, "Sent to Tasker: $taskName") },
             onFailure = { TaskerRunResult(taskName, false, it.message ?: "Tasker broadcast failed.") },
         )
+    }
+
+    internal fun skillSnapshot(signal: CancellationSignal): TaskerInventory? {
+        val packageName = taskerPackageName() ?: return null
+        if (!hasRunTaskPermission()) return null
+        val prefs = queryPrefs(signal) ?: return null
+        if (!prefs.enabled || !prefs.externalAccess) return null
+        val tasks = queryTasks(signal) ?: return null
+        if (!hasRunTaskPermission() || taskerPackageName() != packageName) return null
+        return TaskerInventory(packageName, tasks)
+    }
+
+    internal fun broadcast(packageName: String, name: String) {
+        val intent = Intent(ACTION_TASKER_TASK)
+            .setComponent(ComponentName(packageName, "$packageName.ReceiverStaticRunTasks"))
+            .putExtra(EXTRA_TASK_NAME, name)
+            .putExtra(EXTRA_VERSION_NUMBER, "1.1")
+            .addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+        intent.data = Uri.parse("taskerbridge://${SystemClock.elapsedRealtimeNanos()}")
+        context.sendBroadcast(intent)
     }
 
     private fun isTaskerInstalled(): Boolean {
@@ -108,37 +121,35 @@ class TaskerRepository(private val context: Context) {
     }
 
     private fun taskerPackageName(): String? {
-        return runCatching {
-            context.packageManager.getPackageInfoCompat(TASKER_PACKAGE)
-            TASKER_PACKAGE
-        }.getOrNull() ?: runCatching {
-            context.packageManager.getPackageInfoCompat(LEGACY_TASKER_PACKAGE)
-            LEGACY_TASKER_PACKAGE
-        }.getOrNull()
+        return listOf(TASKER_PACKAGE, LEGACY_TASKER_PACKAGE).firstOrNull {
+            runCatching { context.packageManager.isPackageEnabled(it) }.getOrDefault(false)
+        }
     }
 
     private fun hasRunTaskPermission(): Boolean {
         return ContextCompat.checkSelfPermission(context, PERMISSION_RUN_TASKS) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun queryPrefs(): TaskerPrefs? {
+    private fun queryPrefs(signal: CancellationSignal? = null): TaskerPrefs? {
         return runCatching {
-            context.contentResolver.query(TASKER_PREFS_URI, null, null, null, null)?.use { cursor ->
+            context.contentResolver.query(TASKER_PREFS_URI, null, null, null, null, signal)?.use { cursor ->
                 if (!cursor.moveToFirst()) return@use null
-                val enabled = cursor.getBooleanColumn("enabled", defaultValue = true)
+                val enabled = cursor.getBooleanColumn("enabled", defaultValue = signal == null)
                 val externalAccess = cursor.getBooleanColumn("ext_access", defaultValue = false)
                 TaskerPrefs(enabled = enabled, externalAccess = externalAccess)
             }
         }.getOrNull()
     }
 
-    private fun queryTasks(): List<TaskerTask> {
+    private fun queryTasks(signal: CancellationSignal? = null): List<TaskerTask>? {
         return runCatching {
-            context.contentResolver.query(TASKER_TASKS_URI, null, null, null, null)?.use { cursor ->
+            context.contentResolver.query(TASKER_TASKS_URI, null, null, null, null, signal)?.use { cursor ->
                 val nameCol = cursor.getColumnIndex("name")
+                if (nameCol < 0) return@use null
                 val projectCol = cursor.getColumnIndex("project_name")
-                buildList {
+                buildList<TaskerTask> {
                     while (cursor.moveToNext()) {
+                        signal?.throwIfCanceled()
                         val name = cursor.getStringOrBlank(nameCol)
                         if (name.isNotBlank()) {
                             add(
@@ -149,9 +160,9 @@ class TaskerRepository(private val context: Context) {
                             )
                         }
                     }
-                }.distinctBy { it.name.lowercase() }
-            } ?: emptyList()
-        }.getOrElse { emptyList() }
+                }
+            }
+        }.getOrNull()
     }
 
     private data class TaskerPrefs(
@@ -166,19 +177,19 @@ class TaskerRepository(private val context: Context) {
         const val PERMISSION_RUN_TASKS = "net.dinglisch.android.tasker.PERMISSION_RUN_TASKS"
         private const val EXTRA_TASK_NAME = "task_name"
         private const val EXTRA_VERSION_NUMBER = "version_number"
-        private const val TAG = "TaskerBridge-Tasker"
         private val TASKER_TASKS_URI: Uri = Uri.parse("content://net.dinglisch.android.tasker/tasks")
         private val TASKER_PREFS_URI: Uri = Uri.parse("content://net.dinglisch.android.tasker/prefs")
     }
 }
 
-private fun PackageManager.getPackageInfoCompat(packageName: String) {
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+private fun PackageManager.isPackageEnabled(packageName: String): Boolean {
+    val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
         getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
     } else {
         @Suppress("DEPRECATION")
         getPackageInfo(packageName, 0)
     }
+    return info.applicationInfo?.enabled == true
 }
 
 private fun android.database.Cursor.getStringOrBlank(index: Int): String =

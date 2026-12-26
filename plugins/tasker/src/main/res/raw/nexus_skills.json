@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "operations": [
+    {
+      "id": "list_tasks",
+      "version": 1,
+      "label": "List Tasker tasks",
+      "description": "List up to ten named Tasker tasks with project names and task references. Optionally filter by a case-insensitive substring of the task name. Requires Tasker external access and run permission.",
+      "examples": ["List my Tasker tasks"],
+      "effect": "read", "cancellable": true, "deduplicates": true,
+      "requires": [], "prerequisites": [], "data": ["text"],
+      "input": {
+        "type": "object",
+        "properties": {"query": {"type": "string", "maxLength": 128}}
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array", "maxItems": 10,
+            "items": {
+              "type": "object",
+              "properties": {
+                "task": {"type": "string", "nexusRef": "tasker_task"},
+                "name": {"type": "string", "maxLength": 128},
+                "project": {"type": "string", "maxLength": 80}
+              },
+              "required": ["task", "name"]
+            }
+          }
+        },
+        "required": ["tasks"]
+      }
+    },
+    {
+      "id": "run_task",
+      "version": 1,
+      "label": "Run a Tasker task",
+      "description": "Run an automation with all its configured effects. Supply exactly one task reference or full task name (case-insensitive). Choose a task if ambiguous. Accepted only confirms broadcast dispatch to Tasker.",
+      "examples": ["Run my Morning task"],
+      "effect": "action", "cancellable": false, "deduplicates": false,
+      "requires": [], "prerequisites": [], "data": ["text", "status"],
+      "input": {
+        "type": "object",
+        "properties": {
+          "task": {"type": "string", "nexusRef": "tasker_task"},
+          "name": {"type": "string", "minLength": 1, "maxLength": 128}
+        }
+      },
+      "output": {"type": "object", "properties": {}}
+    }
+  ]
+}
