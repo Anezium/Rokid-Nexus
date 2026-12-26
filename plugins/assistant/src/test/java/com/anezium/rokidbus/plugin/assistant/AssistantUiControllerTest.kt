@@ -410,7 +410,8 @@ class AssistantUiControllerTest {
 
             assertEquals(
                 listOf(
-                    RenderCall.UpdateNotice(
+                    RenderCall.ShowNotice(
+                        title = "Assistant",
                         body = "A".repeat(AssistantUiController.MAX_NOTICE_BODY_CHARS - 1) +
                             AssistantUiController.ELLIPSIS,
                     ),
@@ -556,8 +557,8 @@ class AssistantUiControllerTest {
                         title = AssistantUiController.NOTICE_TITLE,
                         body = "Thinkingâ€¦",
                     ),
-                    RenderCall.UpdateNotice(body = "First paragraph\nSecond paragraph"),
-                    RenderCall.UpdateNotice(body = "Searchingâ€¦"),
+                    RenderCall.ShowNotice("Assistant", "First paragraph\nSecond paragraph"),
+                    RenderCall.ShowNotice("Assistant", "Searchingâ€¦"),
                 ),
                 renderer.calls,
             )
@@ -762,7 +763,7 @@ class AssistantUiControllerTest {
 
             controller.showAnswer("Done.", legacyCardLines = listOf("Done."))
             assertTrue(controller.isEngagedNoticeEpisode)
-            assertEquals(null, renderer.noticeEngagement.last())
+            assertEquals(true, renderer.noticeEngagement.last())
 
             controller.onNoticeClosed(NexusNoticeCloseReason.USER)
             assertTrue(!controller.isEngagedNoticeEpisode)
@@ -894,9 +895,9 @@ class AssistantUiControllerTest {
             assertEquals(true, renderer.noticeEngagement.last())
             assertFalse(controller.offersTyping)
 
-            // And from then on it is ordinary updates again.
+            // The completed answer gets its own history entry.
             controller.showAnswer("An answer.", listOf("An answer."))
-            assertEquals(RenderCall.UpdateNotice("An answer."), renderer.calls.last())
+            assertEquals(RenderCall.ShowNotice("Assistant", "An answer."), renderer.calls.last())
             controller.onClose()
         }
 
@@ -1336,6 +1337,21 @@ class AssistantUiControllerTest {
             assertEquals(listOf(RenderCall.UpdateNotice("what is")), renderer.calls)
             controller.onClose()
         }
+
+    @Test fun onlyCompletedTapAnswersEnterHistory() = runTest {
+        val renderer = FakeRenderer(supportsNotice = true)
+        val controller = controller(renderer)
+        controller.onOpen()
+        controller.cancelLauncherHint()
+        controller.showTransient("Listening…")
+        controller.showTransient("Transcribing…")
+        controller.showTransient("Thinking…")
+        controller.showAnswer("Part", emptyList(), streaming = true)
+        controller.showAnswer("Full answer", emptyList())
+        assertEquals(listOf(true, false), renderer.transientShows)
+        assertEquals(RenderCall.ShowNotice("Assistant", "Full answer"), renderer.calls.last())
+        controller.onClose()
+    }
 
     @Test
     fun `the final Tap answer includes Go Live once and stays dismissed`() = runTest {
@@ -1929,9 +1945,9 @@ class AssistantUiControllerTest {
             busy = true
             controller.beginGestureFlow()
             controller.showListening(legacyForceShow = true)
-            // The answer's band turns into Listening in place; the card tier is untouched.
+            // Listening gets a transient instance over the same holder.
             assertEquals(
-                listOf(RenderCall.UpdateNotice(AssistantUiController.LISTENING_BODY)),
+                listOf(RenderCall.ShowNotice("Assistant", AssistantUiController.LISTENING_BODY)),
                 renderer.calls,
             )
             // It comes to nothing: its error band closes and the session goes with it.
@@ -2575,6 +2591,7 @@ class AssistantUiControllerTest {
         /** Kept beside [calls] so the existing call assertions stay about bodies alone. */
         val updateTtls = mutableListOf<Long?>()
         val showTtls = mutableListOf<Long?>()
+        val transientShows = mutableListOf<Boolean>()
         val noticeEngagement = mutableListOf<Boolean?>()
 
         /** Per show or update; an update's empty row means the key was left out. */
@@ -2589,6 +2606,7 @@ class AssistantUiControllerTest {
         override fun showNotice(notice: NexusNotice): NexusSdkResult {
             calls += RenderCall.ShowNotice(notice.title, notice.body, notice.lines)
             showTtls += notice.ttlMs
+            transientShows += notice.transient
             noticeEngagement += notice.interactive
             noticeActions += notice.actions
             noticeFooters += notice.footer
@@ -2635,6 +2653,7 @@ class AssistantUiControllerTest {
             updateTtls.clear()
             showTtls.clear()
             noticeBackdrops.clear()
+            transientShows.clear()
             noticeEngagement.clear()
             noticeActions.clear()
             noticeFooters.clear()

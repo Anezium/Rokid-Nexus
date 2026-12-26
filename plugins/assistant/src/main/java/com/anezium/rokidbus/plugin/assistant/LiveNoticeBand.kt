@@ -113,7 +113,7 @@ internal class LiveNoticeBand(
         pacer.dropWaiting()
         phase = Phase.CHOICE
         shownAt = now()
-        current = model.copy(footer = cue().ifEmpty { null })
+        current = model.copy(transient = true, footer = cue().ifEmpty { null })
         sent(show(current!!))
     }
 
@@ -207,7 +207,7 @@ internal class LiveNoticeBand(
         // Interactive is what makes the glasses hold their display, which otherwise sleeps after
         // five seconds: a hands-free turn has no key press to light it.
         val next = NexusNotice(title = titled(label), body = body, footer = footer.ifEmpty { null },
-            interactive = true, ttlMs = ttlMs)
+            interactive = true, ttlMs = ttlMs, transient = phase != Phase.MESSAGE)
         current = next
         if (dismissed || replaced && !complete) return
         val since = shownAt
