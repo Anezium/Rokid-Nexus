@@ -310,6 +310,10 @@ object GlassesHub {
     }
 
     fun onRemoteEnvelope(envelope: BusEnvelope) {
+        if (envelope.path.startsWith("/camera/vision/")) {
+            appContext?.let { VisionStreamController.receive(it, envelope) }
+            return
+        }
         if (envelope.path == com.anezium.rokidbus.shared.GlassesRepairHotspotContract.PATH) {
             SelfArmHotspotRecovery.onEnvelope(envelope)
             return
@@ -816,6 +820,7 @@ object GlassesHub {
                 BusCapabilityBits.GLASSES_FILES_HOTSPOT or
                 BusCapabilityBits.LAUNCHER_INTERACTIVE or
                 BusCapabilityBits.RENDERED_MAP or
+                BusCapabilityBits.GLASSES_VISION_STREAM or
                 BusCapabilityBits.GLASSES_AUDIO_RELAY or
                 (if (ttsAvailable) BusCapabilityBits.TTS else 0),
             imageSurfaceVersion = ImageSurfaceContract.VERSION,
@@ -864,6 +869,7 @@ object GlassesHub {
     }
 
     private fun routeLocal(envelope: BusEnvelope, senderUid: Int) {
+        if (envelope.path.startsWith("/camera/vision/")) return
         if (SppKeyProvisioning.isReserved(envelope.path)) return
         if (GlassesFilesContract.isFilesPath(envelope.path)) {
             // Explorer traffic only ever comes from the phone hub over the transport.
@@ -1394,6 +1400,8 @@ object GlassesHub {
         return if (bytes.size > BusConstants.CXR_CONTROL_MAX_BYTES) "NO_DATA_PLANE" else "NO_LINK"
     }
 
+    internal fun visionLinkUp() = cxrUp && SppServerManager.isConnected()
+
     private fun linkState(): Int {
         var state = 0
         if (cxrUp) state = state or LinkStateBits.CXR_CONTROL_UP
@@ -1404,6 +1412,7 @@ object GlassesHub {
 
     private fun notifyLinkState() {
         val state = linkState()
+        if (!visionLinkUp()) VisionStreamController.linkDown()
         GlassesFilesService.onLinkStateChanged(state and LinkStateBits.SPP_DATA_UP != 0)
         if (state == 0) filesHotspotBatch?.let(::releaseFilesHotspot)
         registrations.forEach { registration ->

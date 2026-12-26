@@ -89,6 +89,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
 
     override fun onResume() {
         super.onResume()
+        VisionStreamController.cameraActive(true)
         resumed = true
         hideSystemUi()
         refreshAvailability()
@@ -97,6 +98,7 @@ class CameraActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onPause() {
         resumed = false
         deactivateCameraSession(sendClosed = true)
+        VisionStreamController.cameraActive(false)
         super.onPause()
     }
 

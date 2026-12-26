@@ -46,6 +46,7 @@ object PinOverlayRenderer {
 
     fun onServiceDestroyed(service: AccessibilityService) {
         if (this.service !== service) return
+        VisionStreamController.cueLost()
         unsubscribe?.invoke()
         unsubscribe = null
         insetUnsubscribe?.invoke()
@@ -56,6 +57,8 @@ object PinOverlayRenderer {
         this.service = null
         windowManager = null
     }
+
+    internal fun cueVisible() = root?.isShown == true
 
     fun ensureOnTop() {
         val manager = windowManager ?: return
@@ -109,7 +112,7 @@ object PinOverlayRenderer {
     private fun yieldToBand() {
         val corner = position ?: return
         updatePosition()
-        root?.visibility = if (HudTopBand.pinYields(corner)) View.INVISIBLE else View.VISIBLE
+        root?.visibility = if (!PinController.visionActive && HudTopBand.pinYields(corner)) View.INVISIBLE else View.VISIBLE
     }
 
     private fun hide() {

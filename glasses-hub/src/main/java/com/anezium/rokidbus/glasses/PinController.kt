@@ -30,6 +30,8 @@ internal class PinStateMachine {
 
     fun activePin(): NexusPinSurface? = active
 
+    fun clearCue() { active = null }
+
     fun show(
         surfaceId: String,
         seq: Long,
@@ -83,11 +85,30 @@ internal object PinController {
      * The held pin unless the user keeps its owner off the glasses. It stays held, with its own
      * TTL, so letting the owner back shows it again at once.
      */
-    fun presentablePin(): NexusPinSurface? =
-        state.activePin()?.takeUnless { ActivityController.keptOffGlasses(ownerOf(it)) }
+    fun presentablePin(): NexusPinSurface? {
+        val pin = state.activePin()?.takeUnless { ActivityController.keptOffGlasses(ownerOf(it)) }
+        return if (visionActive) cameraPin(pin) else pin
+    }
+
+    var visionActive = false
+        private set
+
+    fun vision(active: Boolean) {
+        // A lost link can strand the plugin's matching cue until its TTL.
+        if (visionActive && !active) {
+            state.activePin()?.takeIf {
+                it.content.lines.isEmpty() && it.content.title in setOf("CAM", "MIC · CAM")
+            }?.let {
+                state.clearCue()
+                cancelExpiry()
+            }
+        }
+        visionActive = active
+        notifyChanged()
+    }
 
     fun visiblePin(): NexusPinSurface? =
-        presentablePin().takeUnless { cameraOverlayActive }
+        presentablePin().takeUnless { cameraOverlayActive && !visionActive }
 
     fun observe(listener: (NexusPinSurface?) -> Unit): () -> Unit {
         listeners += listener
