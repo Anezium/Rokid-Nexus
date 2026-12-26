@@ -10,7 +10,7 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import com.anezium.rokidbus.plugin.media.MediaPauseOutcome
+import com.anezium.rokidbus.plugin.media.MediaTransportOutcome
 import com.anezium.rokidbus.plugin.media.MediaSkillAccess
 import com.anezium.rokidbus.plugin.media.MediaSkillSession
 import com.anezium.rokidbus.plugin.media.MediaSkills
@@ -51,51 +51,79 @@ internal class AndroidMediaSkillAccess(context: Context) : MediaSkillAccess {
         }
     }
 
-    override fun pause(reference: String, remainingMs: () -> Long, cancelled: () -> Boolean): MediaPauseOutcome {
-        val token = references.token(reference) ?: return MediaPauseOutcome.STALE
-        val result = AtomicReference<MediaPauseOutcome?>()
+    override fun transport(operation: String, reference: String, remainingMs: () -> Long, cancelled: () -> Boolean): MediaTransportOutcome {
+        val token = references.token(reference) ?: return MediaTransportOutcome.STALE
+        val result = AtomicReference<MediaTransportOutcome?>()
         val dispatch = AtomicReference(Dispatch.READY)
         val sentAt = AtomicLong(0L)
         val done = CountDownLatch(1)
         var controller: MediaController? = null
+        val targetState = when (operation) {
+            MediaSkills.PAUSE -> PlaybackState.STATE_PAUSED
+            MediaSkills.RESUME -> PlaybackState.STATE_PLAYING
+            else -> null
+        }
+        var originalQueueId: Long? = null
+        var originalTrack: Track? = null
         val callback = object : MediaController.Callback() {
+            private fun confirm() {
+                result.compareAndSet(null, MediaTransportOutcome.CONFIRMED)
+                done.countDown()
+            }
+
             override fun onPlaybackStateChanged(state: PlaybackState?) {
-                if (dispatch.get().sent && state?.state == PlaybackState.STATE_PAUSED) {
-                    result.compareAndSet(null, MediaPauseOutcome.PAUSED)
-                    done.countDown()
-                } else if (dispatch.get() == Dispatch.SENT && state?.state == PlaybackState.STATE_STOPPED) {
-                    result.compareAndSet(null, MediaPauseOutcome.ACCEPTED)
+                if (dispatch.get() != Dispatch.SENT || state == null) return
+                if (state.state == targetState) confirm()
+                else if (targetState == null && originalQueueId != null &&
+                    state.activeQueueItemId != MediaSession.QueueItem.UNKNOWN_ID.toLong() &&
+                    state.activeQueueItemId != originalQueueId) confirm()
+                else if (operation == MediaSkills.PAUSE && state.state == PlaybackState.STATE_STOPPED) {
+                    result.compareAndSet(null, MediaTransportOutcome.ACCEPTED)
                     done.countDown()
                 }
             }
+
+            override fun onMetadataChanged(metadata: MediaMetadata?) {
+                if (dispatch.get() == Dispatch.SENT && originalTrack?.changedTo(track(metadata)) == true) confirm()
+            }
+
             override fun onSessionDestroyed() {
                 result.compareAndSet(null, if (dispatch.get().sent)
-                    MediaPauseOutcome.UNKNOWN else MediaPauseOutcome.STALE)
+                    MediaTransportOutcome.UNKNOWN else MediaTransportOutcome.STALE)
                 done.countDown()
             }
         }
         val start = Runnable {
             try {
                 when {
-                    cancelled() || remainingMs() <= DEADLINE_MARGIN_MS -> result.set(MediaPauseOutcome.DEADLINE)
-                    !hasAccess() -> result.set(MediaPauseOutcome.SETUP_REQUIRED)
+                    cancelled() || remainingMs() <= DEADLINE_MARGIN_MS -> result.set(MediaTransportOutcome.DEADLINE)
+                    !hasAccess() -> result.set(MediaTransportOutcome.SETUP_REQUIRED)
                     else -> {
                         controller = controllers().find { it.sessionToken == token }
                         val target = controller
-                        if (target == null) result.set(MediaPauseOutcome.STALE)
+                        if (target == null) result.set(MediaTransportOutcome.STALE)
                         else {
                             target.registerCallback(callback, main)
                             val current = target.playbackState
+                            if (targetState == null) {
+                                originalQueueId = current?.activeQueueItemId?.takeUnless { it == MediaSession.QueueItem.UNKNOWN_ID.toLong() }
+                                originalTrack = track(target.metadata)
+                            }
                             when {
-                                current?.state == PlaybackState.STATE_PAUSED -> result.set(MediaPauseOutcome.ALREADY_PAUSED)
-                                current == null || current.actions and PAUSE_ACTIONS == 0L ->
-                                    result.set(MediaPauseOutcome.UNSUPPORTED)
-                                !hasAccess() -> result.set(MediaPauseOutcome.SETUP_REQUIRED)
-                                controllers().none { it.sessionToken == token } -> result.set(MediaPauseOutcome.STALE)
-                                cancelled() || remainingMs() <= DEADLINE_MARGIN_MS -> result.set(MediaPauseOutcome.DEADLINE)
+                                targetState != null && current?.state == targetState -> result.set(MediaTransportOutcome.ALREADY_AT_TARGET)
+                                current == null || !supports(operation, current.actions) ->
+                                    result.set(MediaTransportOutcome.UNSUPPORTED)
+                                !hasAccess() -> result.set(MediaTransportOutcome.SETUP_REQUIRED)
+                                controllers().none { it.sessionToken == token } -> result.set(MediaTransportOutcome.STALE)
+                                cancelled() || remainingMs() <= DEADLINE_MARGIN_MS -> result.set(MediaTransportOutcome.DEADLINE)
                                 else -> {
                                     if (dispatch.compareAndSet(Dispatch.READY, Dispatch.SENDING)) {
-                                        target.transportControls.pause()
+                                        when (operation) {
+                                            MediaSkills.PAUSE -> target.transportControls.pause()
+                                            MediaSkills.RESUME -> target.transportControls.play()
+                                            MediaSkills.NEXT -> target.transportControls.skipToNext()
+                                            MediaSkills.PREVIOUS -> target.transportControls.skipToPrevious()
+                                        }
                                         sentAt.set(SystemClock.elapsedRealtime())
                                         dispatch.set(Dispatch.SENT)
                                     }
@@ -106,7 +134,7 @@ internal class AndroidMediaSkillAccess(context: Context) : MediaSkillAccess {
                 }
             } catch (_: Exception) {
                 result.set(if (dispatch.get().sent)
-                    MediaPauseOutcome.UNKNOWN else MediaPauseOutcome.SETUP_REQUIRED)
+                    MediaTransportOutcome.UNKNOWN else MediaTransportOutcome.SETUP_REQUIRED)
             }
             if (result.get() != null) done.countDown()
         }
@@ -127,9 +155,9 @@ internal class AndroidMediaSkillAccess(context: Context) : MediaSkillAccess {
             main.post { controller?.unregisterCallback(callback) }
         }
         return result.get() ?: when (dispatch.get()) {
-            Dispatch.SENT -> MediaPauseOutcome.ACCEPTED
-            Dispatch.SENDING -> MediaPauseOutcome.UNKNOWN
-            else -> MediaPauseOutcome.DEADLINE
+            Dispatch.SENT -> MediaTransportOutcome.ACCEPTED
+            Dispatch.SENDING -> MediaTransportOutcome.UNKNOWN
+            else -> MediaTransportOutcome.DEADLINE
         }
     }
 
@@ -140,12 +168,35 @@ internal class AndroidMediaSkillAccess(context: Context) : MediaSkillAccess {
 
     private fun state(playback: PlaybackState?): String = MediaSkills.stateOf(MediaPlayback.phaseOf(playback?.state))
 
-    private companion object {
+    private fun track(metadata: MediaMetadata?) = Track(
+        metadata?.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)?.takeIf(String::isNotBlank),
+        metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf(String::isNotBlank)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.takeIf(String::isNotBlank),
+    )
+
+    internal data class Track(val id: String?, val title: String?) {
+        fun changedTo(other: Track): Boolean = when {
+            id != null && other.id != null -> id != other.id
+            else -> title != null && other.title != null && title != other.title
+        }
+    }
+
+    companion object {
+        fun supports(operation: String, actions: Long): Boolean {
+            val mask = when (operation) {
+                MediaSkills.PAUSE -> PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE
+                MediaSkills.RESUME -> PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE
+                MediaSkills.NEXT -> PlaybackState.ACTION_SKIP_TO_NEXT
+                MediaSkills.PREVIOUS -> PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                else -> return false
+            }
+            return actions and mask != 0L
+        }
+
         // A headless skill lease destroys its Service after each call; refs live until process death.
-        val references = MediaSkillReferences<MediaSession.Token>()
+        private val references = MediaSkillReferences<MediaSession.Token>()
         const val DEADLINE_MARGIN_MS = 250L
         const val CONFIRMATION_MS = 2_500L
-        const val PAUSE_ACTIONS = PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE
     }
 
     private enum class Dispatch(val sent: Boolean) { READY(false), SENDING(true), SENT(true), ABORTED(false) }

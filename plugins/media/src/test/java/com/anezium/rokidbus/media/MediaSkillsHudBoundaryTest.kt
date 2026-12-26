@@ -9,7 +9,7 @@ import com.anezium.rokidbus.media.session.MediaDeckControlOutcome
 import com.anezium.rokidbus.media.session.MediaDeckState
 import com.anezium.rokidbus.media.session.MediaDeckSubscriber
 import com.anezium.rokidbus.media.session.observed
-import com.anezium.rokidbus.plugin.media.MediaPauseOutcome
+import com.anezium.rokidbus.plugin.media.MediaTransportOutcome
 import com.anezium.rokidbus.plugin.media.MediaSkillAccess
 import com.anezium.rokidbus.plugin.media.MediaSkillOutcome
 import com.anezium.rokidbus.plugin.media.MediaSkillSession
@@ -74,11 +74,11 @@ class MediaSkillsHudBoundaryTest {
 
         override fun sessions(includeMetadata: Boolean): List<MediaSkillSession> = available
 
-        override fun pause(reference: String, remainingMs: () -> Long, cancelled: () -> Boolean): MediaPauseOutcome {
+        override fun transport(operation: String, reference: String, remainingMs: () -> Long, cancelled: () -> Boolean): MediaTransportOutcome {
             // Like the Android access: only the exact reference, still among the live players.
-            if (destroyedBeforePause || available.none { it.reference == reference }) return MediaPauseOutcome.STALE
+            if (destroyedBeforePause || available.none { it.reference == reference }) return MediaTransportOutcome.STALE
             paused += reference
-            return MediaPauseOutcome.PAUSED
+            return MediaTransportOutcome.CONFIRMED
         }
     }
 
@@ -169,6 +169,11 @@ class MediaSkillsHudBoundaryTest {
         assertTrue(run(MediaSkills.NOW_PLAYING, session = "ref-other") is MediaSkillOutcome.Completed)
         assertTrue(run(MediaSkills.PAUSE, session = "ref-other") is MediaSkillOutcome.Completed)
 
+        for (operation in listOf(MediaSkills.RESUME, MediaSkills.NEXT, MediaSkills.PREVIOUS)) {
+            assertTrue(run(operation, "ref-other") is MediaSkillOutcome.Completed)
+            assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.STALE_REFERENCE), run(operation, "lost"))
+        }
+        assertTrue(fake.monitor.sent.isEmpty())
         assertEquals(before, hud(publisher))
         assertFalse(hub.isMonitoring)
         assertEquals(0, fake.monitor.starts)

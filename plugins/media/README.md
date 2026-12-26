@@ -98,12 +98,16 @@ must not be included in production logs.
 
 ## Assistant operations
 
-On hubs advertising Skills v1, separately approved `get_now_playing` and `pause`
-operations work without opening the media HUD. Notification access is required.
+On hubs advertising Skills v1, separately approved `get_now_playing`, `pause`,
+`resume`, `next` and `previous` operations work without opening the media HUD. Notification access is required.
 Reads return metadata for a unique playing session or bounded player choices.
 Pause can run with its control operation alone and returns no title or artist.
 It sends explicit pause to the exact session, observes its playback callback, and
 reports accepted if dispatch was confirmed but the paused state was not observed.
+Resume explicitly plays the unique paused or stopped player and reports whether
+it was already playing. Next and previous prefer the unique playing session and
+confirm a change by queue item, media ID or title. Unconfirmed commands return
+accepted. No transport returns track metadata or toggles playback.
 Several possible players require a choice; a destroyed reference is never
 redirected. References are bounded, expire after ten idle minutes, and become
 invalid when the provider process restarts. Skill calls fetch no artwork and

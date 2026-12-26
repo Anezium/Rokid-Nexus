@@ -1,5 +1,8 @@
 package com.anezium.rokidbus.plugin.media
 
+import android.media.session.PlaybackState
+import com.anezium.rokidbus.media.session.AndroidMediaSkillAccess
+import com.anezium.rokidbus.media.session.AndroidMediaSkillAccess.Track
 import com.anezium.rokidbus.shared.skills.SkillCatalogParseResult
 import com.anezium.rokidbus.shared.skills.SkillCatalogParser
 import com.anezium.rokidbus.shared.skills.SkillErrorCodes
@@ -16,18 +19,20 @@ class MediaSkillsTest {
         var enabled = true
         var available = listOf(MediaSkillSession("session-1", "Player A", "playing", "Private title", "Private artist"))
         var metadataRead = false
-        var pauseResult = MediaPauseOutcome.PAUSED
+        var transportResult = MediaTransportOutcome.CONFIRMED
         var readFailure: Exception? = null
-        val paused = mutableListOf<String>()
+        val commands = mutableListOf<String>()
+        val targets = mutableListOf<String>()
         override fun hasAccess() = enabled
         override fun sessions(includeMetadata: Boolean): List<MediaSkillSession> {
             readFailure?.let { throw it }
             metadataRead = includeMetadata
             return available
         }
-        override fun pause(reference: String, remainingMs: () -> Long, cancelled: () -> Boolean): MediaPauseOutcome {
-            paused += reference
-            return pauseResult
+        override fun transport(operation: String, reference: String, remainingMs: () -> Long, cancelled: () -> Boolean): MediaTransportOutcome {
+            commands += operation
+            targets += reference
+            return transportResult
         }
     }
     private val access = Access()
@@ -47,14 +52,14 @@ class MediaSkillsTest {
         assertEquals("Private title", result.getString("title"))
         assertEquals("session-1", result.getJSONObject("focus").getString("session"))
         assertTrue(access.metadataRead)
-        assertTrue(access.paused.isEmpty())
+        assertTrue(access.targets.isEmpty())
     }
 
     @Test fun `pause without metadata permission reads no metadata and returns none`() {
         val result = data(MediaSkills.PAUSE)
         assertFalse(access.metadataRead)
         assertFalse(result.toString().contains("Private"))
-        assertEquals(listOf("session-1"), access.paused)
+        assertEquals(listOf("session-1"), access.targets)
         assertFalse(result.getBoolean("already_paused"))
     }
 
@@ -64,39 +69,39 @@ class MediaSkillsTest {
         assertEquals(listOf("Player A", "Player B"), choice.choices.map { it.label })
         assertEquals(listOf("session-1", "session-2"), choice.choices.map { it.reference.value })
         assertFalse(choice.toString().contains("private", true))
-        assertTrue(access.paused.isEmpty())
+        assertTrue(access.targets.isEmpty())
         assertTrue(run(MediaSkills.NOW_PLAYING) is MediaSkillOutcome.Choice)
     }
 
     @Test fun `a selected player is used exactly even if another player is playing`() {
         access.available += MediaSkillSession("session-2", "Player B", "paused")
-        access.pauseResult = MediaPauseOutcome.ALREADY_PAUSED
+        access.transportResult = MediaTransportOutcome.ALREADY_AT_TARGET
         val result = data(MediaSkills.PAUSE, JSONObject().put("session", "session-2"))
         assertTrue(result.getBoolean("already_paused"))
-        assertEquals(listOf("session-2"), access.paused)
+        assertEquals(listOf("session-2"), access.targets)
     }
 
     @Test fun `a destroyed or unknown ref is never redirected to the remaining player`() {
         assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.STALE_REFERENCE),
             run(MediaSkills.PAUSE, JSONObject().put("session", "destroyed")))
-        assertTrue(access.paused.isEmpty())
+        assertTrue(access.targets.isEmpty())
     }
 
     @Test fun `missing access fails before reading sessions or sending pause`() {
         access.enabled = false
         assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.SETUP_REQUIRED), run(MediaSkills.PAUSE))
         assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.SETUP_REQUIRED), run(MediaSkills.NOW_PLAYING))
-        assertTrue(access.paused.isEmpty())
+        assertTrue(access.targets.isEmpty())
     }
 
     @Test fun `sent but unconfirmed and lost confirmation never claim completed`() {
-        access.pauseResult = MediaPauseOutcome.ACCEPTED
+        access.transportResult = MediaTransportOutcome.ACCEPTED
         assertEquals(MediaSkillOutcome.Accepted, run(MediaSkills.PAUSE))
-        access.pauseResult = MediaPauseOutcome.UNKNOWN
+        access.transportResult = MediaTransportOutcome.UNKNOWN
         assertEquals(MediaSkillOutcome.Unknown, run(MediaSkills.PAUSE))
-        access.pauseResult = MediaPauseOutcome.STALE
+        access.transportResult = MediaTransportOutcome.STALE
         assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.STALE_REFERENCE), run(MediaSkills.PAUSE))
-        access.pauseResult = MediaPauseOutcome.UNSUPPORTED
+        access.transportResult = MediaTransportOutcome.UNSUPPORTED
         assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.UNSUPPORTED_OPERATION), run(MediaSkills.PAUSE))
     }
 
@@ -111,7 +116,7 @@ class MediaSkillsTest {
     @Test fun `only a unique playing session is selected when paused players also exist`() {
         access.available += MediaSkillSession("session-2", "Player B", "paused")
         data(MediaSkills.PAUSE)
-        assertEquals(listOf("session-1"), access.paused)
+        assertEquals(listOf("session-1"), access.targets)
     }
 
     @Test fun `an expired or cancelled call cannot dispatch`() {
@@ -119,7 +124,7 @@ class MediaSkillsTest {
             skills.run(MediaSkills.PAUSE, JSONObject(), { 0 }, { false }))
         assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.DEADLINE_EXCEEDED),
             skills.run(MediaSkills.PAUSE, JSONObject(), { 10_000 }, { true }))
-        assertTrue(access.paused.isEmpty())
+        assertTrue(access.targets.isEmpty())
     }
 
     @Test fun `long blank and duplicate player labels remain selectable within contract limits`() {
@@ -131,13 +136,13 @@ class MediaSkillsTest {
         val choice = run(MediaSkills.PAUSE) as MediaSkillOutcome.Choice
         assertTrue(choice.choices.all { it.label.isNotBlank() && it.label.length <= SkillLimits.MAX_CHOICE_LABEL_CHARS })
         assertEquals(3, choice.choices.map { it.label }.distinct().size)
-        assertTrue(access.paused.isEmpty())
+        assertTrue(access.targets.isEmpty())
     }
 
     @Test fun `too many playing sessions fail without hiding an ambiguous target`() {
         access.available = (1..9).map { MediaSkillSession("ref-$it", "Player $it", "playing") }
         assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.UNAVAILABLE), run(MediaSkills.PAUSE))
-        assertTrue(access.paused.isEmpty())
+        assertTrue(access.targets.isEmpty())
     }
 
     @Test fun `exceptions while selecting a target are known failures before dispatch`() {
@@ -145,12 +150,66 @@ class MediaSkillsTest {
         assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.SETUP_REQUIRED), run(MediaSkills.PAUSE))
         access.readFailure = IllegalStateException("too many sessions")
         assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.UNAVAILABLE), run(MediaSkills.PAUSE))
-        assertTrue(access.paused.isEmpty())
+        assertTrue(access.targets.isEmpty())
     }
 
     @Test fun `paused players alone mean nothing is playing without asking for a choice`() {
         access.available = listOf(MediaSkillSession("one", "Player A", "paused"), MediaSkillSession("two", "Player B", "paused"))
         assertEquals("no_session", data(MediaSkills.NOW_PLAYING).getString("state"))
         assertTrue(run(MediaSkills.PAUSE) is MediaSkillOutcome.Choice)
+    }
+
+    @Test fun `resume prefers a paused or stopped player and reports already playing`() {
+        access.available += MediaSkillSession("idle", "Player B", "stopped")
+        assertFalse(data("resume").getBoolean("already_playing"))
+        access.transportResult = MediaTransportOutcome.ALREADY_AT_TARGET
+        assertTrue(data("resume", JSONObject().put("session", "session-1")).getBoolean("already_playing"))
+        assertEquals(listOf("idle", "session-1"), access.targets)
+        access.available += MediaSkillSession("paused", "Player C", "paused")
+        assertEquals(2, (run("resume") as MediaSkillOutcome.Choice).choices.size)
+    }
+
+    @Test fun `skips prefer playing and require a choice for multiple idle players`() {
+        access.available += MediaSkillSession("idle", "Player B", "paused")
+        for (command in listOf("next", "previous")) {
+            assertEquals("session-1", data(command).getString("session"))
+        }
+        assertEquals(listOf("next", "previous"), access.commands)
+        access.available = access.available.map { it.copy(state = "paused") }
+        assertTrue(run("next") is MediaSkillOutcome.Choice)
+        assertTrue(run("previous") is MediaSkillOutcome.Choice)
+        access.available = access.available.takeLast(1)
+        assertEquals("idle", data("previous").getString("session"))
+    }
+
+    @Test fun `new transports never retarget or claim unobserved completion`() {
+        for (op in listOf("resume", "next", "previous")) {
+            val before = access.commands.size
+            assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.STALE_REFERENCE), run(op, JSONObject().put("session", "lost")))
+            for (cancel in listOf(false, true)) {
+                assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.DEADLINE_EXCEEDED),
+                    skills.run(op, JSONObject(), { if (cancel) 5000 else 0 }, { cancel }))
+            }
+            assertEquals(before, access.commands.size)
+            access.transportResult = MediaTransportOutcome.UNSUPPORTED
+            assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.UNSUPPORTED_OPERATION), run(op))
+            access.transportResult = MediaTransportOutcome.ACCEPTED
+            assertEquals(MediaSkillOutcome.Accepted, run(op))
+            assertFalse(access.metadataRead)
+        }
+    }
+
+    @Test fun `only advertised actions and observable track changes count`() {
+        assertTrue(AndroidMediaSkillAccess.supports("resume", PlaybackState.ACTION_PLAY))
+        assertTrue(AndroidMediaSkillAccess.supports("resume", PlaybackState.ACTION_PLAY_PAUSE))
+        assertFalse(AndroidMediaSkillAccess.supports("resume", PlaybackState.ACTION_PAUSE))
+        assertTrue(AndroidMediaSkillAccess.supports("next", PlaybackState.ACTION_SKIP_TO_NEXT))
+        assertTrue(AndroidMediaSkillAccess.supports("previous", PlaybackState.ACTION_SKIP_TO_PREVIOUS))
+        assertFalse(AndroidMediaSkillAccess.supports("previous", PlaybackState.ACTION_SKIP_TO_NEXT))
+        assertFalse(AndroidMediaSkillAccess.supports("next", PlaybackState.ACTION_PLAY_PAUSE))
+        assertFalse(Track("1", "Song").changedTo(Track("1", "Updated")))
+        assertFalse(Track(null, null).changedTo(Track("1", "Song")))
+        assertTrue(Track("1", "Song").changedTo(Track("2", "Song")))
+        assertTrue(Track(null, "One").changedTo(Track(null, "Two")))
     }
 }

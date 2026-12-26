@@ -68,6 +68,71 @@
         },
         "required": ["state", "already_paused", "session", "focus"]
       }
+    },
+    {
+      "id": "resume",
+      "version": 1,
+      "label": "Resume playback",
+      "description": "Play the selected session or the unique paused or stopped player. Completed means playing was observed. Asks which player when ambiguous. Accepted means sent without confirmation.",
+      "examples": ["Resume playback"],
+      "effect": "action", "cancellable": false, "deduplicates": true,
+      "requires": [], "prerequisites": ["notification_access"],
+      "data": ["playback_state", "status"],
+      "input": {
+        "type": "object",
+        "properties": {"session": {"type": "string", "nexusRef": "media_session"}}
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "session": {"type": "string", "nexusRef": "media_session"},
+          "state": {"type": "string", "enum": ["playing"]},
+          "already_playing": {"type": "boolean"}
+        },
+        "required": ["session", "state", "already_playing"]
+      }
+    },
+    {
+      "id": "next",
+      "version": 1,
+      "label": "Next track",
+      "description": "Skip to the next track. Uses the selected player, the unique playing player or the only session. Completed means a track change was observed. Asks which player when ambiguous. Accepted means sent without confirmation.",
+      "examples": ["Next track"],
+      "effect": "action", "cancellable": false, "deduplicates": false,
+      "requires": [], "prerequisites": ["notification_access"],
+      "data": ["playback_state", "status"],
+      "input": {
+        "type": "object",
+        "properties": {"session": {"type": "string", "nexusRef": "media_session"}}
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "session": {"type": "string", "nexusRef": "media_session"}
+        },
+        "required": ["session"]
+      }
+    },
+    {
+      "id": "previous",
+      "version": 1,
+      "label": "Previous track",
+      "description": "Skip to the previous track. Uses the selected player, the unique playing player or the only session. Completed means a track change was observed. Asks which player when ambiguous. Accepted means sent without confirmation.",
+      "examples": ["Previous track"],
+      "effect": "action", "cancellable": false, "deduplicates": false,
+      "requires": [], "prerequisites": ["notification_access"],
+      "data": ["playback_state", "status"],
+      "input": {
+        "type": "object",
+        "properties": {"session": {"type": "string", "nexusRef": "media_session"}}
+      },
+      "output": {
+        "type": "object",
+        "properties": {
+          "session": {"type": "string", "nexusRef": "media_session"}
+        },
+        "required": ["session"]
+      }
     }
   ]
 }
