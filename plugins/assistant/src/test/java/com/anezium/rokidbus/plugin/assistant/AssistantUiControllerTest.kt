@@ -1338,6 +1338,22 @@ class AssistantUiControllerTest {
         }
 
     @Test
+    fun `the final Tap answer includes Go Live once and stays dismissed`() = runTest {
+        val renderer = FakeRenderer(supportsNotice = true)
+        val controller = controller(renderer)
+        controller.onOpen()
+        val action = goLiveAction(VoiceMode.TAP, true, false, "turn")!!
+        controller.showAnswer("Done", emptyList(), listOf(action))
+        assertEquals(listOf(action), renderer.noticeActions.last())
+        controller.onNoticeClosed(NexusNoticeCloseReason.USER)
+        renderer.clear()
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertTrue(renderer.calls.isEmpty())
+        controller.onClose()
+    }
+
+    @Test
     fun `a dismissed band takes a show still waiting to leave with it`() =
         runTest {
             val renderer = FakeRenderer(supportsNotice = true, supportsQuestionField = true)

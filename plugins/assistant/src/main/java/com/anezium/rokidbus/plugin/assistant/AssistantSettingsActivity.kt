@@ -192,9 +192,14 @@ class AssistantSettingsActivity : Activity() {
         val provider = AssistantProviders.selected(authStore)
         val ready = AssistantProviders.isReady(authStore, provider)
         val name = AssistantProviders.title(provider)
-        NexusUi.setDotColor(statusDot, if (ready) NexusUi.GREEN else NexusUi.AMBER)
-        statusText.text = if (ready) "$name connected" else "Not connected"
-        providerRow.sub(if (ready) "$name, ${AssistantProviders.modelTitle(authStore, provider)}" else "$name, not connected")
+        val liveReady = !authStore.liveKey().isNullOrBlank()
+        NexusUi.setDotColor(statusDot, if (ready || liveReady) NexusUi.GREEN else NexusUi.AMBER)
+        statusText.text = when {
+            ready -> "$name connected"
+            liveReady -> "${authStore.liveEngine.title} ready"
+            else -> "Not connected"
+        }
+        providerRow.sub(if (ready) "$name, ${AssistantProviders.modelTitle(authStore, provider)}" else if (liveReady) "Set up Tap" else "$name, not connected")
         answersRow.sub(answersSummary(authStore.speakAnswers(), authStore.visualAnswers()))
         liveRow.sub((if (authStore.voiceMode == VoiceMode.LIVE) "Live" else "Tap") + " · " + authStore.liveEngine.title)
         agentRow.sub(
@@ -274,6 +279,11 @@ class AssistantSettingsActivity : Activity() {
             }, NexusUi.block())
         }
         if (!AssistantProviders.isReady(authStore, AssistantProviders.selected(authStore))) {
+            if (!authStore.liveKey().isNullOrBlank()) {
+                topSlot.addView(AssistantPhoneUi.hint(this, "${authStore.liveEngine.title} ready. Set up a provider for Tap."),
+                    NexusUi.block())
+                return
+            }
             topSlot.addView(
                 AssistantPhoneUi.hint(this, "Assistant needs an AI provider before it can answer. A ChatGPT plan is enough."),
                 NexusUi.block(),

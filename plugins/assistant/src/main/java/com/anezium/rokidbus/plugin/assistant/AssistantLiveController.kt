@@ -4,6 +4,8 @@ import com.anezium.rokidbus.client.plugin.NexusActivity
 import com.anezium.rokidbus.client.plugin.NexusNotice
 import com.anezium.rokidbus.client.plugin.NexusPage
 import com.anezium.rokidbus.client.plugin.NexusPin
+import com.anezium.rokidbus.shared.ActivitySurfaceContract
+import com.anezium.rokidbus.shared.PinSurfaceContract
 import com.anezium.rokidbus.shared.LinkStateBits
 import com.anezium.rokidbus.shared.NoticeSurfaceContract
 import com.anezium.rokidbus.shared.skills.SkillLimits
@@ -30,6 +32,7 @@ internal class LiveSetup(
 
 internal interface LiveHost {
     fun interactive(): Boolean = true
+    fun microphoneCue(active: Boolean) = Unit
     fun microphone(): Boolean
     fun activity(model: NexusActivity, significant: Boolean): Boolean
     fun pin(model: NexusPin?): Boolean
@@ -58,6 +61,7 @@ internal class AssistantLiveController(
     private var setup: LiveSetup? = null
     private var connected = false
     private var acquired = false
+    val awaitingMicrophone get() = !acquired && state == LiveState.CONNECTING
     private var lastSpeech = now()
     private var nextKeepAlive = 0L
     private var receivingAudio = false
@@ -105,6 +109,7 @@ internal class AssistantLiveController(
             val started = now()
             while (running) {
                 delay(1000)
+                updateCue()
                 if (state == LiveState.MUTED && now() >= nextKeepAlive) {
                     transport.mutedKeepAlive()
                     nextKeepAlive = now() + 45_000
@@ -130,8 +135,22 @@ internal class AssistantLiveController(
         }
     }
 
+    private fun updateCue() = host.microphoneCue(acquired && running && state != LiveState.MUTED && unworn == null)
+
+    fun hubError(code: String) {
+        when (code) {
+            ActivitySurfaceContract.ERROR_ACTIVITY_DISABLED -> stop("Live activities disabled")
+            PinSurfaceContract.ERROR_PIN_RATE_LIMITED, PinSurfaceContract.ERROR_INVALID_PIN -> vision.stop()
+        }
+    }
+
+    fun reopened() {
+        if (running) render()
+    }
+
     fun microphoneStarted() {
         acquired = true
+        updateCue()
         ready()
     }
 
@@ -156,6 +175,7 @@ internal class AssistantLiveController(
             vision.stop()
             output.flush()
         }
+        updateCue()
     }
 
     fun routeChanged() {
@@ -353,6 +373,7 @@ internal class AssistantLiveController(
     private fun change(next: LiveState) {
         if (state == next) return
         state = next
+        updateCue()
         render()
     }
 
@@ -377,6 +398,7 @@ internal class AssistantLiveController(
     fun stop(error: String? = null) {
         if (!running) return
         state = LiveState.ENDING
+        updateCue()
         vision.stop()
         scope.cancel()
         transport.close()

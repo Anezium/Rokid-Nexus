@@ -9,6 +9,7 @@ import com.anezium.rokidbus.client.plugin.NexusPage
 import com.anezium.rokidbus.client.plugin.NexusPageActionKind
 import com.anezium.rokidbus.client.plugin.NexusPageActionSpec
 import com.anezium.rokidbus.client.plugin.NexusPageDestination
+import com.anezium.rokidbus.client.plugin.NexusPin
 import com.anezium.rokidbus.shared.ConversationMessage
 import com.anezium.rokidbus.shared.ConversationRole
 import com.anezium.rokidbus.shared.PageBody
@@ -16,6 +17,7 @@ import com.anezium.rokidbus.shared.PageRow
 import com.anezium.rokidbus.shared.PageSegment
 import com.anezium.rokidbus.shared.PageSegmentKind
 import com.anezium.rokidbus.shared.PageTarget
+import kotlinx.coroutines.delay
 import java.util.UUID
 
 internal enum class LiveState(val title: String) {
@@ -134,3 +136,103 @@ internal fun liveInstructions(personality: String, history: List<AssistantThread
 internal fun goLiveAction(mode: VoiceMode, configured: Boolean, hasChoices: Boolean, token: String): NexusNoticeAction? =
     if (mode == VoiceMode.TAP && configured && !hasChoices) NexusNoticeAction("go-live:$token", "mic", "Go Live")
     else null
+
+/**
+ * The SDK does not expose the wearer's island visibility. Keep an independent short-lived
+ * sensor indicator, sharing the single pin slot and its 500 ms show interval with Vision.
+ */
+internal class LivePrivacyCue(private val now: () -> Long, private val pin: (NexusPin?) -> Boolean) {
+    private var microphone = false
+    private var camera: NexusPin? = null
+    private var lastShow: Long? = null
+    private var shown: String? = null
+
+    fun microphone(active: Boolean) {
+        microphone = active
+        if (camera == null) {
+            if (!active) hide()
+            else if (shown == null || elapsed() >= 2_000L) show(NexusPin("MIC", ttlMs = 5_000L))
+        }
+    }
+
+    fun camera(model: NexusPin?): Boolean {
+        camera = model
+        if (model == null) {
+            hide()
+            microphone(microphone)
+            return true
+        }
+        if (elapsed() < 500) return true
+        return show(combined(model))
+    }
+
+    suspend fun beforeCapture(): Boolean {
+        val model = camera ?: return false
+        if (shown == "MIC" || shown == null) {
+            delay((500 - elapsed()).coerceAtLeast(0))
+            return camera === model && show(combined(model))
+        }
+        return true
+    }
+
+    private fun combined(model: NexusPin) = if (microphone) model.copy(title = "MIC · CAM") else model
+
+    private fun elapsed() = lastShow?.let { now() - it } ?: Long.MAX_VALUE
+
+    private fun show(model: NexusPin): Boolean {
+        if (elapsed() < 500 || !pin(model)) return false
+        lastShow = now()
+        shown = model.title
+        return true
+    }
+
+    private fun hide() {
+        if (shown != null) pin(null)
+        shown = null
+    }
+}
+
+/** A cover suspends publication but keeps the request, including an undelivered final revision. */
+internal class LivePagePublisher<T : Any>(private val send: (T, NexusPage.Content) -> Boolean) {
+    var request: T? = null
+        private set
+    var livePageVisible = false
+        private set
+    private var endedPage: NexusPage.Content? = null
+    private var ended = false
+
+    fun open(value: T) {
+        request = value
+        livePageVisible = false
+        endedPage = null
+        ended = false
+    }
+
+    fun visibility(visible: Boolean, current: () -> NexusPage.Content?) {
+        livePageVisible = visible
+        if (!visible) return
+        if (ended) publishEnded() else current()?.let(::publish)
+    }
+
+    fun publish(page: NexusPage.Content) {
+        if (livePageVisible && !ended) request?.let { send(it, page) }
+    }
+
+    fun end(page: NexusPage.Content) {
+        if (request == null) return
+        ended = true
+        endedPage = page
+        if (livePageVisible) publishEnded()
+    }
+
+    private fun publishEnded() {
+        val page = endedPage ?: return
+        if (send(request ?: return, page)) endedPage = null
+    }
+
+    fun close() {
+        request = null
+        livePageVisible = false
+        endedPage = null
+    }
+}

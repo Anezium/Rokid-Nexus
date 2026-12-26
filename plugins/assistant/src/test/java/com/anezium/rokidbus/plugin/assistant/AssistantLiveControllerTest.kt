@@ -323,4 +323,16 @@ class AssistantLiveControllerTest {
         assertEquals(99L, s.truncated)
         s.live.stop()
     }
+
+    @Test fun connectingOpenAcknowledgesAndDisabledActivityStopsImmediately() = runTest {
+        val s = Session(this)
+        s.live.start(worn)
+        assertTrue(s.live.awaitingMicrophone)
+        val count = s.cards.size
+        s.live.reopened()
+        assertEquals(count + 1, s.cards.size)
+        s.live.hubError("ACTIVITY_DISABLED")
+        assertEquals(1, s.ended)
+        assertEquals(2, s.closes)
+    }
 }

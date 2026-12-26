@@ -45,7 +45,6 @@ import com.anezium.rokidbus.shared.BusPaths
 import com.anezium.rokidbus.shared.EditableSurfaceField
 import com.anezium.rokidbus.shared.LinkStateBits
 import com.anezium.rokidbus.shared.NoticeSurfaceContract
-import com.anezium.rokidbus.shared.PinSurfaceContract
 import com.anezium.rokidbus.shared.plugin.NexusInputEvent
 import com.anezium.rokidbus.shared.plugin.PluginCapability
 import com.anezium.rokidbus.shared.plugin.PluginOpenTypes
@@ -242,7 +241,15 @@ class AssistantPluginService : NexusPluginService() {
     private var inkSurfaceActive = false
     private var inkShownRequestId: String? = null
     private var speechSession: NexusSpeechSession? = null
-    private var audioSession: NexusAudioSession? = null
+    private var audioSession: NexusAudioCallbacks? = null
+    private var sdkAudio: NexusAudioSession? = null
+    private val microphoneLease = AssistantAudioLease(
+        acquire = { callbacks ->
+            sdkAudio = nexusAudioSession(callbacks)
+            sdkAudio?.start() ?: NexusSdkResult.CAPABILITY_NOT_AVAILABLE
+        },
+        release = { sdkAudio?.stop() },
+    )
     private var snapshotSession: NexusSnapshotSession? = null
     private var ttsSession: NexusTtsSession? = null
     private var activeTtsUtteranceId: String? = null
@@ -451,9 +458,9 @@ class AssistantPluginService : NexusPluginService() {
     )
 
     private var live: AssistantLiveController? = null
-    private var livePage: NexusPageRequest? = null
-    private var livePageVisible = false
-    private var endedPage: NexusPage.Content? = null
+    private val livePage = LivePagePublisher<NexusPageRequest> { request, page ->
+        nexusClient?.publishPage(request, page) == NexusSdkResult.SENT
+    }
     private var livePublish: Job? = null
     private var goLiveId: String? = null
     private var agentHold = false
@@ -473,6 +480,7 @@ class AssistantPluginService : NexusPluginService() {
             return false
         }
         if (confirmationFlow.commitInFlight || confirmationGate.isPresented || pendingNoteEntry) return false
+        agentTaskManager.onSessionOpened()
         if (!isNexusOngoingWorkHeld && !holdNexusOngoingWork()) {
             releaseNexusOngoingWork()
             return false
@@ -483,7 +491,6 @@ class AssistantPluginService : NexusPluginService() {
         cancelPipeline()
         closeAnswerSpeechSession()
         clearInkSurface(hide = true)
-        agentTaskManager.onSessionOpened()
         agentTaskManager.onActivityClosed()
         val host = LiveSessionHost(engine, key, authStore.liveModel)
         val transport = when (engine) {
@@ -495,7 +502,7 @@ class AssistantPluginService : NexusPluginService() {
         host.controller = controller
         live = controller
         controller.start(currentLinkState)
-        return true
+        return live === controller
     }
 
     private inner class LiveSessionHost(
@@ -504,7 +511,7 @@ class AssistantPluginService : NexusPluginService() {
         val model: String,
     ) : LiveHost {
         lateinit var controller: AssistantLiveController
-        private var lease: NexusAudioSession? = null
+        private var lease: NexusAudioCallbacks? = null
         private var started = false
         // PluginSkillTool keeps the first 24 characters of the turn key.
         private val session = skillSessionFor(null).take(16)
@@ -516,10 +523,10 @@ class AssistantPluginService : NexusPluginService() {
         override fun interactive() = nexusClient?.supportsLauncherInteractive() == true
 
         override fun microphone(): Boolean {
-            lease = nexusAudioSession(object : NexusAudioCallbacks {
+            val callbacks = object : NexusAudioCallbacks {
                 override fun onAudioStarted(format: NexusAudioFormat) {
                     if (live !== controller) {
-                        lease?.stop()
+                        microphoneLease.stop(this)
                         return
                     }
                     if (format.sampleRate != 16000 || format.channels != 1 || !format.encoding.equals("pcm16le", true)) {
@@ -527,7 +534,7 @@ class AssistantPluginService : NexusPluginService() {
                         return
                     }
                     controller.microphoneStarted()
-                    surface?.detach()
+                    detachLiveSurface()
                 }
 
                 override fun onAudioFrame(pcm: ByteArray, seq: Long, elapsedRealtimeMs: Long) {
@@ -535,10 +542,11 @@ class AssistantPluginService : NexusPluginService() {
                 }
 
                 override fun onAudioStopped(reason: NexusAudioStopReason) {
-                    if (live === controller) controller.stop("Glasses microphone stopped")
+                    if (live === controller) controller.stop(liveMicrophoneError(reason))
                 }
-            })
-            return lease?.start() == NexusSdkResult.SENT
+            }
+            lease = callbacks
+            return microphoneLease.start(callbacks) == NexusSdkResult.SENT
         }
 
         override fun activity(model: NexusActivity, significant: Boolean): Boolean {
@@ -547,8 +555,12 @@ class AssistantPluginService : NexusPluginService() {
             return started
         }
 
-        override fun pin(model: NexusPin?): Boolean =
+        private val privacy = LivePrivacyCue(SystemClock::elapsedRealtime) { model ->
             (if (model == null) nexusClient?.hidePin() else nexusClient?.showPin(model)) == NexusSdkResult.SENT
+        }
+
+        override fun pin(model: NexusPin?) = privacy.camera(model)
+        override fun microphoneCue(active: Boolean) = privacy.microphone(active)
 
         override fun notice(model: NexusNotice) {
             nexusClient?.showNotice(model)
@@ -556,11 +568,11 @@ class AssistantPluginService : NexusPluginService() {
 
         override fun publish(status: LiveStatus) {
             liveStatus.value = status
-            val request = livePage ?: return
-            if (!livePageVisible || livePublish?.isActive == true) return
+            val request = livePage.request ?: return
+            if (!livePage.livePageVisible || livePublish?.isActive == true) return
             livePublish = serviceScope.launch {
                 delay(500)
-                if (livePageVisible && livePage === request && live === controller) nexusClient?.publishPage(request, controller.page())
+                if (livePage.request === request && live === controller) livePage.publish(controller.page())
             }
         }
 
@@ -570,7 +582,7 @@ class AssistantPluginService : NexusPluginService() {
         override fun seconds() = authStore.liveVisionAutoOffSeconds
 
         override suspend fun capture(): ByteArray? {
-            if (snapshotSession != null) return null
+            if (snapshotSession != null || !privacy.beforeCapture()) return null
             val photo = captureSnapshotJpeg() as? TakePhotoCaptureResult.Captured ?: return null
             return liveJpeg(photo.jpeg)
         }
@@ -619,13 +631,12 @@ class AssistantPluginService : NexusPluginService() {
             live = null
             liveStatus.value = null
             livePublish?.cancel()
-            livePage?.let { request ->
-                endedPage = controller.page()
-                if (livePageVisible) publishEnded(request)
-            }
+            livePage.end(controller.page())
             nexusClient?.hideNotice()
             if (started) nexusClient?.endActivity()
-            lease?.stop()
+            if (error != null) notice(NexusNotice(title = "Live ended", body = error))
+            lease?.let(microphoneLease::stop)
+            if (isNexusSessionOpen) surface?.hide()
             workspace?.detach(owner)
             skillGateway.closeSession(session)
             if (!agentHold) {
@@ -634,8 +645,11 @@ class AssistantPluginService : NexusPluginService() {
             }
             agentTaskManager.restoreActivity()
             if (!isNexusSessionOpen) agentTaskManager.onSessionClosed()
-            if (error != null) notice(NexusNotice(title = "Live ended", body = error))
         }
+    }
+
+    private fun detachLiveSurface() {
+        if (surface?.detach() == NexusSdkResult.SENT) surface = null
     }
 
     override fun onNexusBackground() {
@@ -645,47 +659,35 @@ class AssistantPluginService : NexusPluginService() {
 
     override fun onNexusPageRequest(request: NexusPageRequest): NexusPage {
         if (request.pageId != LIVE_PAGE && request.pageId != ASSISTANT_MAIN_PAGE) return NexusPage.Unavailable
-        val session = live ?: return assistantEntryPage(request.minimumRevision ?: 0, authStore.voiceMode,
-            !authStore.liveKey().isNullOrBlank())
         livePublish?.cancel()
-        endedPage = null
-        livePage = request
-        livePageVisible = false
-        return session.page(request.minimumRevision ?: 0)
+        livePage.open(request)
+        return live?.page(request.minimumRevision ?: 0) ?: assistantEntryPage(request.minimumRevision ?: 0,
+            authStore.voiceMode, !authStore.liveKey().isNullOrBlank())
     }
 
     override fun onNexusPageAction(action: NexusPageAction): NexusPageResult {
-        if (action.actionId == "go-live" && action.pageId in setOf(ASSISTANT_MAIN_PAGE, LIVE_PAGE)) {
-            return if (startLive()) NexusPageResult.done() else NexusPageResult.rejected()
-        }
-        val request = livePage ?: return NexusPageResult.rejected()
-        val session = live ?: return NexusPageResult.rejected()
+        val request = livePage.request ?: return NexusPageResult.rejected()
         if (action.pageId != request.pageId || action.sessionGeneration != request.sessionGeneration ||
-            action.frameIndex != request.frameIndex || !session.command(action.actionId)
+            action.frameIndex != request.frameIndex
         ) return NexusPageResult.rejected()
-        return NexusPageResult.done(replacement = session.page(action.revision))
-    }
-
-    private fun publishEnded(request: NexusPageRequest) {
-        val page = endedPage ?: return
-        if (nexusClient?.publishPage(request, page) == NexusSdkResult.SENT) endedPage = null
+        if (action.actionId == "go-live") {
+            if (!startLive()) return NexusPageResult.rejected()
+        } else if (live?.command(action.actionId) != true) return NexusPageResult.rejected()
+        return NexusPageResult.done(replacement = live?.page(action.revision))
     }
 
     override fun onNexusPageVisibility(visibility: NexusPageVisibility) {
-        val request = livePage ?: return
+        val request = livePage.request ?: return
         if (visibility.sessionGeneration != request.sessionGeneration || visibility.frameIndex != request.frameIndex) return
-        livePageVisible = visibility.visible
-        if (!livePageVisible) livePublish?.cancel()
-        else if (endedPage != null) publishEnded(request)
-        else live?.let { nexusClient?.publishPage(request, it.page()) }
+        if (!visibility.visible) livePublish?.cancel()
+        livePage.visibility(visibility.visible) { live?.page() }
     }
 
     override fun onNexusPageClosed(closed: NexusPageClosed) {
-        if (closed.sessionGeneration == livePage?.sessionGeneration && closed.frameIndex == livePage?.frameIndex) {
+        val request = livePage.request ?: return
+        if (closed.sessionGeneration == request.sessionGeneration && closed.frameIndex == request.frameIndex) {
             livePublish?.cancel()
-            livePageVisible = false
-            livePage = null
-            endedPage = null
+            livePage.close()
         }
     }
 
@@ -728,13 +730,15 @@ class AssistantPluginService : NexusPluginService() {
      * button path keeps its hint: its follow-up message carries the gesture and starts capture.
      */
     override fun onNexusOpen(openType: String) {
+        live?.let { controller ->
+            // Re-acknowledge opens without detaching a second time: BACKGROUND releases snapshots.
+            if (controller.awaitingMicrophone && surface == null) surface = nexusSurfaceSession(SURFACE_ID)
+            controller.reopened()
+            return
+        }
         surface = nexusSurfaceSession(SURFACE_ID)
         inkSurface = nexusInkSurfaceSession(INK_SURFACE_ID)
         agentTaskManager.onSessionOpened()
-        if (live != null) {
-            if (live?.state != LiveState.CONNECTING) surface?.detach()
-            return
-        }
         if (authStore.voiceMode == VoiceMode.LIVE &&
             (openType == PluginOpenTypes.OPEN || openType == PluginOpenTypes.AI_ASSIST) && startLive()
         ) return
@@ -864,7 +868,10 @@ class AssistantPluginService : NexusPluginService() {
             return
         }
         if (id.startsWith("go-live:")) {
-            if (id == goLiveId && !captureActive && !uiController.isTyping) startLive()
+            if (id == goLiveId && !captureActive && !uiController.isTyping) {
+                goLiveId = null
+                if (!startLive() && isNexusSessionOpen) surface?.hide()
+            }
             return
         }
         if (agentTaskManagerLazy.isInitialized() && agentTaskManager.onNoticeAction(id)) return
@@ -965,10 +972,7 @@ class AssistantPluginService : NexusPluginService() {
 
     override fun onNexusMessage(path: String, id: String, payload: JSONObject) {
         if (live != null) {
-            if (path == BusPaths.ERROR && payload.optString("code") in setOf(
-                    PinSurfaceContract.ERROR_PIN_RATE_LIMITED, PinSurfaceContract.ERROR_INVALID_PIN,
-                )
-            ) live?.command("live-blind")
+            if (path == BusPaths.ERROR) live?.hubError(payload.optString("code"))
             return
         }
         if (path == BusPaths.ERROR) {
@@ -1120,26 +1124,26 @@ class AssistantPluginService : NexusPluginService() {
         pcmBuffer = ByteArrayOutputStream()
         uiController.showListening()
 
-        var createdAudio: NexusAudioSession? = null
         val callbacks = object : NexusAudioCallbacks {
             override fun onAudioStarted(format: NexusAudioFormat) {
                 if (generation != captureGeneration || !captureActive) {
-                    createdAudio?.stop()
+                    microphoneLease.stop(this)
                     return
                 }
+                val owner = this
                 audioFormat = format
                 fallbackStopJob?.cancel()
                 fallbackStopJob = serviceScope.launch {
                     delay(FALLBACK_CAPTURE_DURATION_MS)
                     if (generation != captureGeneration ||
                         !captureActive ||
-                        audioSession !== createdAudio
+                        audioSession !== owner
                     ) {
                         return@launch
                     }
                     fallbackTranscribePending = true
                     uiController.showTransient(AssistantUiController.TRANSCRIBING_BODY)
-                    createdAudio?.stop()
+                    microphoneLease.stop(owner)
                 }
             }
 
@@ -1158,7 +1162,7 @@ class AssistantPluginService : NexusPluginService() {
             }
 
             override fun onAudioStopped(reason: NexusAudioStopReason) {
-                if (audioSession === createdAudio) audioSession = null
+                if (audioSession === this) audioSession = null
                 if (generation != captureGeneration) return
                 fallbackStopJob?.cancel()
                 fallbackStopJob = null
@@ -1177,12 +1181,10 @@ class AssistantPluginService : NexusPluginService() {
                 }
             }
         }
-        val session = nexusAudioSession(callbacks)
-        createdAudio = session
-        audioSession = session
-        val result = session?.start() ?: NexusSdkResult.CAPABILITY_NOT_AVAILABLE
+        audioSession = callbacks
+        val result = microphoneLease.start(callbacks)
         if (result != NexusSdkResult.SENT) {
-            if (audioSession === session) audioSession = null
+            if (audioSession === callbacks) audioSession = null
             if (generation != captureGeneration) return
             captureActive = false
             Log.w(TAG, "Fallback microphone start rejected: $result")
@@ -1431,7 +1433,6 @@ class AssistantPluginService : NexusPluginService() {
                             failed = true
                         } else {
                             finalAnswer = stripCitationMarkup(finalText)
-                            showAnswer(finalText)
                         }
                     }
                     is AiProviderEvent.Failed -> {
@@ -1451,7 +1452,6 @@ class AssistantPluginService : NexusPluginService() {
                     failed = true
                 } else {
                     finalAnswer = stripCitationMarkup(answer.toString())
-                    showAnswer(finalAnswer.orEmpty())
                 }
             }
             if (!failed && !workspaceEffectsAllowed()) failed = true
@@ -1466,17 +1466,15 @@ class AssistantPluginService : NexusPluginService() {
                     finalAnswer = staged.conversationNote.takeIf { confirmationFlow.present(staged) }
                 }
                 val choices = skillMemory.hudChoices().takeIf { staged == null }
-                if (choices != null && !finalAnswer.isNullOrBlank()) {
-                    showAnswer(
-                        finalAnswer.orEmpty(),
-                        choices.labels.mapIndexed { index, label ->
-                            NexusNoticeAction(
-                                id = "${AssistantSkillMemory.CHOICE_ACTION_PREFIX}${choices.token}:$index",
-                                glyph = "send",
-                                label = label,
-                            )
-                        },
-                    )
+                if (staged == null && !finalAnswer.isNullOrBlank() && workspaceEffectsAllowed()) {
+                    val actions = choices?.labels?.mapIndexed { index, label ->
+                        NexusNoticeAction("${AssistantSkillMemory.CHOICE_ACTION_PREFIX}${choices.token}:$index", "send", label)
+                    } ?: if (noticeBandMode && !inkAnswerOwnsPresentation(inkShownRequestId, currentRequestId)) {
+                        listOfNotNull(goLiveAction(authStore.voiceMode, !authStore.liveKey().isNullOrBlank(), false, requestId)
+                            ?.also { goLiveId = it.id })
+                    } else emptyList()
+                    // Attach actions in the final render. Persistence can outlive a dismissed band.
+                    showAnswer(finalAnswer.orEmpty(), actions)
                 }
                 if (staged == null && workspaceEffectsAllowed()) {
                     answerSpeaker.speakCompletedAnswer(finalAnswer.orEmpty())
@@ -1500,15 +1498,6 @@ class AssistantPluginService : NexusPluginService() {
                     throw cancelled
                 } catch (error: Throwable) {
                     Log.w(TAG, "Conversation persistence failed: ${error.javaClass.simpleName}")
-                }
-                if (staged == null && !finalAnswer.isNullOrBlank() && workspaceEffectsAllowed() &&
-                    noticeBandMode && !inkAnswerOwnsPresentation(inkShownRequestId, currentRequestId)
-                ) {
-                    goLiveAction(authStore.voiceMode, !authStore.liveKey().isNullOrBlank(), choices != null, requestId)
-                        ?.let { action ->
-                            goLiveId = action.id
-                            showAnswer(finalAnswer.orEmpty(), listOf(action))
-                        }
                 }
             }
         } finally {
@@ -1918,7 +1907,7 @@ class AssistantPluginService : NexusPluginService() {
         activeSpeech?.stop()
         val activeAudio = audioSession
         audioSession = null
-        activeAudio?.stop()
+        activeAudio?.let(microphoneLease::stop)
         audioFormat = null
         pcmBuffer = ByteArrayOutputStream()
     }

@@ -85,9 +85,12 @@ class AssistantLiveSettingsActivity : Activity() {
         AssistantPhoneUi.edit(this, "Live model", "Leave blank for the default model.",
             store.liveEngine.defaultModel, store.liveModel, maxChars = 128,
         ) { input ->
+            if (!validLiveModel(input)) return@edit "Use printable ASCII characters without spaces."
             store.liveModel = input
             render()
             null
         }
     }
 }
+
+internal fun validLiveModel(input: String) = input.length <= 128 && input.all { it in '!'..'~' }
