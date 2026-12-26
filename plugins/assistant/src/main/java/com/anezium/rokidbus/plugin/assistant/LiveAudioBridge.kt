@@ -20,7 +20,7 @@ internal enum class LiveRoute(val title: String) {
 
 internal object LiveAudioRoutePolicy {
     private val shared = Regex(
-        """speaker|sound[ -]?bar|car(?:play|kit| audio| stereo)|\bcar\b|hands[ -]?free|\btv\b|television|home|echo|nest|sonos|built[ -]?in|earpiece|automotive|tesla|bmw|toyota|ford sync|mercedes|honda|audi\b""",
+        """speaker|sound[ -]?bar|beats pill|soundcore (?:motion|boom|flare)|soundlink|smart[ -]?tv|car[ -]?kit|car(?:play| audio| stereo)|\bcar\b|hands[ -]?free|\btv\b|television|home|echo|nest|sonos|built[ -]?in|earpiece|automotive|tesla|bmw|toyota|ford sync|mercedes|honda|audi\b""",
         RegexOption.IGNORE_CASE,
     )
     private val glasses = Regex("rokid|glasses|yoda", RegexOption.IGNORE_CASE)

@@ -28,6 +28,7 @@ internal class LiveConfig(
 
 internal sealed interface LiveEvent {
     data object Ready : LiveEvent
+    data object AudioBoundary : LiveEvent
     data object SpeechStarted : LiveEvent
     data object SessionEnding : LiveEvent
     class Truncate(val item: String) : LiveEvent

@@ -17,7 +17,7 @@ class LiveAudioRoutePolicyTest {
 
     @Test fun rejectSharedRoutesEvenWhenTheyAdvertiseAHeadsetProfile() {
         for (type in listOf(AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)) {
-            for (name in listOf("Car Kit", "Bose Ultra Speaker", "Hands-free", "Smart TV", "Soundbar",
+            for (name in listOf("Car Kit", "Beats Pill", "Soundcore Motion+", "Bose Ultra Speaker", "Hands-free", "Smart TV", "Soundbar",
                 "Sonos", "Nest", "Echo Buds speaker", "Home", "Built-in earpiece")) {
                 assertEquals(name, LiveRoute.NO_PRIVATE_OUTPUT, LiveAudioRoutePolicy.classify(type, name))
             }

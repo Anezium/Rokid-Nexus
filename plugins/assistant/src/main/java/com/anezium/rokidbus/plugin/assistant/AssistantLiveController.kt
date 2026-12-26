@@ -199,7 +199,8 @@ internal class AssistantLiveController(
         when (id) {
             "live-end" -> stop()
             "live-mute" -> if (state == LiveState.LISTENING || state == LiveState.SPEAKING) {
-                if (receivingAudio) transport.interrupt() else transport.pauseInput()
+                if (state == LiveState.LISTENING) transport.pauseInput()
+                if (receivingAudio) transport.interrupt()
                 nextKeepAlive = now() + 45_000
                 output.pauseAudio()
                 change(LiveState.MUTED)
@@ -240,6 +241,12 @@ internal class AssistantLiveController(
             LiveEvent.Failed -> stop("Live connection failed. Check key and model.")
             LiveEvent.SessionEnding -> stop("Live session limit reached. Start Live again to continue.")
             LiveEvent.SpeechStarted -> lastSpeech = now()
+            LiveEvent.AudioBoundary -> {
+                // A function call can end an OpenAI audio item without ending the user turn.
+                receivingAudio = false
+                output.finishResponse { if (running) needsText = true }
+                if (state == LiveState.SPEAKING) change(LiveState.LISTENING)
+            }
             is LiveEvent.Truncate -> transport.truncate(event.item, output.playedMs)
             LiveEvent.Interrupted -> {
                 lastSpeech = now()
@@ -305,8 +312,10 @@ internal class AssistantLiveController(
                 } catch (_: Exception) {
                     stop("Live tool unavailable")
                 } finally {
-                    dispatchedActions.remove(call.callId)
-                    activeCalls.remove(call.callId)
+                    if (activeCalls[call.callId] === coroutineContext[Job]) {
+                        dispatchedActions.remove(call.callId)
+                        activeCalls.remove(call.callId)
+                    }
                 }
             }
             activeCalls[call.callId] = job

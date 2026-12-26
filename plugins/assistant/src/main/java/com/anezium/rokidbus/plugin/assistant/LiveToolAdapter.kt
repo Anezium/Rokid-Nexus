@@ -41,7 +41,7 @@ internal class LiveToolAdapter(
         turn.availableDefinitions.forEach { tool ->
             val schema = tool.parametersSchema.toJsonObject()
             if (engine == LiveEngine.GEMINI_LIVE) sanitizeGemini(schema)
-            val omit = engine == LiveEngine.GEMINI_LIVE && schema.optJSONObject("properties")?.length() == 0
+            val omit = engine == LiveEngine.GEMINI_LIVE && (schema.optJSONObject("properties")?.length() ?: 0) == 0
             put(liveJson(
                 "type" to "function".takeIf { engine == LiveEngine.OPENAI_REALTIME },
                 "name" to tool.name, "description" to tool.description, "parameters" to schema.takeUnless { omit },

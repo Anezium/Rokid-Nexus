@@ -39,6 +39,8 @@ class AssistantLiveControllerTest {
         var choice = ""
         val results = mutableListOf<Pair<AssistantToolCall, JSONObject>>()
         var pauses = 0
+        var interrupts = 0
+        override var focusLost = false
         var keepAlives = 0
         override fun pauseInput() { pauses++ }
         override fun mutedKeepAlive() { keepAlives++ }
@@ -79,7 +81,7 @@ class AssistantLiveControllerTest {
         override fun image(jpeg: ByteArray) { images++ }
         override fun choice(text: String) { choice += text }
         override fun results(outputs: List<Pair<AssistantToolCall, JSONObject>>) { results.addAll(outputs) }
-        override fun interrupt() = Unit
+        override fun interrupt() { interrupts++ }
         override fun close() { closes++ }
     }
 
@@ -334,5 +336,31 @@ class AssistantLiveControllerTest {
         s.live.hubError("ACTIVITY_DISABLED")
         assertEquals(1, s.ended)
         assertEquals(2, s.closes)
+    }
+
+    @Test fun focusLossWhileSpeakingMutesWithoutEndingTheInputStream() = runTest {
+        val s = start()
+        s.route = LiveRoute.EARBUDS_FULL_DUPLEX
+        s.emit(LiveEvent.Audio(ByteArray(2)))
+        runCurrent()
+        s.focusLost = true
+        s.live.routeChanged()
+        assertEquals(LiveState.MUTED, s.live.state)
+        assertEquals(1, s.interrupts)
+        assertEquals(0, s.pauses)
+        assertEquals(1, s.flushes)
+        s.live.microphoneFrame(ByteArray(2))
+        assertEquals(0, s.sent)
+        s.live.stop()
+    }
+
+    @Test fun muteWhileDiscardingAudioStillEndsListeningInput() = runTest {
+        val s = start()
+        s.emit(LiveEvent.Audio(ByteArray(2)))
+        runCurrent()
+        assertTrue(s.live.command("live-mute"))
+        assertEquals(1, s.pauses)
+        assertEquals(1, s.interrupts)
+        s.live.stop()
     }
 }

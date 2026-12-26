@@ -10,6 +10,8 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
     private var ready = false
     private var responding = false
     private var queued = false
+    private var pendingCreate: String? = null
+    private var sequence = 0L
     private var audioItem: String? = null
     @Volatile private var fullDuplex = false
     @Volatile private var interrupted = false
@@ -64,7 +66,8 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
         else {
             // Reserve the response until response.created so two local requests cannot race.
             responding = true
-            send(liveJson("type" to "response.create"))
+            pendingCreate = "live-create-${++sequence}"
+            send(liveJson("type" to "response.create", "event_id" to pendingCreate))
         }
     }
 
@@ -93,19 +96,33 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
             code == "response_cancel_not_active" -> synchronized(responses) {
                 if (interrupted) {
                     responding = false
+                    pendingCreate = null
                     interrupted = false
+                    audioItem = null
+                    calls.clear()
                     drainQueue()
                 }
             }
             code == "conversation_already_has_active_response" -> synchronized(responses) {
                 responding = true
+                pendingCreate = null
                 queued = true
             }
             !ready || error.optString("type") == "authentication_error" ||
                 code in setOf("invalid_api_key", "invalid_model", "model_not_found", "unauthorized",
                     "session_expired", "session_closed", "invalid_session", "invalid_session_update") ->
                 emit(LiveEvent.Failed)
-            else -> Unit // A rejected input or tool output does not invalidate the session.
+            else -> synchronized(responses) {
+                // A failed create has no response.done. Only release the reservation for that
+                // request, never for a rejected microphone append or unrelated item.
+                if (pendingCreate != null && (error.optString("event_id") == pendingCreate ||
+                        code == "response_create_failed" || code == "rate_limit_exceeded")) {
+                    responding = false
+                    pendingCreate = null
+                    interrupted = false
+                    drainQueue()
+                }
+            }
         }
     }
 
@@ -124,6 +141,7 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
                 emit(LiveEvent.Ready)
             }
             "response.created" -> synchronized(responses) {
+                pendingCreate = null
                 responding = true
                 audioItem = null
             }
@@ -159,6 +177,7 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
                 val status = response?.optString("status", "completed") ?: "completed"
                 val event = synchronized(responses) {
                     responding = false
+                    pendingCreate = null
                     val result = when {
                         interrupted -> null
                         status != "completed" -> LiveEvent.Interrupted
@@ -172,6 +191,7 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
                     result
                 }
                 if (status == "failed") response?.optJSONObject("status_details")?.optJSONObject("error")?.let(::serverError)
+                if (event is LiveEvent.Calls) emit(LiveEvent.AudioBoundary)
                 event?.let(::emit)
             }
         }

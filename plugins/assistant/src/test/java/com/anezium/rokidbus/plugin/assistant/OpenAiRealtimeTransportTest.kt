@@ -87,4 +87,22 @@ class OpenAiRealtimeTransportTest {
         error("invalid_api_key")
         assertEquals(LiveEvent.Failed, socket.events.last())
     }
+
+    @Test fun rejectedCreateReleasesOnlyItsReservationAndSetupFailureIsFatal() {
+        val socket = FakeLiveSocket()
+        val transport = OpenAiRealtimeTransport(socket)
+        socket.start(transport)
+        socket.listener.received("""{"type":"session.updated"}""")
+        transport.choice("first")
+        val id = socket.sent.last().getString("event_id")
+        socket.listener.received("""{"error":{"code":"invalid_request_error","event_id":"$id"}}""")
+        transport.choice("retry")
+        assertEquals(2, socket.sent.count { it.optString("type") == "response.create" })
+        assertFalse(socket.sent.any { it.optString("type") == "response.cancel" })
+        assertFalse(socket.events.contains(LiveEvent.Failed))
+        val setup = FakeLiveSocket()
+        setup.start(OpenAiRealtimeTransport(setup))
+        setup.listener.received("""{"error":{"code":"invalid_request_error"}}""")
+        assertEquals(LiveEvent.Failed, setup.events.single())
+    }
 }
