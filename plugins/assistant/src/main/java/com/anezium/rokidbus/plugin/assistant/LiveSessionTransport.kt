@@ -1,0 +1,147 @@
+package com.anezium.rokidbus.plugin.assistant
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+
+internal enum class LiveEngine(val title: String, val defaultModel: String) {
+    GEMINI_LIVE("Gemini Live", "gemini-live-1"),
+    OPENAI_REALTIME("OpenAI Realtime", "gpt-realtime"),
+}
+internal enum class VoiceMode { TAP, LIVE }
+internal enum class LiveVisionPolicy { ON_REQUEST, OFF }
+
+internal class LiveConfig(
+    val key: String,
+    val model: String,
+    val instructions: String,
+    val fullDuplex: Boolean,
+    val tools: JSONArray,
+)
+
+internal sealed interface LiveEvent {
+    data object Ready : LiveEvent
+    data object Interrupted : LiveEvent
+    data object Done : LiveEvent
+    data object Failed : LiveEvent
+    class Audio(val pcm: ByteArray) : LiveEvent
+    class Transcript(val user: Boolean, val text: String, val replace: Boolean = false) : LiveEvent
+    class Calls(val calls: List<AssistantToolCall>) : LiveEvent
+    class Cancel(val ids: Set<String>) : LiveEvent
+}
+
+internal interface LiveSessionTransport {
+    fun connect(config: LiveConfig, listener: (LiveEvent) -> Unit)
+    fun audio(pcm: ByteArray)
+    fun image(jpeg: ByteArray)
+    fun choice(text: String)
+    fun results(outputs: List<Pair<AssistantToolCall, JSONObject>>)
+    fun interrupt()
+    fun close()
+}
+
+internal interface LiveSocket {
+    fun send(text: String): Boolean
+    fun close()
+}
+
+internal fun interface LiveWebSocketClient {
+    fun open(url: String, headers: Map<String, String>, listener: Listener): LiveSocket
+
+    interface Listener {
+        fun opened()
+        fun received(text: String)
+        fun failed()
+    }
+}
+
+internal object OkHttpLiveClient : LiveWebSocketClient {
+    private val http = OkHttpClient.Builder().followRedirects(false).pingInterval(20, TimeUnit.SECONDS).build()
+
+    override fun open(url: String, headers: Map<String, String>, listener: LiveWebSocketClient.Listener): LiveSocket {
+        val request = Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+        val socket = http.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) = listener.opened()
+            override fun onMessage(webSocket: WebSocket, text: String) = listener.received(text)
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) = listener.received(bytes.utf8())
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = listener.failed()
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = listener.failed()
+        })
+        return object : LiveSocket {
+            override fun send(text: String) = socket.queueSize() < 1_048_576 && socket.send(text)
+            override fun close() {
+                if (socket.queueSize() > 0 || !socket.close(1000, null)) socket.cancel()
+            }
+        }
+    }
+}
+
+internal abstract class JsonLiveTransport(private val client: LiveWebSocketClient) : LiveSessionTransport {
+    protected abstract fun url(config: LiveConfig): String
+    protected abstract fun headers(config: LiveConfig): Map<String, String>
+    protected abstract fun setup(config: LiveConfig): JSONObject
+    protected abstract fun receive(frame: JSONObject)
+    private var socket: LiveSocket? = null
+    private var listener: ((LiveEvent) -> Unit)? = null
+
+    @Synchronized
+    override fun connect(config: LiveConfig, listener: (LiveEvent) -> Unit) {
+        this.listener = listener
+        val initial = setup(config)
+        var opened = false
+        socket = client.open(url(config), headers(config), object : LiveWebSocketClient.Listener {
+            override fun opened() = synchronized(this@JsonLiveTransport) {
+                opened = true
+                if (socket != null) send(initial)
+            }
+            override fun received(text: String) = synchronized(this@JsonLiveTransport) {
+                if (this@JsonLiveTransport.listener == null) return@synchronized
+                try {
+                    require(text.length <= 2_000_000)
+                    val frame = JSONObject(text)
+                    if (frame.has("error")) failed() else receive(frame)
+                } catch (_: Exception) {
+                    failed()
+                }
+            }
+            override fun failed() = emit(LiveEvent.Failed)
+        })
+        if (opened) send(initial)
+    }
+
+    @Synchronized
+    protected fun emit(event: LiveEvent) {
+        listener?.invoke(event)
+    }
+
+    @Synchronized
+    protected fun send(frame: JSONObject) {
+        if (socket?.send(frame.toString()) == false) emit(LiveEvent.Failed)
+    }
+
+    protected fun play(data: String) {
+        val bytes = Base64.getDecoder().decode(data)
+        if (bytes.isNotEmpty() && bytes.size % 2 == 0) emit(LiveEvent.Audio(bytes))
+    }
+
+    @Synchronized
+    override fun close() {
+        listener = null
+        socket?.close()
+        socket = null
+    }
+}
+
+internal fun liveJson(vararg entries: Pair<String, Any?>) = JSONObject().apply {
+    entries.forEach { (key, value) -> put(key, value) }
+}
+internal fun liveArray(vararg entries: Any) = JSONArray().apply { entries.forEach { put(it) } }
+internal fun ByteArray.base64Live(): String = Base64.getEncoder().encodeToString(this)
+internal const val LIVE_MAX_JPEG_BYTES = 384 * 1024
