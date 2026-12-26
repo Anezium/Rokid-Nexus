@@ -2,6 +2,7 @@ package com.anezium.rokidbus.plugin.tasker
 
 import com.anezium.rokidbus.client.plugin.NexusCard
 import com.anezium.rokidbus.client.plugin.NexusPluginService
+import com.anezium.rokidbus.client.plugin.NexusSkillInvocation
 import com.anezium.rokidbus.client.plugin.NexusSurfaceSession
 import com.anezium.rokidbus.shared.plugin.NexusInputEvent
 
@@ -9,6 +10,12 @@ class TaskerPluginService : NexusPluginService() {
     private var runtime: TaskerPluginRuntime? = null
     private var surface: NexusSurfaceSession? = null
     private val repository by lazy { TaskerRepository(applicationContext) }
+
+    private val dispatcher = TaskerSkillDispatcher()
+
+    override fun onNexusSkillInvoked(invocation: NexusSkillInvocation) = dispatcher.invoke(invocation, repository)
+
+    override fun onNexusSkillCancelled(invocation: NexusSkillInvocation) = dispatcher.cancel(invocation.invocationId)
 
     private val runtimeHost = object : TaskerRuntimeHost {
         override suspend fun refreshTasker(): TaskerSnapshot = repository.refresh()
@@ -40,6 +47,7 @@ class TaskerPluginService : NexusPluginService() {
     }
 
     override fun onDestroy() {
+        dispatcher.shutdown()
         runtime?.destroy()
         runtime = null
         surface = null
