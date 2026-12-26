@@ -58,6 +58,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -167,9 +168,14 @@ class AssistantPluginService : NexusPluginService() {
     private var skillSession: String? = null
     private val fallbackSkillSession by lazy { skillSessionFor(null) }
 
+    @Volatile private var tapEscalation: TapEscalation? = null
+
+    private fun canGoLive() = authStore.voiceMode == VoiceMode.TAP && !authStore.liveKey().isNullOrBlank()
+
     private val assistantToolRegistry by lazy {
         AssistantToolRegistry(
             definitions = listOf(
+                startLiveTool(::canGoLive) { tapEscalation },
                 TakePhotoTool(createTakePhotoToolCapabilities()),
                 RenderTemplateTool(inkPageToolRuntime, inkTemplateLoader),
                 RenderInkPageTool(inkPageToolRuntime),
@@ -341,6 +347,7 @@ class AssistantPluginService : NexusPluginService() {
         },
         cancelPipeline = ::cancelPipeline,
         resetCapture = ::resetCapture,
+        canGoLive = ::canGoLive,
         sessionBusy = {
             captureActive || pipelineJob?.isActive == true || snapshotSession != null ||
                 confirmationFlow.commitInFlight
@@ -620,7 +627,7 @@ class AssistantPluginService : NexusPluginService() {
             val search = if (context.enabled) LiveWorkspace(context.turn, local::nextLiveTurn) else null
             val registry = AssistantToolRegistry(
                 definitions = assistantProductivityTools(noteStore, reminderStore, reminderScheduler) +
-                    assistantCalendarTools(calendarGateway) + listOfNotNull(search) +
+                    assistantCalendarTools(calendarGateway) + listOfNotNull(search, endLiveTool) +
                     if (cameraAllowed()) liveCameraTools(vision) else emptyList(),
                 sessionContext = { AssistantToolSessionContext(active = live === controller) },
                 dynamicDefinitions = { operations },
@@ -632,7 +639,7 @@ class AssistantPluginService : NexusPluginService() {
                 availableToolNames = tools.names, workspaceEnabled = SEARCH_WORKSPACE_TOOL_NAME in tools.names,
             )
             val config = LiveConfig(key, model, liveInstructions(prompt, thread?.messages.orEmpty()),
-                fullDuplex, tools.declarations(engine))
+                fullDuplex, tools.declarations(engine), voice = authStore.liveVoice(engine))
             return LiveSetup(config, tools, tools::valid) { user, answer, image ->
                 if (keep && authStore.keepConversation()) serviceScope.launch(liveWrites) {
                     runCatching { threadStore.appendTurn(threadId, user, answer, hadPhoto = image) }
@@ -889,7 +896,10 @@ class AssistantPluginService : NexusPluginService() {
             return
         }
         if (id.startsWith("go-live:")) {
-            if (id == goLiveId && !captureActive && !uiController.isTyping) {
+            if (captureActive && uiController.offersGoLive(id)) {
+                // startLive closes the band and invalidates the capture before opening the Live mic.
+                startLive()
+            } else if (id == goLiveId && !captureActive && !uiController.isTyping) {
                 goLiveId = null
                 if (!startLive() && isNexusSessionOpen) surface?.hide()
             }
@@ -1236,7 +1246,7 @@ class AssistantPluginService : NexusPluginService() {
             }
             if (transcript.isEmpty()) {
                 uiController.showError("Didn't catch that")
-                return@launchPipeline
+                return@launchPipeline false
             }
             streamAssistantAnswer(transcript)
         }
@@ -1253,13 +1263,18 @@ class AssistantPluginService : NexusPluginService() {
         }
     }
 
-    private fun launchPipeline(block: suspend () -> Unit) {
+    private fun launchPipeline(block: suspend () -> Boolean) {
         goLiveId = null
         pipelineJob?.cancel()
         uiController.retireConfirmation()
-        val launched = serviceScope.launch {
+        val launched = serviceScope.launch(start = CoroutineStart.LAZY) {
             try {
-                block()
+                if (block() && pipelineJob === currentCoroutineContext()[Job] && canGoLive() &&
+                    !captureActive && !uiController.isTyping && isNexusSessionOpen
+                ) {
+                    pipelineJob = null
+                    startLive()
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -1273,6 +1288,7 @@ class AssistantPluginService : NexusPluginService() {
             }
         }
         pipelineJob = launched
+        launched.start()
     }
 
     private fun scheduleAccountContextSyncIfStale() {
@@ -1312,7 +1328,7 @@ class AssistantPluginService : NexusPluginService() {
         }
     }
 
-    private suspend fun streamAssistantAnswer(transcript: String) {
+    private suspend fun streamAssistantAnswer(transcript: String): Boolean {
         val noticeBandMode = uiController.isNoticeBandMode
         val providerId = selectedProviderId()
         uiController.showTransient("Thinking…")
@@ -1404,6 +1420,10 @@ class AssistantPluginService : NexusPluginService() {
             conversationId = conversationContext.threadId,
             requestId = requestId,
         )
+        val escalation = TapEscalation()
+        tapEscalation = escalation
+        fun tapAnswer(text: String) = escalation.answer(text, skillMemory.hudChoices() != null, canGoLive = ::canGoLive)
+        var startAfterTurn = false
         currentRequestId = request.requestId
         currentAssistantGeneration = captureGeneration
         photoCapturedRequestId = null
@@ -1445,7 +1465,7 @@ class AssistantPluginService : NexusPluginService() {
                     }
                     is AiProviderEvent.MessageDone -> {
                         completed = true
-                        val finalText = event.message.content.ifBlank { answer.toString() }
+                        val finalText = tapAnswer(event.message.content.ifBlank { answer.toString() })
                         if (confirmationFlow.stagedFor(requestId) != null) {
                             // The confirmation below is this turn's answer, whatever the model wrote.
                         } else if (finalText.isBlank()) {
@@ -1467,12 +1487,13 @@ class AssistantPluginService : NexusPluginService() {
                 }
             }
             if (!completed && confirmationFlow.stagedFor(requestId) == null) {
-                if (answer.isBlank()) {
+                val finalText = tapAnswer(answer.toString())
+                if (finalText.isBlank()) {
                     uiController.showError("No answer received. Try again.")
                 } else if (!workspaceEffectsAllowed()) {
                     failed = true
                 } else {
-                    finalAnswer = stripCitationMarkup(answer.toString())
+                    finalAnswer = stripCitationMarkup(finalText)
                 }
             }
             if (!failed && !workspaceEffectsAllowed()) failed = true
@@ -1487,7 +1508,8 @@ class AssistantPluginService : NexusPluginService() {
                     finalAnswer = staged.conversationNote.takeIf { confirmationFlow.present(staged) }
                 }
                 val choices = skillMemory.hudChoices().takeIf { staged == null }
-                if (staged == null && !finalAnswer.isNullOrBlank() && workspaceEffectsAllowed()) {
+                startAfterTurn = escalation.canStart(staged != null, choices != null) && canGoLive()
+                if (!startAfterTurn && staged == null && !finalAnswer.isNullOrBlank() && workspaceEffectsAllowed()) {
                     val actions = choices?.labels?.mapIndexed { index, label ->
                         NexusNoticeAction("${AssistantSkillMemory.CHOICE_ACTION_PREFIX}${choices.token}:$index", "send", label)
                     } ?: if (noticeBandMode && !inkAnswerOwnsPresentation(inkShownRequestId, currentRequestId)) {
@@ -1497,7 +1519,7 @@ class AssistantPluginService : NexusPluginService() {
                     // Attach actions in the final render. Persistence can outlive a dismissed band.
                     showAnswer(finalAnswer.orEmpty(), actions)
                 }
-                if (staged == null && workspaceEffectsAllowed()) {
+                if (!startAfterTurn && staged == null && workspaceEffectsAllowed()) {
                     answerSpeaker.speakCompletedAnswer(finalAnswer.orEmpty())
                 }
                 if (workspaceEffectsAllowed()) try {
@@ -1522,6 +1544,7 @@ class AssistantPluginService : NexusPluginService() {
                 }
             }
         } finally {
+            if (tapEscalation === escalation) tapEscalation = null
             confirmationGate.dropUnpresented(request.requestId)
             skillMemory.endTurn()
             turnSkillTools = emptyList()
@@ -1531,6 +1554,7 @@ class AssistantPluginService : NexusPluginService() {
                 photoJpegForCompletedTurn = null
             }
         }
+        return startAfterTurn && workspaceEffectsAllowed()
     }
 
     /** What became of a send, kept beside the draft so a later turn never has to guess. */

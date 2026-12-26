@@ -34,7 +34,9 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
         return liveJson("type" to "session.update", "session" to liveJson(
             "type" to "realtime", "instructions" to config.instructions,
             "output_modalities" to liveArray("audio"),
-            "audio" to liveJson("input" to input(fullDuplex), "output" to liveJson("format" to format())),
+            "audio" to liveJson("input" to input(fullDuplex), "output" to liveJson(
+                "format" to format(), "voice" to LiveEngine.OPENAI_REALTIME.validVoice(config.voice),
+            )),
             "tools" to config.tools,
         ))
     }

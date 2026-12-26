@@ -17,8 +17,8 @@ internal class FakeLiveSocket : LiveWebSocketClient, LiveSocket {
         this.listener = listener
         return this
     }
-    fun start(transport: LiveSessionTransport) {
-        transport.connect(LiveConfig("secret", "a/b", "prompt", true, liveArray()), events::add)
+    fun start(transport: LiveSessionTransport, voice: String? = null) {
+        transport.connect(LiveConfig("secret", "a/b", "prompt", true, liveArray(), voice), events::add)
         listener.opened()
         assertFalse(url.contains("secret"))
         assertFalse(sent.toString().contains("secret"))
@@ -28,12 +28,94 @@ internal class FakeLiveSocket : LiveWebSocketClient, LiveSocket {
 }
 
 class GeminiLiveTransportTest {
+    private val update = """{"sessionResumptionUpdate":{"resumable":true,"newHandle":"ephemeral"}}"""
+    private val away = """{"goAway":{}}"""
+    private val ready = """{"setupComplete":{}}"""
+
+    @Test fun reconnectRetiresOnlyOldSocketAndPreservesVoiceAndReady() {
+        val first = FakeLiveSocket()
+        val second = FakeLiveSocket()
+        val sockets = ArrayDeque(listOf(first, second))
+        val transport = GeminiLiveTransport(LiveWebSocketClient { url, headers, listener ->
+            sockets.removeFirst().open(url, headers, listener)
+        }) { 0L }
+        first.start(transport, "Aoede")
+        assertEquals(0, first.sent.single().getJSONObject("setup").getJSONObject("sessionResumption").length())
+        first.listener.received(ready)
+        first.listener.received(update)
+        first.listener.received(away)
+        assertTrue(first.closed)
+        first.listener.failed()
+        first.listener.received(away)
+        transport.audio(ByteArray(2))
+        second.listener.opened()
+        transport.audio(ByteArray(2))
+        val setup = second.sent.single().getJSONObject("setup")
+        assertEquals("ephemeral", setup.getJSONObject("sessionResumption").getString("handle"))
+        assertEquals("Aoede", setup.getJSONObject("generationConfig").getJSONObject("speechConfig")
+            .getJSONObject("voiceConfig").getJSONObject("prebuiltVoiceConfig").getString("voiceName"))
+        second.listener.received(ready)
+        assertEquals(listOf(LiveEvent.Ready), first.events)
+        transport.audio(ByteArray(2))
+        assertTrue(second.sent.last().has("realtimeInput"))
+        second.listener.received(away)
+        assertEquals(listOf(LiveEvent.Ready, LiveEvent.SessionEnding), first.events)
+        assertTrue(second.closed)
+    }
+
+    @Test fun resumeForwardsPendingToolResultsAndUsesUpdatedHandleAfterCooldown() {
+        var time = 0L
+        val socket = FakeLiveSocket()
+        val transport = GeminiLiveTransport(socket) { time }
+        socket.start(transport)
+        socket.listener.received(ready)
+        socket.listener.received(update)
+        socket.listener.received(away)
+        transport.results(listOf(AssistantToolCall("id", "read", "{}") to liveJson("ok" to true)))
+        socket.listener.opened()
+        assertEquals(2, socket.sent.size)
+        socket.listener.received(ready)
+        assertTrue(socket.sent.last().has("toolResponse"))
+        time += 10_000
+        socket.listener.received(update.replace("ephemeral", "fresh"))
+        socket.listener.received(away)
+        socket.listener.opened()
+        assertEquals("fresh", socket.sent.last().getJSONObject("setup").getJSONObject("sessionResumption").getString("handle"))
+        socket.listener.received(ready)
+        assertEquals(listOf(LiveEvent.Ready), socket.events)
+        transport.close()
+    }
+
+    @Test fun revokedHandleFailedSetupAndCloseDuringReconnectAreTerminal() {
+        for (scenario in listOf("revoked", "failed", "error", "close")) {
+            val socket = FakeLiveSocket()
+            val transport = GeminiLiveTransport(socket)
+            socket.start(transport)
+            val old = socket.listener
+            old.received(update)
+            if (scenario == "revoked") old.received("""{"sessionResumptionUpdate":{"resumable":false}}""")
+            old.received(away)
+            when (scenario) {
+                "revoked" -> assertSame(old, socket.listener)
+                "failed" -> socket.listener.failed()
+                "error" -> socket.listener.received("""{"error":{}}""")
+                "close" -> transport.close()
+            }
+            socket.listener.opened()
+            socket.listener.received(ready)
+            socket.listener.failed()
+            assertEquals(if (scenario == "close") emptyList() else listOf(LiveEvent.SessionEnding), socket.events)
+            assertEquals(1, socket.sent.size)
+        }
+    }
+
     @Test fun duplexAudioVisionAndFunctionCalls() {
         val socket = FakeLiveSocket()
         val transport = GeminiLiveTransport(socket)
         socket.start(transport)
         assertEquals("secret", socket.headers["x-goog-api-key"])
         val setup = socket.sent.single().getJSONObject("setup")
+        assertFalse(setup.getJSONObject("generationConfig").has("speechConfig"))
         assertEquals("models/a/b", setup.getString("model"))
         assertTrue(setup.has("outputAudioTranscription"))
         socket.listener.received("""{"setupComplete":{}}""")

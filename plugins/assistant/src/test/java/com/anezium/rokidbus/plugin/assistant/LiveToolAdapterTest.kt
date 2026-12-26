@@ -10,6 +10,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveToolAdapterTest {
+    @Test fun tapEscalationIsBoundToOneEnabledTurnWithoutChoicesOrConfirmation() = runTest {
+        var enabled = false
+        var turn = TapEscalation()
+        val registry = AssistantToolRegistry(listOf(startLiveTool({ enabled }) { turn }))
+        val features = AssistantProviderFeatures(true, true)
+        assertTrue(registry.availableDefinitions(features).isEmpty())
+        enabled = true
+        val stale = registry.newExecutionPhase(features)
+        turn = TapEscalation()
+        val call = AssistantToolCall("start", START_LIVE, "{}")
+        assertTrue(stale.execute(call) is AssistantToolResult.Error)
+        assertFalse(turn.canStart(false, false))
+        val phase = registry.newExecutionPhase(features)
+        assertTrue(phase.execute(call) is AssistantToolResult.Json)
+        assertTrue(turn.canStart(false, false))
+        assertEquals("Switching to Live.", turn.answer("", false) { true })
+        assertEquals("Sure.", turn.answer("Sure.", false) { true })
+        assertEquals("", turn.answer("", true) { true })
+        assertEquals("", turn.answer("", false) { false })
+        assertFalse(turn.canStart(true, false))
+        assertFalse(turn.canStart(false, true))
+        val live = LiveToolAdapter(AssistantToolRegistry(listOf(endLiveTool)), AssistantSkillMemory())
+        assertEquals(listOf(END_LIVE), live.names)
+    }
+
     @Test fun sanitizeNestedNullableFieldsWithoutStrippingPropertyNames() {
         val schema = JSONObject("""{"${'$'}schema":"x","type":"object","additionalProperties":false,"required":["type","fields"],
           "properties":{"type":{"type":["string","null"]},"fields":{"type":"array","items":{"type":"integer","foo":1}}}}""")

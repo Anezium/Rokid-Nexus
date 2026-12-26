@@ -25,6 +25,57 @@ import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AssistantLiveControllerTest {
+    private fun Session.endByVoice() = emit(LiveEvent.Calls(listOf(AssistantToolCall("end", END_LIVE, "{}"))))
+
+    @Test fun goodbyeStopsOnlyAfterPlaybackDrains() = runTest {
+        val s = start()
+        s.route = LiveRoute.EARBUDS_FULL_DUPLEX
+        s.endByVoice()
+        runCurrent()
+        val result = s.results.single().second
+        assertTrue(result.getBoolean("ok") && result.getBoolean("ending"))
+        s.draining = true
+        s.emit(LiveEvent.Audio(ByteArray(40)))
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        assertEquals(0, s.ended)
+        s.draining = false
+        s.live.routeChanged()
+        assertEquals(1, s.ended)
+        assertNull(s.lastError)
+    }
+
+    @Test fun goodbyeStopsOnTextOnlyCompletionOrStalledPlayback() = runTest {
+        for (draining in listOf(false, true)) {
+            val s = start()
+            s.endByVoice()
+            runCurrent()
+            s.draining = draining
+            s.emit(LiveEvent.Transcript(false, "Goodbye"))
+            s.emit(LiveEvent.Done)
+            runCurrent()
+            assertEquals(if (draining) 0 else 1, s.ended)
+            advanceTimeBy(6_001)
+            assertEquals(1, s.ended)
+            assertNull(s.lastError)
+        }
+    }
+
+    @Test fun goodbyeTimesOutWithoutReplyAndBargeInCancelsIt() = runTest {
+        for (event in listOf(null, LiveEvent.SpeechStarted, LiveEvent.Interrupted)) {
+            val s = start()
+            s.endByVoice()
+            runCurrent()
+            if (event != null) {
+                s.emit(event)
+                s.emit(LiveEvent.Done)
+            }
+            advanceTimeBy(6_001)
+            assertEquals(if (event == null) 1 else 0, s.ended)
+            s.live.stop()
+        }
+    }
+
     @get:Rule val folder = TemporaryFolder()
     private val linked = LinkStateBits.CXR_CONTROL_UP or LinkStateBits.SPP_DATA_UP
     private val worn = linked or LinkStateBits.GLASSES_WORN
@@ -103,7 +154,7 @@ class AssistantLiveControllerTest {
             val write = PluginSkillTool(skillEntry("save", effect = com.anezium.rokidbus.shared.skills.SkillEffect.ACTION),
                 gateway, { "test-session" }, { "test-turn" }, memory)
             val workspace = LiveWorkspace(workspaceTurn, { workspaceTurn })
-            val registry = AssistantToolRegistry(liveCameraTools(vision) + workspace, dynamicDefinitions = { listOf(tool, write) })
+            val registry = AssistantToolRegistry(liveCameraTools(vision) + workspace + endLiveTool, dynamicDefinitions = { listOf(tool, write) })
             val tools = LiveToolAdapter(registry, memory, workspace)
             val id = history.newThreadId()
             return LiveSetup(LiveConfig("", "", "", false, liveArray()), tools, tools::valid) { u, a, im ->
@@ -264,7 +315,7 @@ class AssistantLiveControllerTest {
     @Test fun applicationsEntryPreservesExplicitOpen() {
         val page = assistantEntryPage(14, VoiceMode.TAP)
         assertEquals(15L, page.revision)
-        assertEquals("Open app", page.actions.single().label)
+        assertEquals("Ask once", page.actions.single().label)
     }
 
     @Test fun muteBargeInAndDisconnect() = runTest {

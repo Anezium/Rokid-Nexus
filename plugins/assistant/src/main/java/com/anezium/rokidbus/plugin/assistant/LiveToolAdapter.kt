@@ -163,6 +163,65 @@ internal class LiveToolAdapter(
     }
 }
 
+internal const val END_LIVE = "end_live"
+internal const val START_LIVE = "start_live"
+
+internal val endLiveTool = VoiceSessionTool(
+    END_LIVE,
+    "Only when explicitly asked to end the Live voice session (stop live, end live, arr?te le live, " +
+        "that's all, hang up). Say a brief goodbye afterwards.",
+) { AssistantToolResult.Json("""{"ok":true,"ending":true}""") }
+
+internal class TapEscalation {
+    @Volatile private var requested = false
+
+    fun canStart(hasConfirmation: Boolean, hasChoices: Boolean) = requested && !hasConfirmation && !hasChoices
+
+    // A tool-only reply still needs a nonempty answer for conversation history.
+    fun answer(text: String, hasChoices: Boolean, canGoLive: () -> Boolean): String =
+        if (text.isBlank() && canStart(false, hasChoices) && canGoLive()) "Switching to Live." else text
+
+    fun request(): AssistantToolResult {
+        requested = true
+        return AssistantToolResult.Json("""{"ok":true}""")
+    }
+}
+
+internal fun startLiveTool(enabled: () -> Boolean, current: () -> TapEscalation?) = VoiceSessionTool(
+    START_LIVE,
+    "Only when the wearer explicitly asks to switch to continuous Live voice mode. " +
+        "Never for a casual mention of live. Acknowledge briefly.",
+    enabled,
+    current,
+) { AssistantToolResult.Error("unavailable") }
+
+internal class VoiceSessionTool(
+    override val name: String,
+    override val description: String,
+    private val enabled: () -> Boolean = { true },
+    private val current: (() -> TapEscalation?)? = null,
+    private val run: () -> AssistantToolResult,
+) : AssistantToolDefinition {
+    override val parametersSchema = TAKE_PHOTO_PARAMETERS_SCHEMA
+    override val sideEffecting = true
+    override val progressLabel: String? = null
+    override fun isAvailable(context: AssistantToolAvailabilityContext) = context.session.active && enabled()
+
+    override fun bindToTurn(workspaceVersion: Pair<Long, Long>?, workspaceTurn: WorkspaceTurnAccess?): AssistantToolDefinition {
+        val turn = current?.invoke() ?: return this
+        return VoiceSessionTool(name, description, enabled) {
+            if (enabled() && current.invoke() === turn) turn.request() else AssistantToolResult.Error("unavailable")
+        }
+    }
+
+    override fun validate(argumentsJson: String): AssistantToolValidation {
+        val args = runCatching { JSONObject(argumentsJson.ifBlank { "{}" }) }.getOrNull()
+        return if (args?.length() == 0) AssistantToolValidation.Valid(args) else AssistantToolValidation.Invalid()
+    }
+
+    override suspend fun execute(call: AssistantToolCall, arguments: JSONObject) = run()
+}
+
 internal fun liveCameraTools(vision: LiveVisionController): List<AssistantToolDefinition> = listOf(
     LiveCameraTool(TAKE_PHOTO_TOOL_NAME, TAKE_PHOTO_TOOL_DESCRIPTION) { vision.photo() },
 )

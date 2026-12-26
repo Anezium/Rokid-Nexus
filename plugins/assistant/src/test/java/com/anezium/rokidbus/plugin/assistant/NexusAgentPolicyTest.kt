@@ -196,8 +196,10 @@ class NexusAgentPolicyTest {
 
     @Test
     fun `Hermes text bridge allowlist contains only the approved phone tools`() {
+        assertFalse(END_LIVE in HERMES_TEXT_TOOL_NAMES)
         assertEquals(
             setOf(
+                START_LIVE,
                 TAKE_PHOTO_TOOL_NAME,
                 TAKE_NOTE_TOOL_NAME,
                 LIST_NOTES_TOOL_NAME,

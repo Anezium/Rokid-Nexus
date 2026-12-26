@@ -11,6 +11,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveHudTest {
+    @Test fun tapEntryAndVoiceInstructionsAreExplicit() {
+        assertEquals(listOf("Ask once", "Go Live"),
+            assistantEntryPage(0, VoiceMode.TAP, true).actions.map { it.label })
+        assertTrue(liveInstructions("", emptyList()).contains("end_live"))
+    }
+
     private fun checkPage(page: NexusPage.Content, version: Int) {
         val decoded = PageTemplateContract.decode(page.body.template, PageTemplateContract.encode(page.body).toString(),
             page.actions.map { PageSurfaceAction(it.id, it.label, it.kind.wireValue, it.confirm) }, "assistant", version)

@@ -2469,12 +2469,42 @@ class AssistantUiControllerTest {
     }
 
     /** Unpaced unless asked: most of these tests are about what is sent, not when. */
+    @Test fun listeningGoLiveIsBoundToTheCurrentBandAndRetiresOnTyping() = runTest {
+        val renderer = FakeRenderer(supportsNotice = true, supportsQuestionField = true)
+        var enabled = true
+        val controller = controller(renderer, canGoLive = { enabled })
+        fun listen(): String {
+            controller.onLauncherOpen()
+            controller.beginGestureFlow()
+            controller.showListening(legacyForceShow = true)
+            advanceTimeBy(AssistantUiController.TYPE_CHIP_ARM_DELAY_MS)
+            runCurrent()
+            assertTrue(controller.offersTyping)
+            val actions = renderer.noticeActions.last()
+            assertEquals(listOf("Type", "Go Live"), actions.map { it.label })
+            return actions.last().id
+        }
+        val first = listen()
+        assertTrue(controller.offersGoLive(first))
+        enabled = false
+        assertFalse(controller.offersGoLive(first))
+        controller.onClose()
+        enabled = true
+        val second = listen()
+        assertFalse(controller.offersGoLive(first))
+        assertTrue(controller.offersGoLive(second))
+        controller.beginTyping()
+        assertFalse(controller.offersGoLive(second))
+        controller.onClose()
+    }
+
     private fun TestScope.controller(
         renderer: FakeRenderer,
         noticeIntervalMs: Long = 0L,
         busy: () -> Boolean = { false },
         speaking: () -> Boolean = { false },
         stopSpeech: () -> Unit = {},
+        canGoLive: () -> Boolean = { false },
         onConfirmationLost: () -> Unit = {},
     ): AssistantUiController =
         AssistantUiController(
@@ -2486,6 +2516,7 @@ class AssistantUiControllerTest {
             sessionBusy = busy,
             answerSpeaking = speaking,
             stopSpeech = stopSpeech,
+            canGoLive = canGoLive,
             onConfirmationLost = onConfirmationLost,
         )
 

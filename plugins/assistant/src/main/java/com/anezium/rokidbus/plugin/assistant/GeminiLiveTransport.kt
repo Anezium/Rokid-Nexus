@@ -2,9 +2,21 @@ package com.anezium.rokidbus.plugin.assistant
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Timer
 import java.util.UUID
+import kotlin.concurrent.schedule
 
-internal class GeminiLiveTransport(client: LiveWebSocketClient = OkHttpLiveClient) : JsonLiveTransport(client) {
+internal class GeminiLiveTransport(
+    client: LiveWebSocketClient = OkHttpLiveClient,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
+) : JsonLiveTransport(client) {
+    private var handle: String? = null
+    private var lastResume: Long? = null
+    private var resumeTimeout: Timer? = null
+    private var ready = false
+    private var ended = false
+    private val pending = ArrayDeque<JSONObject>()
+
     @Volatile private var suppressOutput = false
     // Reader-thread state. Gemini can finish an interrupted turn after new input transcription
     // and emits an empty turnComplete after toolCall before replying to toolResponse.
@@ -16,8 +28,14 @@ internal class GeminiLiveTransport(client: LiveWebSocketClient = OkHttpLiveClien
     override fun headers(config: LiveConfig) = mapOf("x-goog-api-key" to config.key)
 
     override fun setup(config: LiveConfig) = liveJson("setup" to liveJson(
+        "sessionResumption" to liveJson("handle" to handle),
         "model" to "models/" + config.model.removePrefix("models/"),
-        "generationConfig" to liveJson("responseModalities" to liveArray("AUDIO")),
+        "generationConfig" to liveJson(
+            "responseModalities" to liveArray("AUDIO"),
+            "speechConfig" to LiveEngine.GEMINI_LIVE.validVoice(config.voice)?.let {
+                liveJson("voiceConfig" to liveJson("prebuiltVoiceConfig" to liveJson("voiceName" to it)))
+            },
+        ),
         "systemInstruction" to liveJson("parts" to liveArray(liveJson("text" to config.instructions))),
         "contextWindowCompression" to liveJson("slidingWindow" to liveJson()),
         "inputAudioTranscription" to liveJson(),
@@ -44,11 +62,75 @@ internal class GeminiLiveTransport(client: LiveWebSocketClient = OkHttpLiveClien
     override fun mutedKeepAlive() = input("audio", "audio/pcm;rate=16000", ByteArray(640))
     override fun pauseInput() = send(liveJson("realtimeInput" to liveJson("audioStreamEnd" to true)))
 
+    @Synchronized
+    override fun send(frame: JSONObject) {
+        if (ended) return
+        if (resumeTimeout == null) return super.send(frame)
+        // Do not replay old microphone or camera samples into the resumed turn.
+        val input = frame.optJSONObject("realtimeInput")
+        if (input?.has("audio") == true || input?.has("video") == true) return
+        if (pending.size >= 16) return endSession()
+        pending.addLast(frame)
+    }
+
+    private fun endSession() {
+        if (ended) return
+        ended = true
+        emit(LiveEvent.SessionEnding)
+        close()
+    }
+
+    @Synchronized
+    override fun connectionFailed() {
+        if (resumeTimeout != null) endSession() else if (!ended) super.connectionFailed()
+    }
+
+    @Synchronized
+    override fun close() {
+        ended = true
+        handle = null
+        pending.clear()
+        resumeTimeout?.cancel()
+        resumeTimeout = null
+        super.close()
+    }
+
+    private fun resume() {
+        val now = nowMs()
+        if (handle == null || resumeTimeout != null || lastResume?.let { now - it < 10_000 } == true) {
+            return endSession()
+        }
+        lastResume = now
+        val timer = Timer(true)
+        resumeTimeout = timer
+        timer.schedule(10_000) {
+            synchronized(this@GeminiLiveTransport) {
+                if (resumeTimeout === timer) endSession()
+            }
+        }
+        try {
+            openSocket()
+        } catch (_: Exception) {
+            endSession()
+        }
+    }
+
+    @Synchronized
     override fun receive(frame: JSONObject) {
-        // Resumption handles are ephemeral. Never persist one or silently restart the microphone.
-        if (frame.has("goAway")) return emit(LiveEvent.SessionEnding)
-        if (frame.has("sessionResumptionUpdate")) return
-        if (frame.has("setupComplete")) emit(LiveEvent.Ready)
+        if (ended) return
+        frame.optJSONObject("sessionResumptionUpdate")?.let { update ->
+            if (update.optBoolean("resumable")) {
+                (update.opt("newHandle") as? String)?.takeIf { it.isNotBlank() }?.let { handle = it }
+            } else handle = null
+        }
+        if (frame.has("goAway")) return resume()
+        if (frame.has("setupComplete")) {
+            resumeTimeout?.cancel()
+            resumeTimeout = null
+            while (pending.isNotEmpty()) super.send(pending.removeFirst())
+            if (!ready) emit(LiveEvent.Ready)
+            ready = true
+        }
         frame.optJSONObject("serverContent")?.let { content ->
             val interrupted = content.optBoolean("interrupted")
             val suppressed = suppressOutput

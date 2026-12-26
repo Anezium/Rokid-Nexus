@@ -54,6 +54,21 @@ class CodexAuthStore internal constructor(
     internal fun liveKey(engine: LiveEngine = liveEngine): String? =
         if (engine == LiveEngine.GEMINI_LIVE) geminiLiveApiKey else apiKey()
 
+    internal var geminiLiveVoice: String?
+        get() = liveVoice(LiveEngine.GEMINI_LIVE)
+        set(value) = setLiveVoice(LiveEngine.GEMINI_LIVE, value)
+
+    internal var openAiLiveVoice: String?
+        get() = liveVoice(LiveEngine.OPENAI_REALTIME)
+        set(value) = setLiveVoice(LiveEngine.OPENAI_REALTIME, value)
+
+    internal fun liveVoice(engine: LiveEngine = liveEngine): String? =
+        engine.validVoice(runCatching { prefs.getString("live_voice.${engine.name}", null) }.getOrNull())
+
+    internal fun setLiveVoice(engine: LiveEngine, voice: String?) {
+        prefs.edit().putString("live_voice.${engine.name}", engine.validVoice(voice)).apply()
+    }
+
     internal var liveModel: String
         get() = prefs.getString("live_model.${liveEngine.name}", null)?.takeIf(String::isNotBlank)
             ?: liveEngine.defaultModel

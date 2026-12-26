@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OpenAiRealtimeTransportTest {
+    @Test fun onlyValidOpenAiVoiceIsSent() {
+        for (voice in listOf(null, " ", "Kore", "coral")) {
+            val socket = FakeLiveSocket()
+            socket.start(OpenAiRealtimeTransport(socket), voice)
+            val output = socket.sent.single().getJSONObject("session").getJSONObject("audio").getJSONObject("output")
+            assertEquals(voice == "coral", output.has("voice"))
+            if (voice == "coral") assertEquals(voice, output.getString("voice"))
+        }
+    }
+
     @Test fun gaSetupFramesAndCancellation() {
         val socket = FakeLiveSocket()
         val transport = OpenAiRealtimeTransport(socket)

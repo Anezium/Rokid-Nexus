@@ -10,6 +10,7 @@ class AssistantLiveSettingsActivity : Activity() {
     private lateinit var engine: AssistantPhoneUi.Segmented<LiveEngine>
     private lateinit var vision: AssistantPhoneUi.SwitchRow
     private lateinit var key: AssistantPhoneUi.Row
+    private lateinit var voice: AssistantPhoneUi.Row
     private lateinit var model: AssistantPhoneUi.Row
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -22,6 +23,14 @@ class AssistantLiveSettingsActivity : Activity() {
         ) { store.liveEngine = it; render() }
         key = AssistantPhoneUi.navRow(this, "API key", onClick = ::editKey)
         model = AssistantPhoneUi.navRow(this, "Live model", onClick = ::editModel)
+        voice = AssistantPhoneUi.navRow(this, "Voice") {
+            val current = store.liveEngine
+            val options = listOf(null to "Default") + current.voices.map { it to it }
+            AssistantPhoneUi.choose(this, "Voice", options, store.liveVoice(current)) {
+                store.setLiveVoice(current, it)
+                render()
+            }
+        }
         vision = AssistantPhoneUi.SwitchRow(this, "Vision") {
             if (it) "On request · One photo at a time" else "Off · No camera access in Live"
         }.onChange {
@@ -31,14 +40,14 @@ class AssistantLiveSettingsActivity : Activity() {
         }
 
         AssistantPhoneUi.setPage(this, AssistantPhoneUi.backHeader(this, "Live voice"), AssistantPhoneUi.column(this).apply {
-            addView(AssistantPhoneUi.group(context, mode.view, engine.view, key, model), NexusUi.block())
+            addView(AssistantPhoneUi.group(context, mode.view, engine.view, key, model, voice), NexusUi.block())
             addView(AssistantPhoneUi.hint(context,
                 "Full-duplex on earbuds · Half-duplex on glasses speakers. Without a verified private output, read replies on the glasses."),
                 NexusUi.block())
             addView(AssistantPhoneUi.group(context, vision.view), NexusUi.block())
             addView(NexusUi.activityDisplaySettingsRow(context, "assistant"), NexusUi.block())
             addView(AssistantPhoneUi.hint(context,
-                "Ask Live to look at something, or press Photo. Assistant does not save these images. Mute pauses voice only. Engine and model changes apply next session."),
+                "Ask Live to look at something, or press Photo. Assistant does not save these images. Mute pauses voice only. Engine, model and voice changes apply next session."),
                 NexusUi.block())
         })
         render()
@@ -49,6 +58,7 @@ class AssistantLiveSettingsActivity : Activity() {
         engine.render(store.liveEngine)
         key.sub(store.liveEngine.title + if (store.liveKey().isNullOrBlank()) " · Add key" else " · Saved")
         model.sub(store.liveModel)
+        voice.sub(store.liveVoice() ?: "Default")
         vision.render(store.liveVisionPolicy == LiveVisionPolicy.ON_REQUEST)
     }
 

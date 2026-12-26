@@ -94,6 +94,7 @@ internal class AssistantUiController(
     private val stopSpeech: () -> Unit = {},
     private val holderRecheckMs: Long = HOLDER_RECHECK_MS,
     private val holderSpeechBudgetMs: Long = HOLDER_SPEECH_BUDGET_MS,
+    private val canGoLive: () -> Boolean = { false },
     /** The band asking the wearer to confirm a send is gone, or about to be replaced. */
     private val onConfirmationLost: () -> Unit = {},
 ) : AssistantConfirmationUi {
@@ -213,8 +214,11 @@ internal class AssistantUiController(
      * though the chip itself stays drawn until the band moves on.
      */
     val offersTyping: Boolean
-        get() = listening && typeChipLive && noticeShown && bandActions == TYPE_ACTIONS &&
+        get() = listening && typeChipLive && noticeShown && bandActions.containsAll(TYPE_ACTIONS) &&
             inputMode == AssistantInputMode.VOICE_AND_TYPE
+
+    fun offersGoLive(id: String): Boolean =
+        offersTyping && !isTyping && id.startsWith("go-live:") && bandActions.any { it.id == id } && canGoLive()
 
     /** The Input setting as these glasses can honour it right now; see [effectiveInputMode]. */
     val inputMode: AssistantInputMode
@@ -571,9 +575,12 @@ internal class AssistantUiController(
             if (!listening || !noticeShown || !useNoticeBand()) return@launch
             // The setting may have changed while this capture was listening.
             if (inputMode != AssistantInputMode.VOICE_AND_TYPE) return@launch
-            if (notices.update(NexusNoticeUpdate(actions = TYPE_ACTIONS)) == NexusSdkResult.SENT) {
+            val actions = if (canGoLive()) {
+                TYPE_ACTIONS + NexusNoticeAction("go-live:${java.util.UUID.randomUUID()}", "mic", "Go Live")
+            } else TYPE_ACTIONS
+            if (notices.update(NexusNoticeUpdate(actions = actions)) == NexusSdkResult.SENT) {
                 typeChipLive = true
-                bandActions = TYPE_ACTIONS
+                bandActions = actions
             }
         }
     }
@@ -604,7 +611,7 @@ internal class AssistantUiController(
 
     /** Whatever the band should carry now: the Type chip while it is live, nothing otherwise. */
     private fun wantedActions(): List<NexusNoticeAction> =
-        if (listening && typeChipLive) TYPE_ACTIONS else emptyList()
+        if (listening && typeChipLive) bandActions else emptyList()
 
     /** True when [wanted] would leave something behind that only a fresh show can remove. */
     private fun needsFreshShow(wanted: List<NexusNoticeAction>): Boolean =

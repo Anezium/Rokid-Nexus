@@ -84,6 +84,8 @@ internal class AssistantLiveController(
     private var toolsStarted = 0L
     private var resetTools = false
     private var completedTurn = false
+    private var endAfterReply: Job? = null
+    private var speechGeneration = 0L
     // Realtime input transcription is asynchronous and may trail response.done.
     private val pendingAnswers = linkedMapOf<String, Pair<String, Boolean>>()
     private var answer = ""
@@ -217,7 +219,22 @@ internal class AssistantLiveController(
         }
     }
 
+    private fun cancelGoodbye() {
+        speechGeneration++
+        endAfterReply?.cancel()
+        endAfterReply = null
+    }
+
+    private fun armGoodbye(timeoutMs: Long = 6_000) {
+        endAfterReply?.cancel()
+        endAfterReply = scope.launch {
+            delay(timeoutMs)
+            stop()
+        }
+    }
+
     private fun playbackEnded() {
+        if (endAfterReply != null && completedTurn && !output.draining) return stop()
         playingItem = null
         if (state == LiveState.SPEAKING) change(LiveState.LISTENING)
     }
@@ -312,6 +329,7 @@ internal class AssistantLiveController(
             LiveEvent.SessionEnding -> stop("Live session limit reached. Start Live again to continue.")
             is LiveEvent.ReplyFailed -> if (!band.message(event.message)) render(event.message)
             LiveEvent.SpeechStarted -> {
+                cancelGoodbye()
                 beginInput()
                 if (output.draining) {
                     playingItem?.let { transport.truncate(it, output.playedMs) }
@@ -332,6 +350,7 @@ internal class AssistantLiveController(
                 interrupt()
             }
             is LiveEvent.Audio -> if (state != LiveState.MUTED && unworn == null) {
+                if (endAfterReply != null && !receivingAudio) armGoodbye(30_000)
                 receivingAudio = true
                 if (output.play(event.pcm)) {
                     playingItem = event.item
@@ -405,6 +424,7 @@ internal class AssistantLiveController(
         ) return stop("Live tool limit reached")
         // The hub permits one skill invocation per session. Give every call its own job so
         // cancellation can remove a queued sibling without aborting an already dispatched write.
+        val generation = speechGeneration
         val outputs = mutableListOf<Pair<AssistantToolCall, JSONObject>>()
         val jobs = calls.map { call ->
             awaitingResults += call.callId
@@ -440,7 +460,11 @@ internal class AssistantLiveController(
             val deliver = outputs.filter { it.first.callId in awaitingResults }
             calls.forEach { awaitingResults.remove(it.callId) }
             if (!prepared.valid()) stop("Workspace access changed")
-            else if (deliver.isNotEmpty()) transport.results(deliver)
+            else if (deliver.isNotEmpty()) {
+                val ending = deliver.any { (call, result) -> call.name == END_LIVE && result.optBoolean("ending") }
+                if (ending && generation == speechGeneration) armGoodbye()
+                transport.results(deliver)
+            }
         }
     }
 
@@ -449,6 +473,7 @@ internal class AssistantLiveController(
     }
 
     private fun interrupt() {
+        cancelGoodbye()
         cancelReads(activeCalls.keys.toSet())
         toolRounds = 0
         resetTools = true
@@ -497,6 +522,10 @@ internal class AssistantLiveController(
         partialItem = null
         resetTools = true
         completedTurn = true
+        if (endAfterReply != null) {
+            if (!output.draining) return stop()
+            armGoodbye()
+        }
         if (state == LiveState.SPEAKING && !output.draining) playbackEnded() else host.publish(status)
     }
 
