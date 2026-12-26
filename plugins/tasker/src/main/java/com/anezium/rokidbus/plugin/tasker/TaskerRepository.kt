@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.CancellationSignal
+import android.os.OperationCanceledException
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
@@ -45,9 +46,9 @@ class TaskerRepository(private val context: Context) {
             )
         }
 
-        val prefs = queryPrefs()
+        val prefs = runCatching { queryPrefs() }.getOrNull()
         val runPermissionGranted = hasRunTaskPermission()
-        val tasks = queryTasks().orEmpty().distinctBy { it.name.lowercase() }
+        val tasks = runCatching { queryTasks() }.getOrNull().orEmpty().distinctBy { it.name.lowercase() }
         val message = when {
             prefs != null && !prefs.enabled -> "Tasker is disabled."
             prefs != null && !prefs.externalAccess -> "Enable Tasker external access in Tasker preferences."
@@ -85,7 +86,7 @@ class TaskerRepository(private val context: Context) {
         if (snapshot.tasks.none { it.name == taskName }) {
             return@withContext TaskerRunResult(taskName, false, "Task not found: $taskName")
         }
-        val packageName = taskerPackageName()
+        val packageName = runCatching { taskerPackageName() }.getOrNull()
             ?: return@withContext TaskerRunResult(taskName, false, "Tasker package disappeared.")
 
         runCatching {
@@ -96,14 +97,29 @@ class TaskerRepository(private val context: Context) {
         )
     }
 
-    internal fun skillSnapshot(signal: CancellationSignal): TaskerInventory? {
-        val packageName = taskerPackageName() ?: return null
-        if (!hasRunTaskPermission()) return null
-        val prefs = queryPrefs(signal) ?: return null
-        if (!prefs.enabled || !prefs.externalAccess) return null
-        val tasks = queryTasks(signal) ?: return null
-        if (!hasRunTaskPermission() || taskerPackageName() != packageName) return null
-        return TaskerInventory(packageName, tasks)
+    internal fun skillSnapshot(signal: CancellationSignal): TaskerSkillSnapshot {
+        if (signal.isCanceled) return TaskerSkillSnapshot.Cancelled
+        val snapshot = try {
+            readInventory(signal)
+        } catch (_: OperationCanceledException) {
+            TaskerSkillSnapshot.Cancelled
+        } catch (_: SecurityException) {
+            TaskerSkillSnapshot.SetupRequired
+        } catch (_: Exception) {
+            TaskerSkillSnapshot.Unavailable
+        }
+        return if (signal.isCanceled) TaskerSkillSnapshot.Cancelled else snapshot
+    }
+
+    private fun readInventory(signal: CancellationSignal): TaskerSkillSnapshot {
+        val packageName = taskerPackageName() ?: return TaskerSkillSnapshot.SetupRequired
+        if (!hasRunTaskPermission()) return TaskerSkillSnapshot.SetupRequired
+        val prefs = queryPrefs(signal) ?: return TaskerSkillSnapshot.Unavailable
+        if (!prefs.enabled || !prefs.externalAccess) return TaskerSkillSnapshot.SetupRequired
+        signal.throwIfCanceled()
+        val tasks = queryTasks(signal) ?: return TaskerSkillSnapshot.Unavailable
+        if (!hasRunTaskPermission() || taskerPackageName() != packageName) return TaskerSkillSnapshot.SetupRequired
+        return TaskerSkillSnapshot.Ready(TaskerInventory(packageName, tasks))
     }
 
     internal fun broadcast(packageName: String, name: String) {
@@ -117,12 +133,16 @@ class TaskerRepository(private val context: Context) {
     }
 
     private fun isTaskerInstalled(): Boolean {
-        return taskerPackageName() != null
+        return runCatching { taskerPackageName() }.getOrNull() != null
     }
 
     private fun taskerPackageName(): String? {
         return listOf(TASKER_PACKAGE, LEGACY_TASKER_PACKAGE).firstOrNull {
-            runCatching { context.packageManager.isPackageEnabled(it) }.getOrDefault(false)
+            try {
+                context.packageManager.isPackageEnabled(it)
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
         }
     }
 
@@ -131,38 +151,34 @@ class TaskerRepository(private val context: Context) {
     }
 
     private fun queryPrefs(signal: CancellationSignal? = null): TaskerPrefs? {
-        return runCatching {
-            context.contentResolver.query(TASKER_PREFS_URI, null, null, null, null, signal)?.use { cursor ->
-                if (!cursor.moveToFirst()) return@use null
-                val enabled = cursor.getBooleanColumn("enabled", defaultValue = signal == null)
-                val externalAccess = cursor.getBooleanColumn("ext_access", defaultValue = false)
-                TaskerPrefs(enabled = enabled, externalAccess = externalAccess)
-            }
-        }.getOrNull()
+        return context.contentResolver.query(TASKER_PREFS_URI, null, null, null, null, signal)?.use { cursor ->
+            if (!cursor.moveToFirst()) return@use null
+            val enabled = cursor.getBooleanColumn("enabled", defaultValue = signal == null)
+            val externalAccess = cursor.getBooleanColumn("ext_access", defaultValue = false)
+            TaskerPrefs(enabled = enabled, externalAccess = externalAccess)
+        }
     }
 
     private fun queryTasks(signal: CancellationSignal? = null): List<TaskerTask>? {
-        return runCatching {
-            context.contentResolver.query(TASKER_TASKS_URI, null, null, null, null, signal)?.use { cursor ->
-                val nameCol = cursor.getColumnIndex("name")
-                if (nameCol < 0) return@use null
-                val projectCol = cursor.getColumnIndex("project_name")
-                buildList<TaskerTask> {
-                    while (cursor.moveToNext()) {
-                        signal?.throwIfCanceled()
-                        val name = cursor.getStringOrBlank(nameCol)
-                        if (name.isNotBlank()) {
-                            add(
-                                TaskerTask(
-                                    name = name,
-                                    projectName = cursor.getStringOrBlank(projectCol),
-                                ),
-                            )
-                        }
+        return context.contentResolver.query(TASKER_TASKS_URI, null, null, null, null, signal)?.use { cursor ->
+            val nameCol = cursor.getColumnIndex("name")
+            if (nameCol < 0) return@use null
+            val projectCol = cursor.getColumnIndex("project_name")
+            buildList<TaskerTask> {
+                while (cursor.moveToNext()) {
+                    signal?.throwIfCanceled()
+                    val name = cursor.getStringOrBlank(nameCol)
+                    if (name.isNotBlank()) {
+                        add(
+                            TaskerTask(
+                                name = name,
+                                projectName = cursor.getStringOrBlank(projectCol),
+                            ),
+                        )
                     }
                 }
             }
-        }.getOrNull()
+        }
     }
 
     private data class TaskerPrefs(

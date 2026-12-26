@@ -5,7 +5,7 @@
       "id": "list_tasks",
       "version": 1,
       "label": "List Tasker tasks",
-      "description": "List up to ten named Tasker tasks with project names and task references. Optionally filter by a case-insensitive substring of the task name. Requires Tasker external access and run permission.",
+      "description": "List up to ten named Tasker tasks with project names and task references. If truncated, narrow query to a case-insensitive name substring. Requires Tasker external access and run permission.",
       "examples": ["List my Tasker tasks"],
       "effect": "read", "cancellable": true, "deduplicates": true,
       "requires": [], "prerequisites": [], "data": ["text"],
@@ -16,6 +16,7 @@
       "output": {
         "type": "object",
         "properties": {
+          "truncated": {"type": "boolean"},
           "tasks": {
             "type": "array", "maxItems": 10,
             "items": {
@@ -29,14 +30,14 @@
             }
           }
         },
-        "required": ["tasks"]
+        "required": ["tasks", "truncated"]
       }
     },
     {
       "id": "run_task",
       "version": 1,
       "label": "Run a Tasker task",
-      "description": "Run an automation with all its configured effects. Supply exactly one task reference or full task name (case-insensitive). Choose a task if ambiguous. Accepted only confirms broadcast dispatch to Tasker.",
+      "description": "Run an automation with all its configured effects. Supply exactly one task reference or full task name (case-insensitive). Case variants prompt a choice. Duplicate exact names or too many choices return unavailable. Accepted only confirms broadcast dispatch to Tasker.",
       "examples": ["Run my Morning task"],
       "effect": "action", "cancellable": false, "deduplicates": false,
       "requires": [], "prerequisites": [], "data": ["text", "status"],

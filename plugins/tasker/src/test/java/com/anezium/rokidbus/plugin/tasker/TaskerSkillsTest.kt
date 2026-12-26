@@ -27,7 +27,7 @@ class TaskerSkillsTest {
     private fun call(operation: String, args: JSONObject = JSONObject()): TaskerSkillOutcome {
         assertEquals(SkillValidation.Valid, SkillSchemaValidator.validate(args, catalog.operation(operation)!!.input))
         return TaskerSkills(
-            read = { reads++; inventory.also { afterRead() } },
+            read = { reads++; (inventory?.let { TaskerSkillSnapshot.Ready(it) } ?: TaskerSkillSnapshot.SetupRequired).also { afterRead() } },
             broadcast = { pkg, name -> sent += "$pkg/$name" },
         ).run(operation, args, { remaining }, { cancelled })
     }
@@ -45,6 +45,7 @@ class TaskerSkillsTest {
         assertEquals(SkillEffect.READ, catalog.operation("list_tasks")!!.effect)
         assertTrue(catalog.operation("list_tasks")!!.deduplicates)
         assertEquals(SkillEffect.ACTION, catalog.operation("run_task")!!.effect)
+        assertFalse(catalog.operation("run_task")!!.deduplicates)
         assertTrue(catalog.operations.all { it.requires.isEmpty() })
         val rows = listTasks("ORN")
         assertEquals(1, rows.length())
@@ -78,9 +79,13 @@ class TaskerSkillsTest {
         assertEquals(TaskerSkillOutcome.Accepted, runBy("task", choices.last().reference.value))
         assertEquals(listOf("tasker/MORNING"), sent)
         inventory = TaskerInventory("tasker", List(12) { TaskerTask("Morning", "Project $it") })
-        val duplicates = (runBy("name", "Morning") as TaskerSkillOutcome.Choice).choices
-        assertEquals(SkillLimits.MAX_CHOICES, duplicates.size)
-        assertEquals(failure(SkillErrorCodes.UNAVAILABLE), runBy("task", duplicates.first().reference.value))
+        assertEquals(failure(SkillErrorCodes.UNAVAILABLE), runBy("name", "Morning"))
+        assertEquals(failure(SkillErrorCodes.UNAVAILABLE), runBy("task", listTasks().getJSONObject(0).getString("task")))
+        val variants = List(SkillLimits.MAX_CHOICES + 1) { n ->
+            TaskerTask("morning".mapIndexed { i, c -> if ((n shr i) and 1 == 1) c.uppercaseChar() else c }.joinToString(""))
+        }
+        inventory = TaskerInventory("tasker", variants)
+        assertEquals(failure(SkillErrorCodes.UNAVAILABLE), runBy("name", "morning"))
         assertEquals(1, sent.size)
     }
 
@@ -89,7 +94,7 @@ class TaskerSkillsTest {
         inventory = TaskerInventory("tasker", listOf(morning.copy(projectName = "Work")))
         assertEquals(failure(SkillErrorCodes.STALE_REFERENCE), runBy("task", ref))
         afterRead = { inventory = TaskerInventory("tasker", emptyList()) }
-        assertEquals(failure(SkillErrorCodes.STALE_REFERENCE), runBy("name", "Morning"))
+        assertEquals(failure("task_not_found"), runBy("name", "Morning"))
         assertTrue(sent.isEmpty())
     }
 
@@ -116,20 +121,66 @@ class TaskerSkillsTest {
     }
 
     @Test fun `permission denial and uncertain broadcast delivery never claim success`() {
-        fun attempt(error: Exception) = TaskerSkills({ inventory }, { _, _ -> throw error })
+        fun attempt(error: Exception) = TaskerSkills({ TaskerSkillSnapshot.Ready(inventory!!) }, { _, _ -> throw error })
             .run("run_task", JSONObject().put("name", "Morning"), { remaining }, { false })
         assertEquals(failure(SkillErrorCodes.SETUP_REQUIRED), attempt(SecurityException()))
         assertEquals(TaskerSkillOutcome.Unknown, attempt(IllegalStateException()))
     }
 
+    @Test fun `truncation applies after filtering and padded names preserve exact matches`() {
+        inventory = TaskerInventory("tasker", List(10) { TaskerTask("Other $it") } + morning)
+        fun truncated(query: String) = (call("list_tasks", JSONObject().put("query", query))
+            as TaskerSkillOutcome.Completed).data.getBoolean("truncated")
+        assertTrue(truncated(""))
+        assertFalse(truncated("Other"))
+        assertEquals(TaskerSkillOutcome.Accepted, runBy("name", " Morning "))
+        inventory = TaskerInventory("tasker", listOf(morning, TaskerTask(" Morning ")))
+        assertEquals(TaskerSkillOutcome.Accepted, runBy("name", " Morning "))
+        assertEquals(listOf("tasker/Morning", "tasker/ Morning "), sent)
+    }
+
+    @Test fun `idle and deleted references cannot revive`() {
+        var now = 0L
+        val refs = TaskerSkillReferences { now }
+        val key = refs.reference("tasker", morning)
+        now += SkillLimits.REFERENCE_IDLE_MS
+        assertNotNull(refs.resolve(key))
+        now += SkillLimits.REFERENCE_IDLE_MS + 1
+        assertNull(refs.resolve(key))
+        val old = listTasks().getJSONObject(0).getString("task")
+        inventory = TaskerInventory("tasker", emptyList())
+        listTasks()
+        inventory = TaskerInventory("tasker", listOf(morning))
+        assertNotEquals(old, listTasks().getJSONObject(0).getString("task"))
+        assertEquals(failure(SkillErrorCodes.STALE_REFERENCE), runBy("task", old))
+    }
+
+    @Test fun `query cancellation distinguishes client cancellation from deadline and outage`() {
+        fun attempt(snapshot: TaskerSkillSnapshot, cancel: Boolean) = TaskerSkills(
+            { cancelled = cancel; snapshot }, { _, _ -> fail() },
+        ).run("list_tasks", JSONObject(), { remaining }, { cancelled })
+        assertEquals(failure(SkillErrorCodes.UNAVAILABLE), attempt(TaskerSkillSnapshot.Unavailable, false))
+        assertEquals(failure(SkillErrorCodes.DEADLINE_EXCEEDED), attempt(TaskerSkillSnapshot.Cancelled, false))
+        assertEquals(failure(SkillErrorCodes.CANCELLED), attempt(TaskerSkillSnapshot.Cancelled, true))
+    }
+
     @Test fun `headless handlers cannot reach HUD or other traffic`() {
         val root = File("src/main/java/com/anezium/rokidbus/plugin/tasker")
-        val service = root.resolve("TaskerPluginService.kt").readText()
-        val path = service.substringAfter("override fun onNexusSkillInvoked").substringBefore("private val runtimeHost") +
-            root.resolve("TaskerSkills.kt").readText() + root.resolve("TaskerRepository.kt").readText()
-        for (name in listOf("surface", "runtime", "nexusClient", "onNexusOpen", "NexusCard", "notice", "camera", "audio", "sendPin")) {
-            assertFalse(name, path.contains(name, ignoreCase = true))
+        val sources = root.walkTopDown().filter { it.name.startsWith("TaskerSkill") || it.name == "TaskerRepository.kt" }
+        val forbidden = listOf("surface", "page", "activity", "ink", "tts", "stt", "TaskerPluginRuntime",
+            "nexusClient", "onNexusOpen", "NexusCard", "notice", "camera", "audio", "sendPin")
+        for (file in sources) {
+            val code = file.readText().replace(Regex("""(?s)/\*.*?\*/|(?m)//[^\n]*"""), "")
+            for (name in forbidden) {
+                val pattern = if (name == "ink") Regex("""(?i)\bink|NexusInk""") else Regex(name, RegexOption.IGNORE_CASE)
+                assertFalse("${file.name} reaches $name", pattern.containsMatchIn(code))
+            }
         }
+        val service = root.resolve("TaskerPluginService.kt").readLines().filter { it.contains("override fun onNexusSkill") }
+        assertEquals(listOf(
+            "override fun onNexusSkillInvoked(invocation: NexusSkillInvocation) = dispatcher.invoke(invocation, repository)",
+            "override fun onNexusSkillCancelled(invocation: NexusSkillInvocation) = dispatcher.cancel(invocation.invocationId)",
+        ), service.map(String::trim))
         val manifest = File("src/main/AndroidManifest.xml").readText()
         assertTrue(manifest.contains("plugin.SKILLS"))
         assertFalse(manifest.contains("skills_provider"))
