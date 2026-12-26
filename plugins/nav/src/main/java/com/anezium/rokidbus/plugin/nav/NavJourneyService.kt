@@ -57,6 +57,7 @@ class NavJourneyService : Service(), LocationListener {
     private val mapDemand: () -> Unit = { main.post { reconcileMapDemand() } }
     private var lastFix: NavFix? = null
     private var startedAtMs = 0L
+    private var transitUntilMs = 0L
     private var generation = 0
     private var stopping = false
     private var arrivalAtMs: Long? = null
@@ -72,7 +73,8 @@ class NavJourneyService : Service(), LocationListener {
                     if (NavState.choices != null) "Route selection timed out" else "Could not start guidance. Check GPS and try again.",
                 )
                 arrivalAtMs?.let { now - it >= STOP_AFTER_ARRIVAL_MS } == true -> finishJourney("Arrived")
-                tracker != null && now - lastFixAt >= MAX_SIGNAL_LOSS_MS -> finishJourney("GPS lost for too long. Journey ended.")
+                tracker != null && now - lastFixAt >= MAX_SIGNAL_LOSS_MS && now >= transitUntilMs ->
+                    finishJourney("GPS lost for too long. Journey ended.")
                 else -> {
                     publish(now)
                     main.postDelayed(this, TICK_MS)
@@ -235,6 +237,11 @@ class NavJourneyService : Service(), LocationListener {
             finishJourney(MESSAGE_PERMISSION_LOST)
             return
         }
+        // Anchor the plan to elapsed time once so clock changes cannot extend a journey.
+        transitUntilMs = if (plan.rides.isEmpty()) 0L else {
+            val untilEnd = (plan.end ?: plan.rides.last().end).toEpochMilli() - System.currentTimeMillis()
+            SystemClock.elapsedRealtime() + maxOf(plan.durationSeconds * 1000L, untilEnd) + TRANSIT_GRACE_MS
+        }
         tracker = NavRouteTracker(plan)
         basemap = newBasemap(applicationContext, plan.legs.first().route.line, { main.post(it) }) {
             if (!stopping) publish(SystemClock.elapsedRealtime())
@@ -375,6 +382,7 @@ class NavJourneyService : Service(), LocationListener {
         const val MAX_JOURNEY_MS = 12L * 60L * 60L * 1000L
         const val MAX_PLANNING_MS = 120_000L
         const val STOP_AFTER_ARRIVAL_MS = 15_000L
+        private const val TRANSIT_GRACE_MS = 30L * 60L * 1000L
         const val MAX_SIGNAL_LOSS_MS = 10L * 60L * 1000L
         const val TICK_MS = 5_000L
 

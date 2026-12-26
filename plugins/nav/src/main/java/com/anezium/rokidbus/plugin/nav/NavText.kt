@@ -123,14 +123,14 @@ internal object NavText {
      * no longer there.
      */
     fun fit(value: String, max: Int): String {
-        val trimmed = value.trim().replace(WHITESPACE, " ")
+        val trimmed = value.replace(WHITESPACE, " ").trim()
         if (trimmed.length <= max) return trimmed
         val room = max - 1
         val cut = trimmed.lastIndexOf(' ', room).takeIf { it >= room * 2 / 3 } ?: room
         return trimmed.substring(0, cut).trimEnd().trimEnd(*CUT_SEPARATORS).trimEnd() + "…"
     }
 
-    private val WHITESPACE = Regex("\\s+")
+    private val WHITESPACE = Regex("[\\s\\p{Cc}]+")
     private val COMBINING_MARKS = Regex("\\p{M}+")
     private val CUT_SEPARATORS = charArrayOf(',', ';', ':', '·', '-', '–', '(', '/')
 

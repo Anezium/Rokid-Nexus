@@ -56,6 +56,9 @@ internal data class NavRouteSnapshot(
 
     val remainingMeters: Double get() = (route.lengthMeters - progressMeters).coerceAtLeast(0.0)
 
+    val alightingSoon get() = ride != null && riding && (stopsLeft == 1 || remainingMeters <= 150)
+    private val progressPercent get() = (progressMeters * 100.0 / route.lengthMeters).roundToInt().coerceIn(0, 100)
+
     val stepIndex: Int
         get() = route.steps.indexOfFirst { it.atMeters > progressMeters - 12.0 }.takeIf { it >= 0 } ?: route.steps.lastIndex
 
@@ -113,7 +116,7 @@ internal data class NavRouteSnapshot(
             detail = detail.map { NavText.fit(it, 32) },
             wholeDetail = detail,
             measure = distanceLabel(remainingMeters).takeUnless { moving && it == stepDistance }?.take(8),
-            progressPercent = (progressMeters * 100.0 / route.lengthMeters).roundToInt().coerceIn(0, 100),
+            progressPercent = progressPercent,
             stepKey = "nexus|${quality.name}|$stepIndex",
             imminent = moving && nextStep.direction != "ARRIVE" && stepDistanceMeters <= 25.0,
             arrived = arrived,
@@ -134,7 +137,7 @@ internal data class NavRouteSnapshot(
 
     private fun rideGuidance(leg: NavRide): NavGuidance {
         val left = stopsLeft
-        val near = riding && (left == 1 || remainingMeters <= 150)
+        val near = alightingSoon
         val stop = if (riding) leg.to.label else leg.from.label
         val time = if (riding) leg.arrival else leg.departure
         val action = if (riding) "Alight at $stop" else "Board ${leg.line}${leg.direction} at $stop"
@@ -164,6 +167,7 @@ internal data class NavRouteSnapshot(
                 else -> "$left stops".takeIf { it.length <= 8 } ?: "$left st"
             },
             track = track,
+            progressPercent = progressPercent.takeIf { riding },
             stepKey = "leg$legIndex|${if (riding) "ride" else "board"}",
             imminent = near,
             instruction = "$action · $time",
@@ -212,26 +216,44 @@ internal class NavRouteTracker(private val plan: NavItinerary) {
         }
         fix!!
         // Tile arrivals and timer ticks can republish a fix, but cannot move it onto a new leg.
-        if (itinerary != null && snapshot.positionAtMs == fix.elapsedMs) {
+        if (itinerary != null && fix.elapsedMs <= (snapshot.positionAtMs ?: Long.MIN_VALUE)) {
             snapshot = snapshot.copy(atMs = nowMs)
             return snapshot
         }
         val route = snapshot.route
         val ride = snapshot.ride
+        // A tunnel can hide several stops. Bound recovery by the elapsed time since
+        // the last accepted fix, including when a later leg matches more closely.
+        val travelBudget = acceptedAtMs?.let { 60 + (fix.elapsedMs - it).coerceAtLeast(0) * 0.09 } ?: 300.0
         val maximum = if (ride != null) {
-            // A tunnel can hide several stops. Only a fresh fix on this leg can recover them.
-            acceptedAtMs?.let { snapshot.progressMeters + 60 + (fix.elapsedMs - it).coerceAtLeast(0) * 0.09 } ?: 300.0
+            snapshot.progressMeters + travelBudget
         } else acceptedAtMs?.let { last ->
             snapshot.progressMeters + 50.0 + ((fix.elapsedMs - last).coerceAtLeast(0L) / 1000.0 * 3.0).coerceAtMost(250.0)
         } ?: 300.0
         val projected = route.line.project(fix.point, (snapshot.progressMeters - 25.0).coerceAtLeast(0.0), maximum)
         val progress = projected.alongMeters.coerceAtLeast(snapshot.progressMeters)
         val final = snapshot.legIndex == plan.legs.lastIndex
-        val radius = if (ride != null || !final) 30.0 else ARRIVAL_RADIUS_METERS
+        val remaining = route.lengthMeters - progress
         val target = if (final) plan.destination else route.destination
-        val atDestination = route.lengthMeters - progress <= 35.0 &&
-            route.line.distance(fix.point, target.point) <= radius && fix.accuracyMeters <= radius
-        offRoute = !atDestination && projected.distanceMeters > if (offRoute) ON_ROUTE_METERS else OFF_ROUTE_METERS
+        val gap = route.line.distance(fix.point, target.point)
+        val recovering = acceptedAtMs?.let { fix.elapsedMs - it > STALE_AFTER_MS } == true
+        // A station exit can be well away from the pin. Keep the alighting cue on approach.
+        val atDestination = when {
+            ride != null -> remaining <= STATION_RADIUS && gap <= STATION_RADIUS &&
+                progress >= route.lengthMeters * 0.5 &&
+                (remaining <= 35 || recovering || arrivalFixes > 0 || projected.distanceMeters > OFF_ROUTE_METERS)
+            final -> remaining <= 35 && gap <= ARRIVAL_RADIUS_METERS && fix.accuracyMeters <= ARRIVAL_RADIUS_METERS
+            else -> remaining <= minOf(35.0, route.lengthMeters * 0.4) &&
+                gap <= minOf(15.0, route.lengthMeters * 0.4) && fix.accuracyMeters <= 30
+        }
+        val tolerance = if (ride != null) {
+            if (offRoute) RIDE_ON_ROUTE_METERS else RIDE_OFF_ROUTE_METERS
+        } else if (offRoute) ON_ROUTE_METERS else OFF_ROUTE_METERS
+        offRoute = !atDestination && projected.distanceMeters > tolerance
+        if (!final && (offRoute || remaining <= STATION_RADIUS || recovering)) {
+            val next = forwardMatch(fix, projected.distanceMeters, travelBudget)
+            if (next != null) return advance(next, fix, nowMs)
+        }
         if (offRoute) {
             arrivalFixes = 0
             // Where the wearer actually is, not a point snapped onto a route they left.
@@ -246,20 +268,12 @@ internal class NavRouteTracker(private val plan: NavItinerary) {
             return snapshot
         }
         if (fix.elapsedMs != acceptedAtMs) arrivalFixes = if (atDestination) arrivalFixes + 1 else 0
-        if (!final && arrivalFixes > 0) {
-            val next = snapshot.legIndex + 1
-            arrivalFixes = 0
-            acceptedAtMs = fix.elapsedMs
-            snapshot = NavRouteSnapshot(
-                plan.legs[next].route, itinerary = itinerary, legIndex = next,
-                position = fix.point, positionAtMs = fix.elapsedMs, quality = RouteQuality.TRACKING, atMs = nowMs,
-            )
-            return snapshot
+        if (!final && arrivalFixes >= (if (ride == null) 2 else 1)) {
+            return advance(snapshot.legIndex + 1, fix, nowMs)
         }
         acceptedAtMs = fix.elapsedMs
         snapshot = snapshot.copy(
-            riding = ride != null && (snapshot.riding || progress >= minOf(55.0, route.lengthMeters * 0.5) &&
-                route.line.distance(fix.point, ride.from.place.point) > 40),
+            riding = snapshot.riding || boarded(plan.legs[snapshot.legIndex], progress, fix),
             progressMeters = progress,
             position = if (atDestination || itinerary != null) fix.point else projected.point,
             positionAtMs = fix.elapsedMs,
@@ -271,6 +285,43 @@ internal class NavRouteTracker(private val plan: NavItinerary) {
         return snapshot
     }
 
+    // Only jump past a short interchange, never an intervening ride. A shared station
+    // or crossing is ambiguous unless the new line is distinctly closer and we are on it.
+    private fun forwardMatch(fix: NavFix, currentGap: Double, budget: Double): Int? {
+        if (currentGap < 20) return null
+        var distance = snapshot.remainingMeters
+        val next = snapshot.legIndex + 1
+        for (index in next..minOf(next + 1, plan.legs.lastIndex)) {
+            val leg = plan.legs[index]
+            val match = leg.route.line.project(fix.point)
+            if (distance + match.alongMeters <= budget && match.distanceMeters <= 25 && match.distanceMeters + 20 <= currentGap &&
+                match.alongMeters >= maxOf(30.0, fix.accuracyMeters * 2)) return index
+            if (leg.ride != null || leg.route.lengthMeters > 250) break
+            distance += leg.route.lengthMeters
+        }
+        return null
+    }
+
+    private fun advance(index: Int, fix: NavFix, nowMs: Long): NavRouteSnapshot {
+        val leg = plan.legs[index]
+        val match = leg.route.line.project(fix.point)
+        val progress = if (match.distanceMeters <= ON_ROUTE_METERS) match.alongMeters else 0.0
+        arrivalFixes = 0
+        offRoute = false
+        acceptedAtMs = fix.elapsedMs
+        snapshot = NavRouteSnapshot(
+            leg.route, itinerary = itinerary, legIndex = index, basemap = snapshot.basemap,
+            position = fix.point, positionAtMs = fix.elapsedMs, quality = RouteQuality.TRACKING, atMs = nowMs,
+            progressMeters = progress, bearing = fix.bearing, bearingAccuracyDeg = fix.bearingAccuracyDeg,
+            riding = boarded(leg, progress, fix),
+        )
+        return snapshot
+    }
+
+    private fun boarded(leg: NavLeg, progress: Double, fix: NavFix): Boolean =
+        leg.ride != null && progress >= minOf(55.0, leg.route.lengthMeters * 0.5) &&
+            leg.route.line.distance(fix.point, leg.ride.from.place.point) > 40
+
     private fun acceptAccuracy(meters: Double): Boolean {
         val limit = if (inaccurate) RECOVER_ACCURACY_METERS else MAX_ACCURACY_METERS
         inaccurate = !meters.isFinite() || meters !in 0.0..limit
@@ -281,6 +332,10 @@ internal class NavRouteTracker(private val plan: NavItinerary) {
         const val STALE_AFTER_MS = 30_000L
         const val MAX_ACCURACY_METERS = 35.0
         private const val RECOVER_ACCURACY_METERS = 30.0
+        // GTFS may only supply straight chords between stops up to 150 m from the line.
+        private const val RIDE_OFF_ROUTE_METERS = 225.0
+        private const val RIDE_ON_ROUTE_METERS = 175.0
+        private const val STATION_RADIUS = 150.0
         const val OFF_ROUTE_METERS = 50.0
         private const val ON_ROUTE_METERS = 40.0
         const val ARRIVAL_RADIUS_METERS = 20.0

@@ -719,11 +719,47 @@ class NavJourneyHubTest {
         assertFalse(paths.toString(), BusPaths.ACTIVITY_GEOMETRY in paths)
     }
 
-    private fun startJourney(bearing: Int?) {
+    @Test
+    fun transitActivityAndRouteRibbonReachHub() {
+        hub.features = BusCapabilityBits.ACTIVITY_SURFACE or BusCapabilityBits.LAUNCHER_INTERACTIVE or BusCapabilityBits.ACTIVITY_EXTRAS
+        val runtime = attachRuntime()
+        val plan = metroPlan()
+        val route = plan.legs[1].route
+        fun publish(progress: Double) {
+            val now = SystemClock.elapsedRealtime()
+            val snapshot = NavRouteSnapshot(route, itinerary = plan, legIndex = 1, riding = true, quality = RouteQuality.TRACKING,
+                progressMeters = progress, position = route.line.pointAt(progress), positionAtMs = now, atMs = now)
+            NavState.journey = snapshot
+            runtime.onJourney(snapshot)
+            idleFor(0)
+        }
+        publish(200.0)
+        val start = latest(BusPaths.ACTIVITY_START)
+        assertEquals("M2", start.getString("badge"))
+        assertEquals("2 stops", start.getString("measure"))
+        assertEquals(0, start.getJSONObject("track").getInt("at"))
+        openPage()
+        val ribbon = latest(BusPaths.PAGE_RESPONSE).getJSONObject("body").getJSONObject("ribbon")
+        assertEquals("M2", ribbon.getString("line"))
+        assertEquals("Plaza", ribbon.getJSONArray("stops").getJSONObject(1).getString("name"))
+        idleFor(1_000)
+        publish(500.0)
+        val update = latest(BusPaths.ACTIVITY_UPDATE)
+        assertEquals("urgent", update.getString("tone"))
+        assertEquals("1 stop", update.getString("measure"))
+        assertEquals(1, update.getJSONObject("track").getInt("at"))
+    }
+
+    private fun attachRuntime(): NavRuntime {
         service = Robolectric.buildService(NavPluginService::class.java).create()
         idleFor(0)
         val runtime = NavRuntime(app).also { journey = it }
         NavControl.attachJourney(runtime) {}
+        return runtime
+    }
+
+    private fun startJourney(bearing: Int?) {
+        val runtime = attachRuntime()
         val points = listOf(GeoPoint(48.0, 2.0), GeoPoint(48.004, 2.0))
         val route = NavRoute(
             NavDestination("Destination", points.last()),

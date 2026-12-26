@@ -28,7 +28,7 @@ internal class TransitousPlanner(private val fetch: ((String, Map<String, String
                         .takeLast(2).joinToString(", ")
                 }.orEmpty()
                 NavDestination(
-                    listOf(match.getString("name"), area).filter(String::isNotBlank).joinToString(", ").take(160),
+                    NavText.fit(listOf(match.getString("name"), area).filter(String::isNotBlank).joinToString(", "), 160),
                     GeoPoint(match.getDouble("lat"), match.getDouble("lon")),
                 )
             }.getOrNull()
@@ -55,6 +55,7 @@ internal class TransitousPlanner(private val fetch: ((String, Map<String, String
                 "directModes" to "WALK",
                 "transitModes" to if (mode == NavMode.TRANSIT) "TRANSIT" else "",
                 "detailedLegs" to "true",
+                "detailedTransfers" to "true",
                 "numItineraries" to if (mode == NavMode.TRANSIT) "3" else "1",
             ),
         )

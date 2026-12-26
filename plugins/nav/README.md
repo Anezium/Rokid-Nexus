@@ -126,7 +126,10 @@ Times use the phone’s time zone. **Scheduled** (S) means timetable data.
 Check station signs for later changes. A ride is inferred from movement along
 the planned line. GPS cannot confirm which vehicle you boarded. A tunnel,
 poor reception or leaving the route can delay or prevent a transfer or
-alighting alert. Time alone never advances the journey.
+alighting alert. Time alone never advances the journey. During GPS loss,
+a transit journey stays open through its planned end plus 30 minutes,
+subject to the twelve-hour limit. Once GPS returns, a clear match on the
+next leg can resume guidance even if you missed the station pin.
 
 - Walk to the named stop with turns, then check the line, direction, platform
   when supplied, and departure. During a ride the alighting stop and arrival

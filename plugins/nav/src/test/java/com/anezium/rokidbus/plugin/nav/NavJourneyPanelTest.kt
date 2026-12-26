@@ -4,7 +4,9 @@ import android.Manifest
 import android.app.Application
 import android.view.View
 import android.view.ViewGroup
+import android.widget.RadioButton
 import android.widget.TextView
+import com.anezium.rokidbus.client.ui.NexusUi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -47,7 +49,12 @@ class NavJourneyPanelTest {
 
     @Test
     fun `transit selection requests permission then starts one transit plan`() = withPanel { panel ->
-        assertTrue(findText(panel, "Transit")!!.performClick())
+        val transit = findText(panel, "Transit") as RadioButton
+        val tint = requireNotNull(transit.buttonTintList)
+        assertEquals(NexusUi.GREEN, tint.getColorForState(intArrayOf(android.R.attr.state_checked), 0))
+        assertEquals(NexusUi.INK3, tint.defaultColor)
+        assertTrue((transit.layoutParams as ViewGroup.MarginLayoutParams).marginEnd > 0)
+        assertTrue(transit.performClick())
         assertTrue(findText(panel, "Plan transit")!!.performClick())
         assertNull(shadowOf(app).nextStartedService)
         shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -64,7 +71,10 @@ class NavJourneyPanelTest {
         try {
             NavState.choices = NavChoices(listOf(first, second)) { selected = it }
             panel.refresh()
-            val old = findText(panel, first.summary)!!.parent.parent as View
+            val column = findText(panel, first.summary)!!.parent as View
+            assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, column.layoutParams.width)
+            val old = column.parent as View
+            assertTrue((old.layoutParams as ViewGroup.MarginLayoutParams).topMargin > 0)
             assertTrue((findText(panel, second.summary)!!.parent.parent as View).performClick())
             assertEquals(second, selected)
             NavState.choices = null
@@ -72,6 +82,27 @@ class NavJourneyPanelTest {
             assertEquals(second, selected)
         } finally {
             NavState.choices = null
+        }
+    }
+
+    @Test
+    fun boardingCardSeparatesCurrentLegAndDestination() = withPanel { panel ->
+        val runtime = NavRuntime(app)
+        NavControl.attachJourney(runtime) {}
+        try {
+            val plan = metroPlan()
+            NavState.journey = NavRouteSnapshot(plan.legs[1].route, itinerary = plan, legIndex = 1, quality = RouteQuality.TRACKING)
+            panel.refresh()
+            assertTrue(findText(panel, "Board M2") != null)
+            assertEquals(View.GONE, findText(panel, "LEFT")!!.visibility)
+            assertTrue(findText(panel, "To Central · Leg 2/5 · Final destination Park") != null)
+            NavState.journey = NavState.journey!!.copy(riding = true)
+            panel.refresh()
+            assertTrue(findText(panel, "2 stops") != null)
+        } finally {
+            runtime.shutdown()
+            NavControl.detachJourney(runtime)
+            NavState.journey = null
         }
     }
 

@@ -82,14 +82,27 @@ internal object TransitousRouteParser {
         val direct = payload.optJSONArray("direct") ?: error("No walking route returned")
         val itinerary = (0 until direct.length()).mapNotNull { direct.optJSONObject(it) }.firstOrNull {
             val legs = it.optJSONArray("legs")
-            legs != null && legs.length() == 1 && legs.optJSONObject(0)?.optString("mode") == "WALK"
+            legs != null && legs.length() == 1 && legs.optJSONObject(0)?.optString("mode")?.trim()?.uppercase() == "WALK"
         } ?: error("No walking route returned")
         return walk(itinerary.getJSONArray("legs").getJSONObject(0), destination)
     }
 
     fun walk(leg: JSONObject, destination: NavDestination, origin: GeoPoint? = null): NavRoute {
-        val points = decodeGeometry(leg.getJSONObject("legGeometry"))
+        return requireNotNull(walkLeg(leg, destination, origin))
+    }
+
+    fun walkLeg(leg: JSONObject, destination: NavDestination, origin: GeoPoint?): NavRoute? {
+        val duration = leg.getInt("duration")
+        require(duration >= 0)
+        val shape = leg.optJSONObject("legGeometry")
+        val points = if (shape == null || shape.optString("points").isEmpty()) emptyList() else
+            RoutePolyline.decode(shape.getString("points"), shape.getInt("precision"), minimumPoints = 1)
+        if (points.size < 2) {
+            require((points.isNotEmpty() || duration == 0) && sameStation(leg))
+            return null
+        }
         val line = RouteLine(points, origin ?: points.first())
+        if (line.lengthMeters < 1 && sameStation(leg)) return null
         require(line.lengthMeters in 1.0..100_000.0) { "Walking route is outside the supported range" }
         require(line.distance(points.last(), destination.point) <= 150.0) { "Route does not reach the selected place" }
         val rawSteps = leg.optJSONArray("steps")
@@ -103,7 +116,7 @@ internal object TransitousRouteParser {
                 val start = RoutePolyline.decode(polyline.getString("points"), polyline.getInt("precision"), minimumPoints = 1).first()
                 val at = line.project(start, minimum = previousAt).alongMeters.coerceAtLeast(previousAt)
                 previousAt = at
-                val street = step.optString("streetName").trim().take(MAX_STREET_CHARS)
+                val street = NavText.fit(step.optString("streetName"), MAX_STREET_CHARS)
                 // Every step names the street it walks, a turn or not; a new name is a new street.
                 if (streets.lastOrNull()?.name != street) streets += RouteStreet(at, street)
                 val direction = step.optString("relativeDirection", "CONTINUE")
@@ -112,11 +125,14 @@ internal object TransitousRouteParser {
             }
             add(RouteStep(line.lengthMeters, "ARRIVE", destination.name.take(MAX_STREET_CHARS)))
         }
-        return NavRoute(destination, points, leg.getInt("duration"), steps, streets, origin)
+        return NavRoute(destination, points, duration.coerceAtLeast(1), steps, streets, origin)
     }
 
-    private fun decodeGeometry(json: JSONObject): List<GeoPoint> =
-        RoutePolyline.decode(json.getString("points"), json.getInt("precision"))
+    private fun sameStation(leg: JSONObject): Boolean {
+        fun point(key: String) = leg.getJSONObject(key).let { GeoPoint(it.getDouble("lat"), it.getDouble("lon")) }
+        val endpoints = RouteLine(listOf(point("from"), point("to")))
+        return endpoints.lengthMeters <= 5
+    }
 
     private const val MAX_STREET_CHARS = 120
 }

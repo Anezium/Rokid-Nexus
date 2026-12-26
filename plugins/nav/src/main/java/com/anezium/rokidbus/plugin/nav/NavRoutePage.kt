@@ -91,6 +91,8 @@ internal object NavRoutePage {
                     eta = if (snapshot.riding) ride.arrival else ride.departure,
                 )
             }
+            ride != null && snapshot.positionQuality == RoutePositionQuality.STALE ->
+                RouteManeuver(NavText.ROUTE_GLYPH, distanceLabel(snapshot.remainingMeters), street = destinationStreet)
             ride != null && snapshot.quality != RouteQuality.ARRIVED ->
                 RouteManeuver(NavText.ROUTE_GLYPH, snapshot.guidance().primary, street = destinationStreet)
             snapshot.quality == RouteQuality.ARRIVED -> RouteManeuver("arrive", fit(text.arrived, MAX_DISTANCE), street = destinationStreet)
@@ -125,7 +127,7 @@ internal object NavRoutePage {
                 val context = if (line == null) "Walk to ${plan.destination.name}" else
                     "${line.line}${line.direction} · ${line.departure} · ${line.from.label}"
                 val alight = line?.let { "Alight at ${it.to.label} · ${it.arrival}" } ?: distanceLabel(snapshot.remainingMeters)
-                val remaining = snapshot.guidance().measure?.takeIf { snapshot.riding }?.let { "$it · " }.orEmpty()
+                val remaining = snapshot.guidance().measure?.takeIf { snapshot.riding && snapshot.quality == RouteQuality.TRACKING }?.let { "$it · " }.orEmpty()
                 val arrival = plan.end?.let { " · plan ${it.localTime()}" }.orEmpty()
                 listOf(
                     PageFact("line", "Leg ${snapshot.legIndex + 1}/${plan.legs.size}", fit(context, MAX_VALUE)),

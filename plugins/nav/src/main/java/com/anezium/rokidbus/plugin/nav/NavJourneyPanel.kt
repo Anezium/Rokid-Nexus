@@ -3,6 +3,7 @@ package com.anezium.rokidbus.plugin.nav
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -63,6 +64,7 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
     private val planner = NexusUi.card(activity)
     private val live = NexusUi.card(activity).apply { visibility = GONE }
     private val liveDistance = NexusUi.hero(activity, 40f)
+    private val liveLeft = NexusUi.metaLabel(activity, "left", NexusUi.INK3)
     private val liveDestination = NexusUi.rowTitle(activity, "")
     private val liveArrival = NexusUi.rowValue(activity)
     private val liveSignal = NexusUi.rowValue(activity)
@@ -89,6 +91,13 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
                         id = View.generateViewId()
                         text = if (choice == NavMode.WALK) "Walk" else "Transit"
                         setTextColor(NexusUi.INK2)
+                        buttonTintList = ColorStateList(
+                            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                            intArrayOf(NexusUi.GREEN, NexusUi.INK3),
+                        )
+                        layoutParams = RadioGroup.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = BusTheme.dp(activity, 12)
+                        }
                         isChecked = mode == choice
                         setOnClickListener {
                             mode = choice
@@ -123,7 +132,7 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
                     gravity = Gravity.BOTTOM
                     addView(liveDistance)
                     addView(
-                        NexusUi.metaLabel(activity, "left", NexusUi.INK3),
+                        liveLeft,
                         LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                             marginStart = BusTheme.dp(activity, 8)
                             bottomMargin = BusTheme.dp(activity, 8)
@@ -200,12 +209,12 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
                         val subtitle = if (first == null) "Start walking" else
                             "Start · ${first.departure} · ${first.from.label}${first.direction}"
                         addView(NexusUi.cardBody(activity, subtitle))
-                    })
+                    }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
                     setOnClickListener {
                         if (!closed && NavState.choices === choices) choices.choose(plan)
                         refresh()
                     }
-                }, NexusUi.block())
+                }, NexusUi.block().apply { topMargin = BusTheme.dp(activity, 8) })
             }
         }
         stop.isEnabled = active
@@ -238,6 +247,8 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
     }
 
     private fun renderLive(snapshot: NavRouteSnapshot?) {
+        liveLeft.visibility = if (snapshot != null && (snapshot.ride == null ||
+            snapshot.riding && snapshot.quality == RouteQuality.TRACKING)) VISIBLE else GONE
         if (snapshot == null) {
             liveDistance.text = "—"
             liveDestination.text = NavState.journeyMessage ?: "Waiting for GPS"
@@ -249,8 +260,17 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
             return
         }
         val guidance = snapshot.guidance()
-        liveDistance.text = if (snapshot.riding) guidance.measure ?: "—" else distanceLabel(snapshot.remainingMeters)
-        liveDestination.text = "To ${snapshot.itinerary?.destination?.name ?: snapshot.route.destination.name}"
+        val ride = snapshot.ride
+        liveDistance.text = when {
+            ride == null -> distanceLabel(snapshot.remainingMeters)
+            snapshot.quality != RouteQuality.TRACKING -> guidance.primary
+            !snapshot.riding -> "Board ${ride.line}"
+            else -> guidance.measure ?: "—"
+        }
+        val context = snapshot.itinerary?.takeIf { it.legs.size > 1 }?.let {
+            " · Leg ${snapshot.legIndex + 1}/${it.legs.size} · Final destination ${it.destination.name}"
+        }.orEmpty()
+        liveDestination.text = "To ${snapshot.route.destination.name}$context"
         liveArrival.text = snapshot.itinerary?.end?.let { "Plan · ${it.localTime()}" } ?: (guidance.eta ?: "—").uppercase()
         liveSignal.text = snapshot.quality.message.uppercase()
         liveSignal.setTextColor(

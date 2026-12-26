@@ -5,6 +5,7 @@ import com.anezium.rokidbus.shared.RouteGeometryContract
 import org.json.JSONObject
 import java.time.Duration
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -67,7 +68,7 @@ internal class NavItinerary(
 internal object NavTransitParser {
     fun parse(body: JSONObject, origin: GeoPoint, destination: NavDestination): List<NavItinerary> {
         val plans = body.optJSONArray("itineraries")?.let { options ->
-            (0 until minOf(options.length(), 3)).mapNotNull { index ->
+            (0 until minOf(options.length(), 32)).asSequence().mapNotNull { index ->
                 check(!Thread.currentThread().isInterrupted) { "Request cancelled" }
                 try {
                     itinerary(options.getJSONObject(index), origin, destination)
@@ -75,7 +76,7 @@ internal object NavTransitParser {
                     // A broken alternative cannot remove a valid sibling or silently drop a leg.
                     null
                 }
-            }
+            }.take(3).toList()
         }.orEmpty()
         if (plans.isNotEmpty()) return plans
         return listOf(NavItinerary.walk(TransitousRouteParser.parse(body, destination)))
@@ -85,40 +86,44 @@ internal object NavTransitParser {
         require(!item.cancelled())
         val raw = item.getJSONArray("legs")
         require(raw.length() in 1..16)
-        val inputs = List(raw.length()) { raw.getJSONObject(it).also { leg -> require(!leg.cancelled()) } }
-        if (inputs.size == 1 && inputs.first().getString("mode") == "WALK") {
-            return NavItinerary.walk(TransitousRouteParser.walk(inputs.first(), destination))
+        val inputs = List(raw.length()) { index ->
+            raw.getJSONObject(index).also { leg ->
+                require(!leg.cancelled() && leg.optJSONObject("from")?.cancelled() != true && leg.optJSONObject("to")?.cancelled() != true)
+            }
         }
-        var previous = origin
+        var previous: GeoPoint? = null
         var points = 0
-        val legs = inputs.mapIndexed { index, leg ->
-            val part = if (leg.getString("mode") == "WALK") {
+        val legs = inputs.mapIndexedNotNull { index, leg ->
+            val part = if (leg.mode() == "WALK") {
                 val target = if (index == inputs.lastIndex) destination else stop(inputs[index + 1].getJSONObject("from")).place
-                NavLeg(TransitousRouteParser.walk(leg, target, origin))
+                NavLeg(TransitousRouteParser.walkLeg(leg, target, origin) ?: return@mapIndexedNotNull null)
             } else ride(leg, origin)
             val route = part.route
             points += route.points.size
-            require(points <= RoutePolyline.MAX_POINTS && route.line.distance(previous, route.points.first()) <= 150)
+            require(points <= RoutePolyline.MAX_POINTS)
+            previous?.let { require(route.line.distance(it, route.points.first()) <= 150) }
             previous = route.points.last()
             part
         }
+        require(legs.isNotEmpty())
         val rides = legs.mapNotNull { it.ride }
         require(rides.zipWithNext().all { (first, second) -> first.end <= second.start })
         val line = legs.first().route.line
-        require(line.distance(previous, destination.point) <= 150)
+        require(line.distance(legs.last().route.points.last(), destination.point) <= 150)
         // The entire overview, including its margin, must fit the native map.
         val extent = legs.flatMap { it.route.line.meters } + line.toMeters(destination.point)
         val limit = RouteGeometryContract.MAX_SPAN_METERS / 1.25
         require(extent.maxOf { it.x } - extent.minOf { it.x } <= limit && extent.maxOf { it.y } - extent.minOf { it.y } <= limit)
         val start = item.time("startTime") ?: inputs.first().time("startTime") ?: legs.first().ride?.start
         val end = item.time("endTime") ?: inputs.last().time("endTime") ?: legs.last().ride?.end
-        val seconds = if (start != null && end != null) Duration.between(start, end).seconds else item.getLong("duration")
+        val seconds = if (start != null && end != null) Duration.between(start, end).seconds else
+            item.optLong("duration", legs.singleOrNull()?.route?.durationSeconds?.toLong() ?: 0)
         require(seconds in 1..43_200L)
         return NavItinerary(destination, legs, seconds.toInt(), start, end)
     }
 
     private fun ride(leg: JSONObject, origin: GeoPoint): NavLeg {
-        val mode = leg.getString("mode").trim().uppercase()
+        val mode = leg.mode()
         val glyph = NexusGuidanceGlyphs.forTransitMode(mode)
         require(glyph != NexusGuidanceGlyphs.WALK && (glyph != null || mode in OTHER_MODES))
         val from = stop(leg.getJSONObject("from"))
@@ -133,27 +138,31 @@ internal object NavTransitParser {
         require(duration in 1..43_200L)
         val intermediate = leg.optJSONArray("intermediateStops")?.let { array ->
             require(array.length() <= 128)
-            List(array.length()) { stop(array.getJSONObject(it)) }
+            (0 until array.length()).mapNotNull { array.getJSONObject(it).takeUnless { json -> json.cancelled() }?.let(::stop) }
         }
         val shape = leg.getJSONObject("legGeometry")
         val points = RoutePolyline.decode(shape.getString("points"), shape.getInt("precision"))
         val line = RouteLine(points, origin)
         require(line.lengthMeters in 1.0..100_000.0)
         require(line.distance(points.first(), from.place.point) <= 150 && line.distance(points.last(), to.place.point) <= 150)
-        var along = 0.0
-        val stops = intermediate.orEmpty().map {
-            val projected = line.project(it.place.point, minimum = along)
-            require(projected.distanceMeters <= 150 && projected.alongMeters > along && projected.alongMeters < line.lengthMeters)
-            along = projected.alongMeters
-            along
-        }
+        val stops = intermediate?.let { projectStops(line, it) }
         val ride = NavRide(
             mode, leg.label("routeShortName") ?: leg.label("displayName") ?: leg.label("routeLongName") ?: mode,
             leg.label("headsign") ?: leg.optJSONObject("tripTo")?.label("name"), from, to, start, end,
             scheduledStart, scheduledEnd, leg.optBoolean("realTime") && reportedStart != null && reportedEnd != null,
-            intermediate, stops,
+            intermediate.takeIf { stops != null }, stops.orEmpty(),
         )
         return NavLeg(NavRoute(to.place, points, duration.toInt(), listOf(RouteStep(line.lengthMeters, "ARRIVE", to.place.name)), origin = origin), ride)
+    }
+
+    private fun projectStops(line: RouteLine, stops: List<NavStop>): List<Double>? {
+        var along = 0.0
+        return stops.map {
+            val projected = line.project(it.place.point, minimum = along)
+            if (projected.distanceMeters > 150 || projected.alongMeters <= along || projected.alongMeters >= line.lengthMeters) return null
+            along = projected.alongMeters
+            along
+        }
     }
 
     private fun stop(json: JSONObject): NavStop {
@@ -165,11 +174,12 @@ internal object NavTransitParser {
         )
     }
 
-    private val OTHER_MODES = setOf("FERRY", "FUNICULAR", "AERIAL_LIFT", "OTHER", "AIRPLANE")
+    private val OTHER_MODES = setOf("FERRY", "FUNICULAR", "AERIAL_LIFT", "AREAL_LIFT", "OTHER", "AIRPLANE")
 
+    private fun JSONObject.mode() = getString("mode").trim().uppercase()
     private fun JSONObject.label(key: String) = (opt(key) as? String)?.let { NavText.fit(it, 120) }?.takeIf(String::isNotBlank)
     private fun JSONObject.time(key: String) = label(key)?.let {
-        Instant.parse(it).also { time -> require(time.epochSecond in 0..253402300799L) }
+        OffsetDateTime.parse(it).toInstant().also { time -> require(time.epochSecond in 0..253402300799L) }
     }
     private fun JSONObject.cancelled() = optBoolean("cancelled") || optBoolean("canceled")
 }

@@ -9,6 +9,7 @@ import com.anezium.rokidbus.shared.PageTemplateContract
 import com.anezium.rokidbus.shared.RoutePathRole
 import com.anezium.rokidbus.shared.RoutePositionQuality
 import com.anezium.rokidbus.shared.RouteStopState
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -34,6 +35,7 @@ class NavTransitTest {
         val body = JSONObject(metroFixture())
         val array = body.getJSONArray("itineraries")
         repeat(4) { array.put(array.getJSONObject(0)) }
+        array.put(0, JSONObject().put("cancelled", true))
         val calls = mutableListOf<Map<String, String>>()
         val planner = TransitousPlanner { path, params ->
             assertEquals("/api/v2/plan", path)
@@ -45,6 +47,7 @@ class NavTransitTest {
         assertEquals("TRANSIT", calls.single()["transitModes"])
         assertEquals("WALK", calls.single()["directModes"])
         assertEquals("true", calls.single()["detailedLegs"])
+        assertEquals("true", calls.single()["detailedTransfers"])
         assertEquals("3", calls.single()["numItineraries"])
         assertEquals(5, plan.legs.size)
         assertTrue(plan.summary.contains("M2 → 24"))
@@ -95,6 +98,11 @@ class NavTransitTest {
         assertNull(active.stopsLeft)
         assertNull(active.guidance().track)
         assertFalse(active.guidance().imminent)
+        val frames = NavRenderedFrames { 1000L }
+        frames.remember(1, active, "route")
+        assertNotNull(frames.acknowledgmentDelayMs(emptySet(), null, "route", active))
+        val near = active.copy(progressMeters = active.route.lengthMeters - 100)
+        assertNull(frames.acknowledgmentDelayMs(emptySet(), null, "route", near))
         assertTrue(active.copy(progressMeters = active.route.lengthMeters - 100).guidance().imminent)
     }
 
@@ -118,6 +126,7 @@ class NavTransitTest {
         assertEquals("turn-left", walk.guidance().glyph)
         assertEquals("Museum Way", walk.guidance().secondary)
         assertTrue(walk.guidance().instruction!!.contains("M2"))
+        move(48.001)
         val board = move(48.001)
         assertEquals("Board", board.guidance().primary)
         assertEquals(board.legIndex, tracker.update(NavFix(GeoPoint(48.001, 2.0), 5.0, now), now + 5_000).legIndex)
@@ -135,9 +144,10 @@ class NavTransitTest {
         assertEquals("1 stop", near.guidance().measure)
         assertEquals(1, near.guidance().track!!.at)
         assertTrue((planner.plan(near.guidance().toGuidanceStep()) as NexusGuidancePlan.Update).urgent)
-        assertEquals(NexusGuidancePlan.Unchanged, planner.plan(move(48.006).guidance().toGuidanceStep()))
+        assertFalse((planner.plan(move(48.006).guidance().toGuidanceStep()) as NexusGuidancePlan.Update).urgent)
         assertEquals(2, move(48.010).legIndex)
         assertEquals("24", tracker.snapshot.guidance().badge)
+        move(48.011)
         assertEquals("Board", move(48.011).guidance().primary)
         assertTrue(move(48.014).guidance().imminent)
         assertEquals(4, move(48.020).legIndex)
@@ -182,12 +192,180 @@ class NavTransitTest {
         val walk = page(move(48.0))
         assertEquals("turn-left", walk.maneuver!!.glyph)
         assertNull(walk.ribbon)
+        move(48.001)
         assertEquals("Board · M2", page(move(48.001)).maneuver!!.distance)
         val riding = page(move(48.005))
         assertEquals("metro", riding.maneuver!!.glyph)
         assertTrue(riding.overview!!.paths.any { it.role == RoutePathRole.COMPLETED })
         assertEquals("Plaza", riding.ribbon!!.stops[1].name)
         assertEquals(RouteStopState.ALIGHT, riding.ribbon!!.stops.last().state)
-        assertNull(page(tracker.update(null, now + 31_000)).ribbon)
+        val stale = page(tracker.update(null, now + 31_000))
+        assertNull(stale.ribbon)
+        assertFalse(stale.maneuver!!.distance.contains("GPS"))
+        assertTrue(stale.facts.any { it.value == RouteQuality.STALE.message })
+        assertTrue(stale.facts.none { it.value.contains(" m · Alight") })
+    }
+
+    private fun modifiedPlan(edit: (JSONArray) -> Unit): NavItinerary {
+        val body = JSONObject(metroFixture())
+        edit(body.getJSONArray("itineraries").getJSONObject(0).getJSONArray("legs"))
+        return metroPlan(body.toString())
+    }
+
+    @Test
+    fun instantaneousTransfers() {
+        val trip = modifiedPlan { legs ->
+            legs.getJSONObject(0).put("duration", 0).put("mode", " walk ")
+            val transfer = legs.getJSONObject(2).put("duration", 0)
+            transfer.put("to", transfer.getJSONObject("from"))
+            transfer.getJSONObject("legGeometry").put("points", "_phqzA_gayB??")
+        }
+        assertEquals(1, trip.legs.first().route.durationSeconds)
+        assertEquals(4, trip.legs.size)
+        assertThrows(IllegalStateException::class.java) {
+            modifiedPlan { it.getJSONObject(2).getJSONObject("legGeometry").put("points", "_phqzA_gayB??") }
+        }
+    }
+
+    @Test
+    fun offsetTimesLiftAliasesAndSafeActivityLabels() {
+        for (mode in listOf("AREAL_LIFT", "AERIAL_LIFT")) {
+            val trip = modifiedPlan { legs ->
+                val leg = legs.getJSONObject(1).put("mode", mode).put("startTime", "2026-12-26T09:05:00+01:00")
+                    .put("routeShortName", "M\u00072").put("headsign", "North\u009fEnd")
+                leg.getJSONObject("from").put("name", "Art\u0000Museum")
+                leg.getJSONObject("to").put("name", "Main\u007fStation")
+                leg.getJSONArray("intermediateStops").getJSONObject(0).put("cancelled", true)
+            }
+            val ride = trip.rides.first()
+            assertEquals(plan.rides.first().start, ride.start)
+            assertEquals("M 2", ride.line)
+            assertEquals("North End", ride.headsign)
+            assertEquals("Art Museum", ride.from.place.name)
+            assertEquals("Main Station", ride.to.place.name)
+            assertTrue(ride.intermediate!!.isEmpty())
+            val board = NavRouteSnapshot(trip.legs[1].route, itinerary = trip, legIndex = 1, quality = RouteQuality.TRACKING)
+            board.guidance().toGuidanceStep().toRouteActivity()
+        }
+        assertThrows(IllegalStateException::class.java) {
+            modifiedPlan { it.getJSONObject(1).getJSONObject("from").put("cancelled", true) }
+        }
+    }
+
+    @Test
+    fun unprojectableStopsDisableCountsOnly() {
+        val trip = modifiedPlan {
+            it.getJSONObject(1).getJSONArray("intermediateStops").getJSONObject(0).put("lon", 2.01)
+        }
+        assertNull(trip.rides.first().intermediate)
+        assertTrue(trip.rides.first().stopMeters.isEmpty())
+    }
+
+    @Test
+    fun distantOriginAndSingleWalkRetainTimes() {
+        val trip = modifiedPlan { legs ->
+            repeat(4) { legs.remove(0) }
+            legs.getJSONObject(0).put("mode", " walk ")
+        }
+        assertEquals(plan.start, trip.start)
+        assertEquals(plan.end, trip.end)
+        assertTrue(trip.rides.isEmpty())
+        assertThrows(IllegalStateException::class.java) {
+            modifiedPlan { legs ->
+                repeat(4) { legs.remove(0) }
+                // A 44 km walk reaches the destination but cannot fit the overview margin.
+                legs.getJSONObject(0).getJSONObject("legGeometry").put("points", "owpyyA_gayB_glW?")
+            }
+        }
+    }
+
+    @Test
+    fun directBoardingAndFinalRide() {
+        val trip = modifiedPlan { legs -> legs.remove(4); legs.remove(0) }
+        val direct = NavRouteTracker(trip)
+        fun fix(lat: Double, ms: Long) = direct.update(NavFix(GeoPoint(lat, 2.0), 5.0, ms), ms)
+        assertEquals("Board", fix(48.001, 0).guidance().primary)
+        assertTrue(fix(48.003, 30_000).riding)
+        assertEquals(1, fix(48.010, 90_000).legIndex)
+        fix(48.011, 150_000)
+        assertEquals(2, fix(48.011, 151_000).legIndex)
+        assertTrue(fix(48.020, 210_000).riding)
+        assertTrue(fix(48.020, 211_000).guidance().arrived)
+    }
+
+    @Test
+    fun shortWalkRequiresTwoConsecutiveDistinctFixesNearTarget() {
+        val end = plan.legs.first().route.destination
+        val start = GeoPoint(48.0008, 2.0)
+        val route = NavRoute(end, listOf(start, end.point), 20, listOf(RouteStep(20.0, "ARRIVE", end.name)))
+        val short = NavRouteTracker(NavItinerary(plan.destination, listOf(NavLeg(route)) + plan.legs.drop(1), 1200))
+        fun fix(point: GeoPoint, ms: Long) = short.update(NavFix(point, 5.0, ms), ms).legIndex
+        assertEquals(0, fix(start, 0))
+        assertEquals(0, fix(start, 1000))
+        assertEquals(0, fix(end.point, 2000))
+        assertEquals(0, fix(end.point, 2000))
+        assertEquals(0, fix(start, 3000))
+        assertEquals(0, fix(end.point, 4000))
+        assertEquals(1, fix(end.point, 5000))
+    }
+
+    @Test
+    fun stationExitAwayFromPinPreservesBasemapAndRejectsImpossibleJump() {
+        move(48.001)
+        move(48.001)
+        val riding = move(48.003)
+        val jump = tracker.update(NavFix(GeoPoint(48.014, 2.0), 5.0, now + 1000), now + 1000)
+        assertEquals(1, jump.legIndex)
+        assertEquals(riding.progressMeters, jump.progressMeters, 0.0)
+        val tiles = NavBasemapTiles("Test", 14, emptyMap())
+        val stale = tracker.update(null, now + 31_000)
+        NavRouteTracker::class.java.getDeclaredField("snapshot").apply {
+            isAccessible = true
+            set(tracker, stale.copy(basemap = tiles))
+        }
+        val exit = move(48.010, 2.001)
+        assertEquals(2, exit.legIndex)
+        assertSame(tiles, exit.basemap)
+    }
+
+    @Test
+    fun chordDriftAndResurfacingBeyondTransfer() {
+        move(48.001)
+        move(48.001)
+        val drift = move(48.003, 2.002)
+        assertEquals(RouteQuality.TRACKING, drift.quality)
+        assertNotNull(drift.guidance().track)
+        assertNotNull(drift.guidance().progressPercent)
+        assertEquals(RouteQuality.STALE, tracker.update(null, now + 31_000).quality)
+        val bus = move(48.014)
+        assertEquals(3, bus.legIndex)
+        assertTrue(bus.riding)
+        assertEquals(3, move(48.010).legIndex)
+        tracker.update(null, now + 31_000)
+        val walk = move(48.0207)
+        assertEquals(4, walk.legIndex)
+        assertTrue(walk.progressMeters > 60)
+        assertEquals(RouteQuality.TRACKING, walk.quality)
+    }
+
+    @Test
+    fun longRideWindowsRibbonAndTrack() {
+        val trip = modifiedPlan { legs ->
+            val stops = JSONArray()
+            repeat(20) { stops.put(JSONObject().put("name", "Stop $it").put("lat", 48.0014 + it * 0.0004).put("lon", 2.0)) }
+            legs.getJSONObject(1).put("intermediateStops", stops)
+        }
+        val route = trip.legs[1].route
+        val early = NavRouteSnapshot(route, itinerary = trip, legIndex = 1, riding = true, quality = RouteQuality.TRACKING,
+            progressMeters = 100.0, position = route.line.pointAt(100.0), positionAtMs = 0)
+        assertNull(early.guidance().track)
+        val state = NavPageState(early.guidance(), false, false, null, journeyActive = true, journey = early, extended = true)
+        val body = NavRoutePage.content(1, state, NavPageText("", "", "")).body as PageBody.Route
+        assertEquals(16, body.ribbon!!.stops.size)
+        assertEquals("Central", body.ribbon!!.stops.last().name)
+        val track = early.copy(progressMeters = 700.0).guidance().track!!
+        assertEquals(12, track.count)
+        assertEquals(11, track.target)
+        assertTrue(track.at in 1..10)
     }
 }
