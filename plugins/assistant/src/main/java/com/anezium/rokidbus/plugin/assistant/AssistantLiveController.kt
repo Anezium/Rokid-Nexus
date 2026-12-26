@@ -23,6 +23,7 @@ internal class LiveSetup(
 )
 
 internal interface LiveHost {
+    fun interactive(): Boolean = true
     fun microphone(): Boolean
     fun activity(model: NexusActivity, significant: Boolean): Boolean
     fun pin(model: NexusPin?): Boolean
@@ -319,7 +320,7 @@ internal class AssistantLiveController(
         host.publish(status)
     }
 
-    fun page(floor: Long = 0): NexusPage.Content = hud.page(status.takeIf { running }, floor)
+    fun page(floor: Long = 0): NexusPage.Content = hud.page(status.takeIf { running }, floor, host.interactive())
 
     fun stop(error: String? = null) {
         if (!running) return

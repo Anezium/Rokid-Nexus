@@ -452,6 +452,8 @@ class AssistantPluginService : NexusPluginService() {
 
     private var live: AssistantLiveController? = null
     private var livePage: NexusPageRequest? = null
+    private var livePageVisible = false
+    private var endedPage: NexusPage.Content? = null
     private var livePublish: Job? = null
     private var goLiveId: String? = null
     private var agentHold = false
@@ -509,6 +511,8 @@ class AssistantPluginService : NexusPluginService() {
         private var workspace: WorkspaceController? = null
         private val enabled = authStore.liveVisionPolicy == LiveVisionPolicy.ON_REQUEST
 
+        override fun interactive() = nexusClient?.supportsLauncherInteractive() == true
+
         override fun microphone(): Boolean {
             lease = nexusAudioSession(object : NexusAudioCallbacks {
                 override fun onAudioStarted(format: NexusAudioFormat) {
@@ -551,10 +555,10 @@ class AssistantPluginService : NexusPluginService() {
         override fun publish(status: LiveStatus) {
             liveStatus.value = status
             val request = livePage ?: return
-            if (livePublish?.isActive == true) return
+            if (!livePageVisible || livePublish?.isActive == true) return
             livePublish = serviceScope.launch {
                 delay(500)
-                if (livePage === request && live === controller) nexusClient?.publishPage(request, controller.page())
+                if (livePageVisible && livePage === request && live === controller) nexusClient?.publishPage(request, controller.page())
             }
         }
 
@@ -611,8 +615,10 @@ class AssistantPluginService : NexusPluginService() {
             live = null
             liveStatus.value = null
             livePublish?.cancel()
-            livePage?.let { nexusClient?.publishPage(it, controller.page()) }
-            livePage = null
+            livePage?.let { request ->
+                endedPage = controller.page()
+                if (livePageVisible) publishEnded(request)
+            }
             nexusClient?.hideNotice()
             if (started) nexusClient?.endActivity()
             lease?.stop()
@@ -635,12 +641,19 @@ class AssistantPluginService : NexusPluginService() {
 
     override fun onNexusPageRequest(request: NexusPageRequest): NexusPage {
         if (request.pageId != LIVE_PAGE && request.pageId != ASSISTANT_MAIN_PAGE) return NexusPage.Unavailable
-        val session = live ?: return assistantEntryPage(request.minimumRevision ?: 0, authStore.voiceMode)
+        val session = live ?: return assistantEntryPage(request.minimumRevision ?: 0, authStore.voiceMode,
+            !authStore.liveKey().isNullOrBlank())
+        livePublish?.cancel()
+        endedPage = null
         livePage = request
+        livePageVisible = false
         return session.page(request.minimumRevision ?: 0)
     }
 
     override fun onNexusPageAction(action: NexusPageAction): NexusPageResult {
+        if (action.actionId == "go-live" && action.pageId in setOf(ASSISTANT_MAIN_PAGE, LIVE_PAGE)) {
+            return if (startLive()) NexusPageResult.done() else NexusPageResult.rejected()
+        }
         val request = livePage ?: return NexusPageResult.rejected()
         val session = live ?: return NexusPageResult.rejected()
         if (action.pageId != request.pageId || action.sessionGeneration != request.sessionGeneration ||
@@ -649,18 +662,26 @@ class AssistantPluginService : NexusPluginService() {
         return NexusPageResult.done(replacement = session.page(action.revision))
     }
 
+    private fun publishEnded(request: NexusPageRequest) {
+        val page = endedPage ?: return
+        if (nexusClient?.publishPage(request, page) == NexusSdkResult.SENT) endedPage = null
+    }
+
     override fun onNexusPageVisibility(visibility: NexusPageVisibility) {
-        if (!visibility.visible && visibility.sessionGeneration == livePage?.sessionGeneration &&
-            visibility.frameIndex == livePage?.frameIndex
-        ) {
-            livePublish?.cancel()
-            livePage = null
-        }
+        val request = livePage ?: return
+        if (visibility.sessionGeneration != request.sessionGeneration || visibility.frameIndex != request.frameIndex) return
+        livePageVisible = visibility.visible
+        if (!livePageVisible) livePublish?.cancel()
+        else if (endedPage != null) publishEnded(request)
+        else live?.let { nexusClient?.publishPage(request, it.page()) }
     }
 
     override fun onNexusPageClosed(closed: NexusPageClosed) {
         if (closed.sessionGeneration == livePage?.sessionGeneration && closed.frameIndex == livePage?.frameIndex) {
+            livePublish?.cancel()
+            livePageVisible = false
             livePage = null
+            endedPage = null
         }
     }
 

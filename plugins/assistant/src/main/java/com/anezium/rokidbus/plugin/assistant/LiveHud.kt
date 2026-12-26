@@ -12,6 +12,10 @@ import com.anezium.rokidbus.client.plugin.NexusPageDestination
 import com.anezium.rokidbus.shared.ConversationMessage
 import com.anezium.rokidbus.shared.ConversationRole
 import com.anezium.rokidbus.shared.PageBody
+import com.anezium.rokidbus.shared.PageRow
+import com.anezium.rokidbus.shared.PageSegment
+import com.anezium.rokidbus.shared.PageSegmentKind
+import com.anezium.rokidbus.shared.PageTarget
 import java.util.UUID
 
 internal enum class LiveState(val title: String) {
@@ -31,11 +35,18 @@ internal const val LIVE_PAGE = "assistant:live"
 
 // Once pages are declared the Applications row also asks for assistant:main.
 // Only an explicit immersion action can start the ordinary Ask flow from a page.
-internal fun assistantEntryPage(floor: Long, mode: VoiceMode) = NexusPage.Content(
-    floor + 1, "Assistant",
-    PageBody.Conversation("assistant", emptyList(), if (mode == VoiceMode.LIVE) "Start Live" else "Ask Assistant"),
-    actions = listOf(NexusPageActionSpec("ask", "Open app", NexusPageActionKind.IMMERSION, confirm = false)),
-)
+private fun List<NexusPageActionSpec>.rows() = map { PageRow(it.id, it.label, target = PageTarget.Action(it.id)) }
+
+internal fun assistantEntryPage(floor: Long, mode: VoiceMode, configured: Boolean = false): NexusPage.Content {
+    val open = NexusPageActionSpec("ask", "Open app", NexusPageActionKind.IMMERSION, confirm = false)
+    val goLive = NexusPageActionSpec("go-live", "Go Live")
+    val actions = when {
+        !configured -> listOf(open)
+        mode == VoiceMode.LIVE -> listOf(goLive, open)
+        else -> listOf(open, goLive)
+    }
+    return NexusPage.Content(floor + 1, "Assistant", PageBody.Commands(actions.rows()), actions)
+}
 
 internal const val LIVE_CHOICE = "live-choice:"
 
@@ -84,18 +95,22 @@ internal class LiveHud {
             secondary = listOfNotNull(status.state.title, cam).joinToString(" · "),
             actions = actions(status), eventKey = eventKey,
             destination = NexusPageDestination(LIVE_PAGE),
-            activation = NexusActivityActivation.DESTINATION,
+            activation = NexusActivityActivation.COMMANDS,
         )
     }
 
-    fun page(status: LiveStatus?, floor: Long = 0): NexusPage.Content {
+    fun page(status: LiveStatus?, floor: Long = 0, interactive: Boolean = true): NexusPage.Content {
         revision = maxOf(revision, floor) + 1
         val caption = status?.let { "${it.state.title} · ${it.route.title}" } ?: "Live ended"
-        return NexusPage.Content(
-            revision, "Assistant Live", PageBody.Conversation(session, messages.toList(), caption),
-            actions = status?.let(::actions).orEmpty().map { NexusPageActionSpec(it.id, it.label, confirm = false) },
-            live = status != null,
+        if (interactive) return NexusPage.Content(
+            revision, "Assistant Live", PageBody.Conversation(session, messages.toList(), caption), live = true,
         )
+        val controls = status?.let(::actions).orEmpty().map { NexusPageActionSpec(it.id, it.label, confirm = false) }
+        val transcript = listOf(PageSegment("status", PageSegmentKind.HEADER, caption)) + messages.map {
+            val speaker = if (it.role == ConversationRole.OURS) "You" else "Assistant"
+            PageSegment(it.id, PageSegmentKind.PROSE, "$speaker · ${it.text}")
+        }
+        return NexusPage.Content(revision, "Assistant Live", PageBody.Document(transcript, controls.rows()), controls, live = true)
     }
 
     fun choices(pending: AssistantSkillMemory.PendingChoices) = NexusNotice(
