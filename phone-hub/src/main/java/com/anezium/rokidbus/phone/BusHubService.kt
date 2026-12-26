@@ -28,6 +28,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import com.anezium.rokidbus.shared.VisionStreamContract as Vision
+import com.anezium.rokidbus.shared.VisionStreamContract.Reason as VisionReason
 import android.util.Log
 import com.anezium.rokidbus.client.IBusCallback
 import com.anezium.rokidbus.client.IBusService
@@ -546,6 +548,9 @@ class BusHubService : Service() {
     private var audioRelaySettingSubscription: AutoCloseable? = null
     private var audioRelayRouteProbe: PhoneSpeakerRouteProbe? = null
     private var audioRelayAudioManager: AudioManager? = null
+    private val vision = VisionStreamArbitrator<Registration>()
+    private val visionControl = Executors.newSingleThreadExecutor()
+    @Volatile private var remoteVision = false
     @Volatile private var remoteAudioRelayCapable = false
     @Volatile private var audioRelayRouteRejected = false
     private val audioRelayBusIngressLogged = java.util.concurrent.atomic.AtomicBoolean()
@@ -1471,6 +1476,7 @@ class BusHubService : Service() {
         if (::speechSessionManager.isInitialized) speechSessionManager.cancel()
         stopAudioLease(InternalAudioStopReason.HUB_STOPPED)
         activityRouter.clearAllForHubStop()
+        stopVision(VisionReason.REVOKED)
         snapshotCaptureJob?.cancel()
         if (::coreRemoteBridge.isInitialized) coreRemoteBridge.close()
         runCatching { cxrLink?.disconnect() }
@@ -1522,7 +1528,9 @@ class BusHubService : Service() {
         sppProvisioning.shutdownNow()
         if (::speechSessionManager.isInitialized) speechSessionManager.close()
         stopAudioLease(InternalAudioStopReason.HUB_STOPPED)
+        stopVision(VisionReason.REVOKED)
         snapshotCaptureJob?.cancel()
+        visionControl.shutdown()
         snapshotCaptureScope.cancel()
         if (::phoneTtsDispatcher.isInitialized) phoneTtsDispatcher.shutdown()
         if (::coreRemoteBridge.isInitialized) coreRemoteBridge.close()
@@ -1880,6 +1888,10 @@ class BusHubService : Service() {
     }
 
     private fun routeRemote(envelope: BusEnvelope, renderedMapOrigin: PhoneRenderedMapNegotiation.Origin?) {
+        if (envelope.path.startsWith("/camera/vision/")) {
+            routeVision(envelope)
+            return
+        }
         if (envelope.path == com.anezium.rokidbus.shared.GlassesRepairHotspotContract.PATH) {
             if (::repairHotspot.isInitialized) repairHotspot.handle(envelope)
             return
@@ -2087,6 +2099,15 @@ class BusHubService : Service() {
                 acquireAudioLease(envelope, replyRemote, senderUid, replyBinder)
             }
             AUDIO_LEASE_RELEASE -> executor.execute { releaseAudioLease(envelope, replyRemote, replyBinder) }
+            BusPaths.CAMERA_VISION_START, BusPaths.CAMERA_VISION_STOP -> {
+                if (!replyRemote && principal != null) {
+                    val owner = registrations.singleOrNull {
+                        it.callbackBinder == replyBinder && it.principal?.grantKey() == principal.grantKey()
+                    } ?: return true
+                    requestVision(owner, envelope)
+                }
+            }
+            BusPaths.CAMERA_VISION_STATE, BusPaths.CAMERA_VISION_FRAME -> return true
             BusPaths.CAMERA_SNAPSHOT_REQUEST -> {
                 if (replyRemote || principal == null) return false
                 requestCameraSnapshot(envelope, principal)
@@ -2290,6 +2311,81 @@ class BusHubService : Service() {
         )
     }
 
+    private fun visionConnected() = isCxrUp() && sppSession != null
+
+    private fun visionFeature() =
+        if (remoteVision && visionConnected()) BusCapabilityBits.GLASSES_VISION_STREAM else 0
+
+    private fun requestVision(owner: Registration, envelope: BusEnvelope) {
+        val id = Vision.id(envelope.payload) ?: return
+        if (envelope.path == BusPaths.CAMERA_VISION_STOP) {
+            stopVision(VisionReason.STOPPED) { it.owner === owner && it.request.sessionId == id }
+            return
+        }
+        val request = Vision.start(envelope.payload) ?: return visionState(owner, id, VisionReason.ERROR)
+        val lease = VisionStreamArbitrator.Lease(owner, request, envelope.payload.opt("ongoingWork") == true,
+            SystemClock.elapsedRealtime() + request.maxDurationMs)
+        val refusal = synchronized(vision) {
+            vision.acquire(lease, owner in registrations && PluginCapability.CAMERA in owner.grantedCapabilities,
+                visionConnected(), remoteVision, snapshotInFlight.get() ||
+                    (::cameraCompanionController.isInitialized && cameraCompanionController.activeSessionId() != null))
+        }
+        if (refusal != null) return visionState(owner, id, refusal)
+        pinHandler.postDelayed({ stopVision(VisionReason.EXPIRED) { it === lease } }, request.maxDurationMs)
+        visionControl.execute {
+            if (vision.active !== lease) return@execute
+            val payload = request.copy(sessionId = lease.wireId).json()
+                .put("pluginId", owner.principal!!.descriptor.id)
+            if (!visionConnected() || !writeSpp(BusEnvelope(path = BusPaths.CAMERA_VISION_START, payload = payload))) {
+                stopVision(VisionReason.LINK_DOWN) { it === lease }
+            }
+        }
+    }
+
+    private fun visionState(owner: Registration, id: String, reason: VisionReason?) {
+        if (registrations.none { it === owner }) return
+        val bytes = Vision.State(id, reason).json().put("pluginId", owner.principal!!.descriptor.id).toString().toByteArray()
+        runCatching { owner.callback.onMessage(BusPaths.CAMERA_VISION_STATE, UUID.randomUUID().toString(), bytes) }
+            .onFailure { removeRegistration(owner, "dead callback") }
+    }
+
+    private fun stopVision(
+        reason: VisionReason,
+        matches: (VisionStreamArbitrator.Lease<Registration>) -> Boolean = { true },
+    ) {
+        val lease = vision.release(matches) ?: return
+        visionControl.execute {
+            val stop = BusEnvelope(path = BusPaths.CAMERA_VISION_STOP, payload = Vision.stop(lease.wireId))
+            if (!writeSpp(stop) && isCxrUp()) sendCxr(stop)
+        }
+        visionState(lease.owner, lease.request.sessionId, reason)
+    }
+
+    private fun routeVision(envelope: BusEnvelope) {
+        val p = envelope.payload
+        val data = envelope.binary
+        val frame = if (envelope.path == BusPaths.CAMERA_VISION_FRAME && data != null) {
+            Vision.frame(p, data.size) ?: return
+        } else null
+        val state = if (envelope.path == BusPaths.CAMERA_VISION_STATE && data == null) Vision.state(p) else null
+        val wireId = frame?.sessionId ?: state?.sessionId ?: return
+        val lease = vision.route(wireId, SystemClock.elapsedRealtime(), frame?.seq) ?: return
+        val owner = lease.owner
+        val id = lease.request.sessionId
+        if (!protectedPathAllowed(envelope.path, owner.uid, owner.principal) || registrations.none { it === owner }) {
+            stopVision(VisionReason.REVOKED) { it === lease }
+            return
+        }
+        if (state != null) {
+            if (state.reason != null && vision.release { it === lease } == null) return
+            visionState(owner, id, state.reason)
+        } else if (frame != null && data != null && vision.active === lease) {
+            val meta = frame.copy(sessionId = id).json().put("pluginId", owner.principal!!.descriptor.id).toString().toByteArray()
+            runCatching { owner.callback.onBinaryMessage(BusPaths.CAMERA_VISION_FRAME, "$id:${frame.seq}", meta, data) }
+                .onFailure { removeRegistration(owner, "dead callback") }
+        }
+    }
+
     private fun requestCameraSnapshot(
         request: BusEnvelope,
         principal: PhonePluginPrincipal,
@@ -2306,7 +2402,7 @@ class BusHubService : Service() {
             deliverSnapshotError(principal, request.id, SNAPSHOT_ERROR_LINK_DOWN)
             return
         }
-        if (!snapshotInFlight.compareAndSet(false, true)) {
+        if (!synchronized(vision) { vision.active == null && snapshotInFlight.compareAndSet(false, true) }) {
             deliverSnapshotError(principal, request.id, SNAPSHOT_ERROR_BUSY)
             return
         }
@@ -2770,6 +2866,7 @@ class BusHubService : Service() {
         }
         runCatching { registration.callbackBinder.unlinkToDeath(registration.deathRecipient, 0) }
         registration.principal?.let { pageBroker.onRegistrationRemoved(pageRegistrationOf(registration)) }
+        stopVision(VisionReason.REVOKED) { it.ownedBy(registration) }
         releaseAudioLeaseForLocalBinder(registration.callbackBinder, reason)
         releaseSpeechSessionForLocalBinder(registration, reason)
         registration.principal?.descriptor?.id?.let { pluginId ->
@@ -2984,6 +3081,11 @@ class BusHubService : Service() {
         id: String,
         payload: JSONObject,
     ): Boolean {
+        if (path == BusPaths.PLUGIN_CLOSE) {
+            registrations.filter { it.principal?.grantKey() == principal.grantKey() }.forEach { registration ->
+                stopVision(VisionReason.REVOKED) { it.closesWithSession(registration) }
+            }
+        }
         if (!protectedPathAllowed(path, principal.uid, principal)) {
             pluginBusJournal.recordExternalDelivery(principal, path, null, PluginBusJournal.Verdict.REJECTED, "PROTECTED_CAMERA_PATH")
             return false
@@ -5191,6 +5293,7 @@ class BusHubService : Service() {
     }
 
     private fun notifyLinkState() {
+        if (!visionConnected()) stopVision(VisionReason.LINK_DOWN)
         synchronized(sppLock) { renderedMapNegotiation.cxrConnectionChanged(isCxrUp()) }
         val state = linkState()
         if (::youtubeSetup.isInitialized) {
@@ -5279,7 +5382,7 @@ class BusHubService : Service() {
     private fun announcePhoneCapabilities() {
         val hudPosition = PhoneHudPositionStore(this)
         val announced = PhoneHubCapabilitiesContract.create(
-            features = PhoneAssistedSetupCapabilityPolicy.advertised(phoneCameraCapabilities()) or
+            features = PhoneAssistedSetupCapabilityPolicy.advertised(phoneCameraCapabilities()) or visionFeature() or
                 BusCapabilityBits.GLASSES_FILES_HOTSPOT or BusCapabilityBits.RENDERED_MAP,
             cameraConsumerName = cameraConsumerReadiness.resolveApproved()?.descriptor?.displayName,
             activityAlwaysExpanded =
@@ -5321,7 +5424,7 @@ class BusHubService : Service() {
 
     private fun capabilities(): Int {
         var capabilities =
-            PhoneAssistedSetupCapabilityPolicy.advertised(baseCameraCapabilities())
+            PhoneAssistedSetupCapabilityPolicy.advertised(baseCameraCapabilities()) or visionFeature()
         if (remoteImageSurfaceVersion == ImageSurfaceContract.VERSION &&
             remoteMaxImageBytes >= ImageSurfaceContract.MAX_IMAGE_BYTES &&
             linkState() and LinkStateBits.SPP_DATA_UP != 0
@@ -5402,6 +5505,9 @@ class BusHubService : Service() {
 
     private fun updateRemoteCapabilities(payload: JSONObject, renderedMapOrigin: PhoneRenderedMapNegotiation.Origin?) {
         val advertised = GlassesHubCapabilitiesContract.parse(payload)
+        remoteVision = advertised.protocolVersion == GlassesHubCapabilitiesContract.VERSION &&
+            advertised.features and BusCapabilityBits.GLASSES_VISION_STREAM != 0
+        if (!remoteVision) stopVision(VisionReason.UNSUPPORTED)
         remoteAudioRelayCapable = advertised.protocolVersion == GlassesHubCapabilitiesContract.VERSION &&
             advertised.features and BusCapabilityBits.GLASSES_AUDIO_RELAY != 0
         updateAudioRelayGate()
@@ -5775,6 +5881,8 @@ class BusHubService : Service() {
             current
         }
         runCatching { retired?.close() }
+        remoteVision = false
+        stopVision(VisionReason.LINK_DOWN)
         remoteAudioRelayCapable = false
         updateAudioRelayGate()
     }

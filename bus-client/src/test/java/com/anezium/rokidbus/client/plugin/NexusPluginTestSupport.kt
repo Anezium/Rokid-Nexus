@@ -27,6 +27,12 @@ internal class FakeSessionTransport(
         return sendSucceeds
     }
 
+    val immediate = mutableListOf<String>()
+    override fun sendImmediate(path: String, id: String, payload: JSONObject): Boolean {
+        immediate += path
+        return send(path, id, payload)
+    }
+
     override fun sendBinary(
         path: String,
         id: String,

@@ -16,6 +16,13 @@ class VisionStreamContractTest {
         for (bad in listOf("", "/", "a".repeat(65), 1)) assertNull(V.id(p.put("sessionId", bad)))
     }
 
+    @Test fun negotiatedBitIsAbsentOnLegacyHubs() {
+        val contract = PhoneHubCapabilitiesContract
+        val current = contract.create(BusCapabilityBits.GLASSES_VISION_STREAM, null)
+        assertTrue(contract.supportsVisionStream(contract.parse(contract.toJson(current)).features))
+        assertFalse(contract.supportsVisionStream(contract.parse(org.json.JSONObject()).features))
+    }
+
     @Test fun statesAndFrames() {
         for (reason in V.Reason.entries + listOf(null)) {
             val state = V.State("id", reason)

@@ -4461,3 +4461,7 @@ stamps pluginId on start and maps replies back only to the requesting binding.
   image/jpeg, increasing nonnegative integer seq, upright integer width and height
   (1?640 each) and nonnegative integer elapsedRealtimeMs on the glasses. Frames may
   be dropped. No replay, persistence or snapshot fallback.
+
+The SDK sets boolean ongoingWork on local start when the service holds ongoing
+work. This allows continued capture across plugin close within the original
+deadline. The phone stamps pluginId and a distinct event ID on each local reply.

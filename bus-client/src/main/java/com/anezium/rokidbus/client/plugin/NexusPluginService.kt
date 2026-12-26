@@ -421,6 +421,7 @@ abstract class NexusPluginService : Service(), NexusPluginCallbacks {
      */
     protected fun holdNexusOngoingWork(additionalTypes: Int = 0): Boolean {
         ongoingWorkHeld = true
+        client?.ongoingWork = true
         runCatching { startService(Intent(this, javaClass)) }
             .onFailure { Log.w(TAG, "Ongoing work start rejected: ${it.javaClass.simpleName}") }
         return promoteNexusSessionForeground(additionalTypes)
@@ -430,6 +431,8 @@ abstract class NexusPluginService : Service(), NexusPluginCallbacks {
     protected fun releaseNexusOngoingWork() {
         if (!ongoingWorkHeld) return
         ongoingWorkHeld = false
+        client?.ongoingWork = false
+        if (!sessionOpen) client?.visionSession?.get()?.stop()
         if ((sessionOpen && !sessionForegroundStopRequested) || audioSessionActive || client?.hasForegroundDemand == true) {
             startSessionForeground()
         } else {
