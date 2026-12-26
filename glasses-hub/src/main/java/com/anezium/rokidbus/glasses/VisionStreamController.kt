@@ -18,7 +18,7 @@ internal fun cameraPin(pin: NexusPinSurface?): NexusPinSurface {
         "MIC", "MIC · CAM" -> "MIC · CAM"
         else -> "CAM"
     }
-    val content = pin?.content?.copy(title = title) ?:
+    val content = pin?.content?.copy(title = title, position = PinSurfacePosition.BOTTOM_RIGHT) ?:
         PinSurfaceContent(title, emptyList(), PinSurfacePosition.BOTTOM_RIGHT, null)
     return NexusPinSurface("hub:vision", 0, content, null)
 }

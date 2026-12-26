@@ -17,7 +17,7 @@ package com.anezium.rokidbus.glasses
  * order it renders: ambient first, most interruptive last.
  */
 internal object HudOverlayStack {
-    /** The ambient layers, bottom first. */
+    /** The normal ambient layers, bottom first. */
     enum class Layer(val ensureOnTop: () -> Unit) {
         PIN(PinOverlayRenderer::ensureOnTop),
         ACTIVITY(ActivityOverlayRenderer::ensureOnTop),
@@ -32,11 +32,18 @@ internal object HudOverlayStack {
      * renderer no-ops when it has nothing on screen, so calling it
      * unconditionally is correct and cheap.
      */
-    fun reassert() = Layer.entries.forEach { it.ensureOnTop() }
+    fun reassert() = order().forEach { it.ensureOnTop() }
+
+    // A pageable notice can cover almost the entire display, including the bottom corners.
+    private val visionOrder = listOf(Layer.ACTIVITY, Layer.NOTICE, Layer.PIN, Layer.POINTER)
+    private fun order() = if (PinController.visionActive) visionOrder else Layer.entries
 
     /**
      * Re-assert only what belongs over [layer], whose own window was just added. An ambient window
      * comes and goes with its content, so it lands over layers that were already up.
      */
-    fun raiseAbove(layer: Layer) = Layer.entries.filter { it > layer }.forEach { it.ensureOnTop() }
+    fun raiseAbove(layer: Layer) {
+        val layers = order()
+        layers.drop(layers.indexOf(layer) + 1).forEach { it.ensureOnTop() }
+    }
 }

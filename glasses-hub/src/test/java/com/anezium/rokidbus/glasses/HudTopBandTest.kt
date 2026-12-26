@@ -2,7 +2,11 @@ package com.anezium.rokidbus.glasses
 
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.view.Gravity
+import android.view.WindowManager
 import android.view.View
 import android.widget.FrameLayout
 import com.anezium.rokidbus.client.ui.BusTheme
@@ -49,6 +53,53 @@ class HudTopBandTest {
             HudTopBand.launcherShown = false
         }
         assertEquals(android.view.Gravity.TOP or android.view.Gravity.END, layout().gravity)
+    }
+
+    @Test
+    fun visionStaysAboveNoticesAndActivitiesUntilTheMicPinIsRestored() {
+        val state = field(PinController, "state") as PinStateMachine
+        val content = PinSurfaceContent("MIC · CAM", emptyList(), PinSurfacePosition.TOP_RIGHT, 5000)
+        state.show("assistant:pin", 1, content, 0)
+        fun layout() = pinView().layoutParams as WindowManager.LayoutParams
+        fun keepsScreenOn() = layout().flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
+        val watchdog = DisplayStandbyWatchdog(service, Handler(Looper.getMainLooper()))
+        val power = shadowOf(service.getSystemService(PowerManager::class.java))
+        val order = listOf("activity", "notice", "pin", "pointer")
+        pin("MIC")
+        RemotePointerOverlayRenderer.show(GlassesPointerPosition(0.5, 0.5))
+        notice("First")
+        try {
+            PinController.vision(true)
+            idle()
+            assertTrue(keepsScreenOn())
+            assertEquals(Gravity.BOTTOM or Gravity.END, layout().gravity)
+            assertTrue(watchdog.readConditions().cameraSessionActive)
+            activities(island("transit", PinSurfacePosition.TOP_LEFT))
+            assertEquals(order, windows())
+            notice(null)
+            notice("Second")
+            assertEquals(order, windows())
+            HudOverlayStack.reassert()
+            idle()
+            assertEquals(order, windows())
+            assertTrue(PinOverlayRenderer.cueVisible())
+            power.setIsInteractive(false)
+            assertFalse(PinOverlayRenderer.cueVisible())
+        } finally {
+            power.setIsInteractive(true)
+            PinController.vision(false)
+            idle()
+        }
+        assertFalse(watchdog.readConditions().cameraSessionActive)
+        assertFalse(keepsScreenOn())
+        assertEquals(LAYERS, windows())
+        assertEquals("MIC", state.activePin()?.content?.title)
+        assertEquals(5000L, state.activePin()?.expiresAtMs)
+        assertEquals(PinSurfacePosition.TOP_RIGHT, state.activePin()?.content?.position)
+        assertTrue(state.expire(5000, 1))
+        state.show("assistant:pin", 2, content.copy(title = "CAM"), 0)
+        state.removeCameraCue()
+        assertEquals(null, state.activePin())
     }
 
     private lateinit var service: OverlayService

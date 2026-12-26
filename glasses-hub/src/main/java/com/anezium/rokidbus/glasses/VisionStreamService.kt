@@ -22,6 +22,7 @@ import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.WindowManager
 import com.anezium.rokidbus.shared.BusPaths
@@ -118,7 +119,7 @@ class VisionStreamService : Service() {
         val output = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
         reader = output
         val imageHandler = Handler(thread.looper)
-        val listener = VisionImages(request, rotation)
+        val listener = VisionImages(request, rotation, getSystemService(PowerManager::class.java))
         output.setOnImageAvailableListener(listener, imageHandler)
         manager.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onDisconnected(camera: CameraDevice) {
@@ -199,7 +200,11 @@ internal class ExposureWarmup {
     }
 }
 
-private class VisionImages(private val request: V.Start, private val rotation: Int) :
+private class VisionImages(
+    private val request: V.Start,
+    private val rotation: Int,
+    private val power: PowerManager,
+) :
     CameraCaptureSession.CaptureCallback(), ImageReader.OnImageAvailableListener {
     private val gate = FrameGate(request.intervalMs)
     private var seq = 0L
@@ -217,14 +222,14 @@ private class VisionImages(private val request: V.Start, private val rotation: I
         try {
             val now = SystemClock.elapsedRealtime()
             val jpeg = reader.acquireLatestImage()?.use { image ->
-                if (!warmup.canCapture(now) || !VisionStreamController.canEmit(request) || !gate.claim(now)) return
+                if (!warmup.canCapture(now) || !canSend() || !gate.claim(now)) return
                 image.jpeg(rotation)
             } ?: return
             val size = CameraOrientation.orientedSize(reader.width, reader.height, rotation)
             val frame = V.Frame(request.sessionId, seq++, size.width, size.height, now)
             sender.execute {
                 try {
-                    if (VisionStreamController.canEmit(request) &&
+                    if (canSend() &&
                         !GlassesHub.sendToPhone(BusPaths.CAMERA_VISION_FRAME, frame.json(), jpeg)
                     ) VisionStreamController.fail(request, Reason.LINK_DOWN)
                 } finally {
@@ -234,6 +239,13 @@ private class VisionImages(private val request: V.Start, private val rotation: I
         } catch (_: Exception) {
             VisionStreamController.fail(request, Reason.CAPTURE_FAILED)
         }
+    }
+
+    private fun canSend(): Boolean {
+        if (!VisionStreamController.canEmit(request)) return false
+        if (power.isInteractive) return true
+        VisionStreamController.fail(request, Reason.ERROR)
+        return false
     }
 
     private fun Image.jpeg(rotation: Int): ByteArray {
