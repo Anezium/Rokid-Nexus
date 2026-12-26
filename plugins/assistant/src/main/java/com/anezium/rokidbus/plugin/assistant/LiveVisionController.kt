@@ -34,6 +34,7 @@ internal class LiveVisionController(
     private val open: ((ByteArray) -> Unit, (NexusVisionStopReason?) -> Unit) -> LiveStream? = { _, _ -> null },
     private val now: () -> Long = { 0L },
     private val failed: () -> Unit = {},
+    private val sendFrame: (ByteArray) -> Unit = send,
 ) {
     private var camera: Job? = null
     private var stream: LiveStream? = null
@@ -79,7 +80,7 @@ internal class LiveVisionController(
                 if (token === generation && generation.isCompleted) {
                     tick()
                     if (streaming && bytes.size in 1..LIVE_MAX_JPEG_BYTES) {
-                        runCatching { send(bytes) }.onFailure { stopStream(); failed() }
+                        runCatching { sendFrame(bytes) }.onFailure { stopStream(); failed() }
                     }
                 }
             }, { reason ->

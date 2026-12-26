@@ -13,6 +13,8 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
     private var pendingCreate: String? = null
     private var sequence = 0L
     private var audioItem: String? = null
+    private var visionSequence = 0L
+    private var lastVisionItem: String? = null
     @Volatile private var fullDuplex = false
     @Volatile private var interrupted = false
 
@@ -30,6 +32,7 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
     )
 
     override fun setup(config: LiveConfig): JSONObject {
+        lastVisionItem = null
         fullDuplex = config.fullDuplex
         return liveJson("type" to "session.update", "session" to liveJson(
             "type" to "realtime", "instructions" to config.instructions,
@@ -54,13 +57,22 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
     }
 
     private fun item(value: JSONObject) = send(liveJson("type" to "conversation.item.create", "item" to value))
-    private fun message(content: JSONObject) =
-        item(liveJson("type" to "message", "role" to "user", "content" to liveArray(content)))
+    private fun message(content: JSONObject, id: String? = null) =
+        item(liveJson("type" to "message", "role" to "user", "content" to liveArray(content), "id" to id))
+
+    private fun imageContent(jpeg: ByteArray) =
+        liveJson("type" to "input_image", "image_url" to "data:image/jpeg;base64," + jpeg.base64Live())
 
     override fun image(jpeg: ByteArray) {
-        if (jpeg.size in 1..LIVE_MAX_JPEG_BYTES) {
-            message(liveJson("type" to "input_image", "image_url" to "data:image/jpeg;base64," + jpeg.base64Live()))
-        }
+        if (jpeg.size in 1..LIVE_MAX_JPEG_BYTES) message(imageContent(jpeg))
+    }
+
+    override fun sendStreamFrame(jpeg: ByteArray): Boolean {
+        val id = "live-vision-${++visionSequence}"
+        message(imageContent(jpeg), id)
+        lastVisionItem?.let { send(liveJson("type" to "conversation.item.delete", "item_id" to it)) }
+        lastVisionItem = id
+        return true
     }
 
     private fun requestResponse() {

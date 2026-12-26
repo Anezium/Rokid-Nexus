@@ -11,6 +11,8 @@ internal class FakeLiveSocket : LiveWebSocketClient, LiveSocket {
     val sent = mutableListOf<JSONObject>()
     val events = mutableListOf<LiveEvent>()
     var closed = false
+    var queuedBytes = 0L
+    override fun queueSize() = queuedBytes
     override fun open(url: String, headers: Map<String, String>, listener: LiveWebSocketClient.Listener): LiveSocket {
         this.url = url
         this.headers = headers
@@ -23,7 +25,7 @@ internal class FakeLiveSocket : LiveWebSocketClient, LiveSocket {
         assertFalse(url.contains("secret"))
         assertFalse(sent.toString().contains("secret"))
     }
-    override fun send(text: String) = sent.add(JSONObject(text))
+    override fun send(text: String) = queuedBytes < 1_048_576 && sent.add(JSONObject(text))
     override fun close() { closed = true }
 }
 
@@ -31,6 +33,30 @@ class GeminiLiveTransportTest {
     private val update = """{"sessionResumptionUpdate":{"resumable":true,"newHandle":"ephemeral"}}"""
     private val away = """{"goAway":{}}"""
     private val ready = """{"setupComplete":{}}"""
+
+    @Test fun congestionShedsVisionBeforeItCanFailTheAudioSession() {
+        for (engine in LiveEngine.entries) {
+            val socket = FakeLiveSocket()
+            val transport = when (engine) {
+                LiveEngine.GEMINI_LIVE -> GeminiLiveTransport(socket)
+                LiveEngine.OPENAI_REALTIME -> OpenAiRealtimeTransport(socket)
+            }
+            socket.start(transport)
+            val jpeg = byteArrayOf(1)
+            socket.queuedBytes = 1_048_576L
+            assertFalse(transport.streamFrame(jpeg))
+            socket.queuedBytes = 256 * 1024L
+            assertFalse(transport.streamFrame(jpeg))
+            assertEquals(1, socket.sent.size)
+            transport.audio(ByteArray(320))
+            assertEquals(2, socket.sent.size)
+            socket.queuedBytes--
+            assertTrue(transport.streamFrame(jpeg))
+            assertEquals(3, socket.sent.size)
+            assertFalse(socket.closed)
+            assertTrue(socket.events.isEmpty())
+        }
+    }
 
     @Test fun reconnectRetiresOnlyOldSocketAndPreservesVoiceAndReady() {
         val first = FakeLiveSocket()

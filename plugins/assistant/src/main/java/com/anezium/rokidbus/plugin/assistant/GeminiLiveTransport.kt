@@ -62,6 +62,11 @@ internal class GeminiLiveTransport(
     override fun image(jpeg: ByteArray) {
         if (jpeg.size in 1..LIVE_MAX_JPEG_BYTES) input("video", "image/jpeg", jpeg)
     }
+    override fun sendStreamFrame(jpeg: ByteArray): Boolean {
+        if (ended || resumeTimeout != null) return false
+        image(jpeg)
+        return true
+    }
     override fun choice(text: String) {
         resumeInput()
         send(liveJson("realtimeInput" to liveJson("text" to text)))

@@ -4,6 +4,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OpenAiRealtimeTransportTest {
+    @Test fun replacesOnlyThePreviousStreamFrameAndLeavesExplicitPhotosInContext() {
+        val socket = FakeLiveSocket()
+        val transport = OpenAiRealtimeTransport(socket)
+        socket.start(transport)
+        val jpeg = byteArrayOf(1)
+        assertTrue(transport.streamFrame(jpeg))
+        val first = socket.sent.last().getJSONObject("item").getString("id")
+        transport.image(jpeg)
+        assertFalse(socket.sent.last().getJSONObject("item").has("id"))
+        socket.queuedBytes = 300_000
+        assertFalse(transport.streamFrame(jpeg))
+        assertEquals(3, socket.sent.size)
+        socket.queuedBytes = 0
+        var previous = first
+        repeat(30) {
+            assertTrue(transport.streamFrame(jpeg))
+            val created = socket.sent[socket.sent.lastIndex - 1]
+            assertEquals("conversation.item.create", created.getString("type"))
+            val current = created.getJSONObject("item").getString("id")
+            assertNotEquals(previous, current)
+            val deleted = socket.sent.last()
+            assertEquals("conversation.item.delete", deleted.getString("type"))
+            assertEquals(previous, deleted.getString("item_id"))
+            previous = current
+        }
+        assertEquals(63, socket.sent.size)
+        transport.close()
+        socket.start(transport)
+        assertTrue(transport.streamFrame(jpeg))
+        assertEquals("conversation.item.create", socket.sent.last().getString("type"))
+    }
+
     @Test fun onlyValidOpenAiVoiceIsSent() {
         for (voice in listOf(null, " ", "Kore", "coral", "marin", "cedar")) {
             val socket = FakeLiveSocket()

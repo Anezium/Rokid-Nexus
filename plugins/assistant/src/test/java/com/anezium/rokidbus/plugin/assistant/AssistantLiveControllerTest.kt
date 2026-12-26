@@ -209,6 +209,10 @@ class AssistantLiveControllerTest {
         override fun connect(config: LiveConfig, listener: (LiveEvent) -> Unit) { emit = listener }
         override fun audio(pcm: ByteArray) { sent++ }
         override fun image(jpeg: ByteArray) { images++ }
+        override fun streamFrame(jpeg: ByteArray): Boolean {
+            images++
+            return true
+        }
         override fun choice(text: String) { choice += text }
         override fun results(outputs: List<Pair<AssistantToolCall, JSONObject>>) { results.addAll(outputs) }
         override fun interrupt() { interrupts++ }

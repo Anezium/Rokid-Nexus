@@ -62,6 +62,7 @@ internal interface LiveSessionTransport {
     fun connect(config: LiveConfig, listener: (LiveEvent) -> Unit)
     fun audio(pcm: ByteArray)
     fun image(jpeg: ByteArray)
+    fun streamFrame(jpeg: ByteArray): Boolean
     fun choice(text: String)
     fun results(outputs: List<Pair<AssistantToolCall, JSONObject>>)
     fun duplex(full: Boolean) = Unit
@@ -74,6 +75,7 @@ internal interface LiveSessionTransport {
 }
 
 internal interface LiveSocket {
+    fun queueSize(): Long
     fun send(text: String): Boolean
     fun close()
 }
@@ -101,6 +103,7 @@ internal object OkHttpLiveClient : LiveWebSocketClient {
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = listener.failed()
         })
         return object : LiveSocket {
+            override fun queueSize() = socket.queueSize()
             override fun send(text: String) = socket.queueSize() < 1_048_576 && socket.send(text)
             override fun close() {
                 if (socket.queueSize() > 0 || !socket.close(1000, null)) socket.cancel()
@@ -179,6 +182,16 @@ internal abstract class JsonLiveTransport(private val client: LiveWebSocketClien
     protected open fun send(frame: JSONObject) {
         socket?.let { write(it, frame) }
     }
+
+    // Check under the same lock as send, before encoding. Leave room for audio and control.
+    @Synchronized
+    final override fun streamFrame(jpeg: ByteArray): Boolean {
+        val connection = socket ?: return false
+        if (jpeg.size !in 1..LIVE_MAX_JPEG_BYTES || connection.queueSize() >= 256 * 1024L) return false
+        return sendStreamFrame(jpeg)
+    }
+
+    protected abstract fun sendStreamFrame(jpeg: ByteArray): Boolean
 
     private fun write(connection: LiveSocket, frame: JSONObject) {
         if (!connection.send(frame.toString())) connectionFailed()

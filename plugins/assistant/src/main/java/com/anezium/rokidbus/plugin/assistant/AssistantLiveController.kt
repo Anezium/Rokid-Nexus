@@ -120,6 +120,7 @@ internal class AssistantLiveController(
         },
         host::supportsStream, host::openStream, now,
         failed = { if (running) render("Vision unavailable") },
+        sendFrame = { if (transport.streamFrame(it)) hadImage = true },
     )
 
     fun start(bits: Int) {
