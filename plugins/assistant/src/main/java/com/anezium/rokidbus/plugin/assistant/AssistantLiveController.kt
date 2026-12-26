@@ -117,7 +117,7 @@ internal class AssistantLiveController(
             while (running) {
                 delay(1000)
                 updateCue()
-                if (state == LiveState.MUTED && now() >= nextKeepAlive) {
+                if ((state == LiveState.MUTED || output.transientLoss) && now() >= nextKeepAlive) {
                     transport.mutedKeepAlive()
                     nextKeepAlive = now() + 45_000
                 }
@@ -344,9 +344,9 @@ internal class AssistantLiveController(
             return
         }
         if (resetTools) {
-            // A retry can arrive before another speech event. Renew the budget without
-            // losing the record of writes that were dispatched before interruption.
-            prepared.tools.nextTurn(preserveActions = true)
+            // Completed turns clear the action guard even if a tool call arrives before
+            // inputTranscription; interrupted turns keep dispatched writes protected.
+            prepared.tools.nextTurn(preserveActions = !completedTurn)
             resetTools = false
             completedTurn = false
         }
@@ -403,6 +403,7 @@ internal class AssistantLiveController(
         cancelReads(activeCalls.keys.toSet())
         toolRounds = 0
         resetTools = true
+        completedTurn = false
         inputItem = null
         output.flush()
         playingItem = null

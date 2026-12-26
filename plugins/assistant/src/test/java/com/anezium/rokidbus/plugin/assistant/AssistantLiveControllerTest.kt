@@ -503,4 +503,20 @@ class AssistantLiveControllerTest {
         assertEquals(1, s.interrupts)
         s.live.stop()
     }
+
+    @Test fun completedTurnClearsActionGuardWhenNextToolCallPrecedesTranscript() = runTest {
+        val s = start()
+        fun save(id: String) {
+            s.emit(LiveEvent.Calls(listOf(AssistantToolCall(id, "sk_transit__save", "{}"))))
+            runCurrent()
+        }
+        save("a")
+        assertEquals("completed", s.results.last().second.getString("status"))
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        save("b")
+        assertEquals("completed", s.results.last().second.getString("status"))
+        assertEquals(2, s.skills.invocations.size)
+        s.live.stop()
+    }
 }
