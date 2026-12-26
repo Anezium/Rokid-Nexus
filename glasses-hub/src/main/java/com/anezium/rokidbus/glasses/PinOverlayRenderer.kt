@@ -6,6 +6,7 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.os.PowerManager
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.TypedValue
@@ -29,6 +30,7 @@ object PinOverlayRenderer {
     private var params: WindowManager.LayoutParams? = null
     private var unsubscribe: (() -> Unit)? = null
     private var insetUnsubscribe: (() -> Unit)? = null
+    private var bandUnsubscribe: (() -> Unit)? = null
     private var position: PinSurfacePosition? = null
     private var hudTopInsetDp = 0
 
@@ -37,20 +39,28 @@ object PinOverlayRenderer {
         windowManager = service.getSystemService(WindowManager::class.java)
         insetUnsubscribe?.invoke()
         insetUnsubscribe = HudTopInset.observe(service, ::applyHudTopInset)
+        bandUnsubscribe?.invoke()
+        bandUnsubscribe = HudTopBand.observe(::yieldToBand)
         unsubscribe?.invoke()
         unsubscribe = PinController.observe(::render)
     }
 
     fun onServiceDestroyed(service: AccessibilityService) {
         if (this.service !== service) return
+        VisionStreamController.cueLost()
         unsubscribe?.invoke()
         unsubscribe = null
         insetUnsubscribe?.invoke()
         insetUnsubscribe = null
+        bandUnsubscribe?.invoke()
+        bandUnsubscribe = null
         hide()
         this.service = null
         windowManager = null
     }
+
+    internal fun cueVisible() = PinController.visionActive && root?.isShown == true &&
+        service?.getSystemService(PowerManager::class.java)?.isInteractive == true
 
     fun ensureOnTop() {
         val manager = windowManager ?: return
@@ -71,6 +81,7 @@ object PinOverlayRenderer {
         val manager = windowManager
             ?: activeService.getSystemService(WindowManager::class.java)
             ?: return
+        val restack = params?.let { keepsScreenOn(it) != PinController.visionActive } == true
         position = pin.content.position
         val currentRoot = root ?: PinPanelView(activeService).also { next ->
             val nextParams = WindowManager.LayoutParams(
@@ -85,12 +96,11 @@ object PinOverlayRenderer {
             if (runCatching { manager.addView(next, nextParams) }.isFailure) return
             root = next
             params = nextParams
+            HudOverlayStack.raiseAbove(HudOverlayStack.Layer.PIN)
         }
         currentRoot.render(pin)
-        params?.let { layout ->
-            applyPosition(layout, pin.content.position, activeService)
-            runCatching { manager.updateViewLayout(currentRoot, layout) }
-        }
+        yieldToBand()
+        if (restack) HudOverlayStack.reassert()
     }
 
     /** The width [pin] is drawn at, for the activity island that shares its row. */
@@ -101,6 +111,12 @@ object PinOverlayRenderer {
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
         )
         return view.measuredWidth
+    }
+
+    private fun yieldToBand() {
+        val corner = position ?: return
+        updatePosition()
+        root?.visibility = if (!PinController.visionActive && HudTopBand.pinYields(corner)) View.INVISIBLE else View.VISIBLE
     }
 
     private fun hide() {
@@ -116,6 +132,10 @@ object PinOverlayRenderer {
 
     private fun applyHudTopInset(value: Int) {
         hudTopInsetDp = HudTopInset.sanitize(value)
+        updatePosition()
+    }
+
+    private fun updatePosition() {
         val activeService = service ?: return
         val currentRoot = root ?: return
         val currentParams = params ?: return
@@ -124,18 +144,24 @@ object PinOverlayRenderer {
         runCatching { windowManager?.updateViewLayout(currentRoot, currentParams) }
     }
 
+    private fun keepsScreenOn(params: WindowManager.LayoutParams) =
+        params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
+
     private fun applyPosition(
         params: WindowManager.LayoutParams,
         position: PinSurfacePosition,
         context: Context,
     ) {
+        val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        params.flags = if (PinController.visionActive) params.flags or keepOn else params.flags and keepOn.inv()
+        val centered = HudTopBand.centerPin(position)
         params.gravity = when (position) {
             PinSurfacePosition.TOP_LEFT -> Gravity.TOP or Gravity.START
-            PinSurfacePosition.TOP_RIGHT -> Gravity.TOP or Gravity.END
+            PinSurfacePosition.TOP_RIGHT -> Gravity.TOP or (if (centered) Gravity.CENTER_HORIZONTAL else Gravity.END)
             PinSurfacePosition.BOTTOM_LEFT -> Gravity.BOTTOM or Gravity.START
             PinSurfacePosition.BOTTOM_RIGHT -> Gravity.BOTTOM or Gravity.END
         }
-        params.x = BusTheme.dp(context, EDGE_MARGIN_DP)
+        params.x = if (centered) 0 else BusTheme.dp(context, EDGE_MARGIN_DP)
         params.y = BusTheme.dp(
             context,
             EDGE_MARGIN_DP + if (

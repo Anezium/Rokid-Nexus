@@ -758,6 +758,11 @@ oldest start as the deterministic fallback when no non-primary candidate
 exists. With it, the collection holds eight, one per plugin, and still two
 islands; see "Interactive activities" below.
 
+A notice band or an activity flare spans the top of the display. While one is up,
+a top-corner pin and the other top-corner islands are not drawn (a guidance island
+stays); they return by themselves when it leaves, and need no new `showPin` or
+`updateActivity`.
+
 Activity islands take no input: they are passive, and native apps and surfaces
 keep every key. A tap on an island neither opens your plugin nor runs an action.
 On the new launcher the wearer may also keep your plugin's island and pin off
@@ -1190,6 +1195,7 @@ data class NexusNotice(
     val wakeDisplay: Boolean = false,
     val lines: List<String> = emptyList(),
     val backdrop: Boolean = false,
+    val transient: Boolean = false,
 )
 
 data class NexusNoticeUpdate(
@@ -1233,6 +1239,8 @@ the rule this serves. So if you are sending a conversation *and* a way to
 answer it, send **one** action: Back already dismisses from anywhere, and a
 second chip usually buys nothing while costing the wearer everything past line
 eight.
+
+Use `transient = true` for temporary status bands that should stay out of launcher notifications and history. It defaults to false and applies to the whole notice. Show a new notice for a lasting result. Older hubs may ignore this flag.
 
 With no actions, `interactive = true` claims one confirming gesture and calls
 `onNexusNoticeInput`; the two callbacks never both fire. Setting `interactive`
@@ -2873,3 +2881,22 @@ canonical headless template: package `com.anezium.rokidbus.plugin.sample`,
 the required uninstall row.
 
 This project is licensed under the [Apache License 2.0](../LICENSE).
+
+## Vision stream
+
+With the existing camera grant, check `client.supportsVisionStream()` before
+offering continuous watching. On older hubs offer an explicit single photo only.
+Call `client.nexusVisionStreamSession(callbacks).start()` on request, retaining
+the session to call `stop()` or `close()`. SENT means submitted. Wait for
+`NexusVisionStreamCallbacks.onStarted()` for camera confirmation. Handle
+`onFrame(frame, jpeg)` promptly and discard old frames under load.
+`onStopped(reason: NexusVisionStopReason)` ends the request, including rejection,
+link loss and expiry. Never retry by polling the snapshot API.
+
+The default interval is 2000 ms (1000–5000), duration 60000 ms (15000–120000).
+Frames are upright JPEGs up to 640 pixels per edge and 96 KiB. Metadata contains
+sessionId, seq, width, height and elapsedRealtimeMs on the glasses. The glasses
+enforce a CAM cue. Closing an immersion stops ordinary sessions. An SDK service
+holding ongoing work can continue only with an active microphone lease on the
+same binding from vision start. Releasing either hold or reaching the vision
+deadline stops the stream.

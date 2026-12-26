@@ -17,7 +17,7 @@ internal class NoticeArrivals {
         val instance = notice?.let { it.interactionIdentity?.instanceId ?: it.surfaceId }
         if (instance == lastInstance) return null
         lastInstance = instance
-        if (notice == null) return null
+        if (notice == null || notice.content.transient) return null
         val content = notice.content
         val text = listOfNotNull(content.title, content.body, content.lines.firstOrNull())
             .firstOrNull { it.isNotBlank() }

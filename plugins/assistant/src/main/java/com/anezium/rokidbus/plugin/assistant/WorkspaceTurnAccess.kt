@@ -53,13 +53,14 @@ internal class WorkspaceTurn(
     val resolution: WorkspaceResolution,
     private val host: WorkspaceTurnHost,
     private val elapsed: () -> Long = { System.nanoTime() / 1_000_000 },
+    retainedEvidence: Boolean = false,
 ) : WorkspaceTurnAccess() {
     override val version: Pair<Long, Long> = snapshot.state.settings.generation to snapshot.epoch
     private val index = snapshot.state.index
     private val retriever = snapshot.retriever
     private val lock = Any()
     private var withdrawnReason: String? = null
-    private var evidence = false
+    private var evidence = retainedEvidence
     private val citations = mutableSetOf<WorkspaceCitation>()
     private val viewed = mutableSetOf<WorkspaceCitation>()
     private val permitted = linkedMapOf<String, WorkspaceDocument>()

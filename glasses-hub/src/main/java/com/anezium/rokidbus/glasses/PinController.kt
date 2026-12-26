@@ -30,6 +30,27 @@ internal class PinStateMachine {
 
     fun activePin(): NexusPinSurface? = active
 
+    fun removeCameraCue(nowMs: Long = 0L, maxMicTtlMs: Long = 5_000L): Boolean {
+        val pin = active ?: return false
+        if (pin.content.lines.isNotEmpty()) return false
+        return when (pin.content.title) {
+            "CAM" -> {
+                active = null
+                true
+            }
+            "MIC · CAM" -> {
+                val cap = nowMs + maxMicTtlMs
+                val expiresAt = pin.expiresAtMs?.let { minOf(it, cap) } ?: cap
+                active = pin.copy(
+                    content = pin.content.copy(title = "MIC"),
+                    expiresAtMs = expiresAt,
+                )
+                true
+            }
+            else -> false
+        }
+    }
+
     fun show(
         surfaceId: String,
         seq: Long,
@@ -83,11 +104,27 @@ internal object PinController {
      * The held pin unless the user keeps its owner off the glasses. It stays held, with its own
      * TTL, so letting the owner back shows it again at once.
      */
-    fun presentablePin(): NexusPinSurface? =
-        state.activePin()?.takeUnless { ActivityController.keptOffGlasses(ownerOf(it)) }
+    fun presentablePin(): NexusPinSurface? {
+        val pin = state.activePin()?.takeUnless { ActivityController.keptOffGlasses(ownerOf(it)) }
+        return if (visionActive) cameraPin(pin) else pin
+    }
+
+    var visionActive = false
+        private set
+
+    fun vision(active: Boolean) {
+        // A lost link can strand the plugin's matching cue until its TTL.
+        if (visionActive && !active) {
+            if (state.removeCameraCue(SystemClock.elapsedRealtime())) {
+                state.activePin()?.let(::scheduleExpiry) ?: cancelExpiry()
+            }
+        }
+        visionActive = active
+        notifyChanged()
+    }
 
     fun visiblePin(): NexusPinSurface? =
-        presentablePin().takeUnless { cameraOverlayActive }
+        presentablePin().takeUnless { cameraOverlayActive && !visionActive }
 
     fun observe(listener: (NexusPinSurface?) -> Unit): () -> Unit {
         listeners += listener

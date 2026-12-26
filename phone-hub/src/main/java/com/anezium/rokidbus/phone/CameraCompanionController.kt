@@ -25,6 +25,7 @@ class CameraCompanionController(
     private val scheduler: ExternalPluginScheduler,
     private val resolveApprovedConsumer: () -> PhonePluginPrincipal?,
     private val logger: (String) -> Unit = {},
+    private val onCameraOpened: () -> Unit = {},
 ) {
     private data class Session(
         val sessionId: String,
@@ -34,7 +35,7 @@ class CameraCompanionController(
         var openDelivered: Boolean = false,
     )
 
-    private var active: Session? = null
+    @Volatile private var active: Session? = null
     private val terminalSessionIds = linkedSetOf<String>()
 
     @Synchronized
@@ -125,7 +126,7 @@ class CameraCompanionController(
         active?.let { terminate(it, "hub_destroyed") }
     }
 
-    @Synchronized
+    // Vision acquisition reads this while holding its own lease lock.
     fun activeSessionId(): String? = active?.sessionId
 
     @Synchronized
@@ -145,6 +146,7 @@ class CameraCompanionController(
         active?.let { terminate(it, "replaced") }
         val principal = resolveApprovedConsumer()
         if (principal == null) {
+            onCameraOpened()
             rememberTerminal(sessionId)
             logger("camera session ignored session=$sessionId reason=no_approved_consumer")
             return
@@ -154,6 +156,7 @@ class CameraCompanionController(
             pending += openedEnvelope.snapshot()
         }
         active = session
+        onCameraOpened()
         if (!runtime.bind(principal)) {
             terminate(session, "bind_failed")
             return

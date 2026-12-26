@@ -314,6 +314,8 @@ object NoticeOverlayRenderer {
         band = view
         view.alpha = 0f
         fade.snapTo(0f)
+        HudTopBand.noticeShown = true
+        HudOverlayStack.raiseAbove(HudOverlayStack.Layer.NOTICE)
         return view
     }
 
@@ -355,6 +357,7 @@ object NoticeOverlayRenderer {
         slide.snapTo(0f)
         fade.snapTo(0f)
         renderedSeq = null
+        HudTopBand.noticeShown = false
         log(
             "renderer seq=$seq event=teardown attached=${container != null} " +
                 "fadeRunning=${fade.isRunning}",

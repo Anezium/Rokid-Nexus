@@ -94,6 +94,7 @@ internal class AssistantUiController(
     private val stopSpeech: () -> Unit = {},
     private val holderRecheckMs: Long = HOLDER_RECHECK_MS,
     private val holderSpeechBudgetMs: Long = HOLDER_SPEECH_BUDGET_MS,
+    private val canGoLive: () -> Boolean = { false },
     /** The band asking the wearer to confirm a send is gone, or about to be replaced. */
     private val onConfirmationLost: () -> Unit = {},
 ) : AssistantConfirmationUi {
@@ -166,6 +167,7 @@ internal class AssistantUiController(
     private var noticeStateVersion = 0L
     private var surfaceShown = false
     private var noticeShown = false
+    private var bandTransient = false
     private var noticeMode = AssistantNoticeMode.NONE
     private var answerCardStarted = false
 
@@ -213,8 +215,11 @@ internal class AssistantUiController(
      * though the chip itself stays drawn until the band moves on.
      */
     val offersTyping: Boolean
-        get() = listening && typeChipLive && noticeShown && bandActions == TYPE_ACTIONS &&
+        get() = listening && typeChipLive && noticeShown && bandActions.containsAll(TYPE_ACTIONS) &&
             inputMode == AssistantInputMode.VOICE_AND_TYPE
+
+    fun offersGoLive(id: String): Boolean =
+        offersTyping && !isTyping && id.startsWith("go-live:") && bandActions.any { it.id == id } && canGoLive()
 
     /** The Input setting as these glasses can honour it right now; see [effectiveInputMode]. */
     val inputMode: AssistantInputMode
@@ -520,6 +525,7 @@ internal class AssistantUiController(
      */
     private fun showTypingBand(onSent: (NexusSdkResult) -> Unit): Boolean {
         noticeShown = true
+        bandTransient = true
         noticeMode = AssistantNoticeMode.PASSIVE
         bandActions = emptyList()
         bandFooter = TYPING_FOOTER
@@ -529,6 +535,7 @@ internal class AssistantUiController(
         return notices.show(
             NexusNotice(
                 title = NOTICE_TITLE,
+                transient = true,
                 footer = TYPING_FOOTER,
                 interactive = false,
                 ttlMs = TYPING_TTL_MS,
@@ -558,7 +565,7 @@ internal class AssistantUiController(
      * Offers typing instead, once the bounce window of the tap that started listening is over.
      * Re-arming the band straight away hands the temple pad's bounce (433 ms measured after a
      * real tap) a question to answer; arriving well after it, a tap on the chip is the wearer's.
-     * One chip leaves the directions free, so a long transcript still pages behind it.
+     * Type alone leaves swipes for paging. With Go Live too, swipes select a chip.
      */
     private fun armTypeChip() {
         cancelTypeChip()
@@ -571,9 +578,12 @@ internal class AssistantUiController(
             if (!listening || !noticeShown || !useNoticeBand()) return@launch
             // The setting may have changed while this capture was listening.
             if (inputMode != AssistantInputMode.VOICE_AND_TYPE) return@launch
-            if (notices.update(NexusNoticeUpdate(actions = TYPE_ACTIONS)) == NexusSdkResult.SENT) {
+            val actions = if (canGoLive()) {
+                TYPE_ACTIONS + NexusNoticeAction("go-live:${java.util.UUID.randomUUID()}", "mic", "Go Live")
+            } else TYPE_ACTIONS
+            if (notices.update(NexusNoticeUpdate(actions = actions)) == NexusSdkResult.SENT) {
                 typeChipLive = true
-                bandActions = TYPE_ACTIONS
+                bandActions = actions
             }
         }
     }
@@ -604,7 +614,7 @@ internal class AssistantUiController(
 
     /** Whatever the band should carry now: the Type chip while it is live, nothing otherwise. */
     private fun wantedActions(): List<NexusNoticeAction> =
-        if (listening && typeChipLive) TYPE_ACTIONS else emptyList()
+        if (listening && typeChipLive) bandActions else emptyList()
 
     /** True when [wanted] would leave something behind that only a fresh show can remove. */
     private fun needsFreshShow(wanted: List<NexusNoticeAction>): Boolean =
@@ -708,6 +718,7 @@ internal class AssistantUiController(
             return false
         }
         noticeShown = true
+        bandTransient = false
         noticeMode = AssistantNoticeMode.ENGAGED
         bandFooter = footer
         bandUncertain = false
@@ -758,6 +769,7 @@ internal class AssistantUiController(
         body: String,
         legacyCardLines: List<String>,
         choices: List<NexusNoticeAction> = emptyList(),
+        streaming: Boolean = false,
     ) {
         if (inkOwnsAnswer) return
         cancelLauncherHint()
@@ -766,7 +778,7 @@ internal class AssistantUiController(
         answerChoices = choices
         if (useNoticeBand()) {
             spokenAnswerBody = body
-            showOrUpdateAnswerNotice(body, ttlMs = answerTtlMs(body))
+            showOrUpdateAnswerNotice(body, ttlMs = answerTtlMs(body), transient = streaming)
             return
         }
 
@@ -1050,10 +1062,11 @@ internal class AssistantUiController(
         mode: AssistantNoticeMode = AssistantNoticeMode.ENGAGED,
         ttlMs: Long? = null,
     ): Boolean {
+        val transient = mode == AssistantNoticeMode.ENGAGED
         val safeBody = truncateNoticeHead(body)
         val actions = wantedActions()
         val modeUpdate = mode.takeIf { !noticeShown || it != noticeMode }
-        val result = if (noticeShown && !needsFreshShow(actions)) {
+        val result = if (noticeShown && bandTransient == transient && !needsFreshShow(actions)) {
             notices.update(
                 NexusNoticeUpdate(
                     body = safeBody,
@@ -1067,6 +1080,7 @@ internal class AssistantUiController(
                 NexusNotice(
                     title = NOTICE_TITLE,
                     body = safeBody,
+                    transient = transient,
                     interactive = mode == AssistantNoticeMode.ENGAGED,
                     actions = actions,
                     ttlMs = ttlMs,
@@ -1075,6 +1089,7 @@ internal class AssistantUiController(
         }
         if (result == NexusSdkResult.SENT) {
             noticeShown = true
+            bandTransient = transient
             noticeMode = mode
             bandActions = actions
             bandFooter = null
@@ -1090,6 +1105,7 @@ internal class AssistantUiController(
     private fun showOrUpdateAnswerNotice(
         body: String,
         ttlMs: Long? = null,
+        transient: Boolean = false,
     ): Boolean {
         val truncatedBody = truncateAnswerBody(body)
         val modeUpdate = AssistantNoticeMode.ENGAGED.takeIf {
@@ -1097,7 +1113,7 @@ internal class AssistantUiController(
         }
         val choices = answerChoices
         val freshRow = choices.isNotEmpty() && bandActions != choices
-        val result = if (noticeShown && !freshRow && !needsFreshShow(choices)) {
+        val result = if (noticeShown && bandTransient == transient && !freshRow && !needsFreshShow(choices)) {
             notices.update(
                 NexusNoticeUpdate(
                     interactive = modeUpdate?.let { true },
@@ -1109,6 +1125,7 @@ internal class AssistantUiController(
             notices.show(
                 NexusNotice(
                     title = NOTICE_TITLE,
+                    transient = transient,
                     interactive = choices.isEmpty(),
                     body = truncatedBody,
                     ttlMs = ttlMs,
@@ -1118,6 +1135,7 @@ internal class AssistantUiController(
         }
         if (result == NexusSdkResult.SENT) {
             noticeShown = true
+            bandTransient = transient
             noticeMode = AssistantNoticeMode.ENGAGED
             clearBandDecorations()
             bandActions = choices

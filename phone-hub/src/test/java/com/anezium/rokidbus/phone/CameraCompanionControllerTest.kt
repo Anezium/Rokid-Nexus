@@ -3,6 +3,7 @@ package com.anezium.rokidbus.phone
 import android.content.ComponentName
 import com.anezium.rokidbus.shared.BusEnvelope
 import com.anezium.rokidbus.shared.BusPaths
+import com.anezium.rokidbus.shared.VisionStreamContract as V
 import com.anezium.rokidbus.shared.plugin.PluginCapability
 import com.anezium.rokidbus.shared.plugin.PluginDescriptor
 import org.json.JSONObject
@@ -72,6 +73,24 @@ class CameraCompanionControllerTest {
             false,
         ),
     )
+
+    @Test fun cameraOpenPreemptsVisionEvenWithoutAnApprovedCompanion() {
+        for (consumer in listOf(principal, null)) {
+            val vision = VisionStreamArbitrator<Any>()
+            val lease = VisionStreamArbitrator.Lease(Any(), V.Start("vision"), null, 60000)
+            assertNull(vision.acquire(lease, true, true, true, false))
+            var opens = 0
+            val controller = CameraCompanionController(FakeRuntime(), FakeScheduler(), { consumer },
+                onCameraOpened = {
+                    opens++
+                    assertEquals(lease, vision.release { true })
+                })
+            controller.onRemoteEnvelope(state("camera", "opened"))
+            controller.onRemoteEnvelope(state("camera", "opened"))
+            assertNull(vision.active)
+            assertEquals(1, opens)
+        }
+    }
 
     private fun state(id: String, value: String) = BusEnvelope(
         path = BusPaths.CAMERA_SESSION_STATE,

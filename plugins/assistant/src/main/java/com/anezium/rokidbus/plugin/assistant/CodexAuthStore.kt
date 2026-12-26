@@ -31,6 +31,49 @@ class CodexAuthStore internal constructor(
 
     fun hasApiKey(): Boolean = !apiKey().isNullOrBlank()
 
+    internal var voiceMode: VoiceMode
+        get() = VoiceMode.entries.find { it.name == prefs.getString("voice_mode", null) } ?: VoiceMode.TAP
+        set(value) = prefs.edit().putString("voice_mode", value.name).apply()
+
+    internal var liveEngine: LiveEngine
+        get() = LiveEngine.entries.find { it.name == prefs.getString("live_engine", null) } ?: LiveEngine.GEMINI_LIVE
+        set(value) = prefs.edit().putString("live_engine", value.name).apply()
+
+    internal var liveVisionPolicy: LiveVisionPolicy
+        get() = LiveVisionPolicy.entries.find { it.name == prefs.getString("live_vision", null) }
+            ?: LiveVisionPolicy.ON_REQUEST
+        set(value) = prefs.edit().putString("live_vision", value.name).apply()
+
+    internal var geminiLiveApiKey: String?
+        get() = prefs.getString("gemini_live_key", null)?.let { runCatching { decryptSecret(it) }.getOrNull() }
+        set(value) {
+            val key = value?.trim()?.takeIf(String::isNotBlank)
+            prefs.edit().putString("gemini_live_key", key?.let(encryptSecret)).apply()
+        }
+
+    internal fun liveKey(engine: LiveEngine = liveEngine): String? =
+        if (engine == LiveEngine.GEMINI_LIVE) geminiLiveApiKey else apiKey()
+
+    internal var geminiLiveVoice: String?
+        get() = liveVoice(LiveEngine.GEMINI_LIVE)
+        set(value) = setLiveVoice(LiveEngine.GEMINI_LIVE, value)
+
+    internal var openAiLiveVoice: String?
+        get() = liveVoice(LiveEngine.OPENAI_REALTIME)
+        set(value) = setLiveVoice(LiveEngine.OPENAI_REALTIME, value)
+
+    internal fun liveVoice(engine: LiveEngine = liveEngine): String? =
+        engine.validVoice(runCatching { prefs.getString("live_voice.${engine.name}", null) }.getOrNull())
+
+    internal fun setLiveVoice(engine: LiveEngine, voice: String?) {
+        prefs.edit().putString("live_voice.${engine.name}", engine.validVoice(voice)).apply()
+    }
+
+    internal var liveModel: String
+        get() = prefs.getString("live_model.${liveEngine.name}", null)?.takeIf(String::isNotBlank)
+            ?: liveEngine.defaultModel
+        set(value) = prefs.edit().putString("live_model.${liveEngine.name}", value.trim().take(128)).apply()
+
     fun hasUsableAuth(): Boolean {
         val selected = selectedProviderId()
         return when {

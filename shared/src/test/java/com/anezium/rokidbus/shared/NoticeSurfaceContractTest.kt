@@ -9,6 +9,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NoticeSurfaceContractTest {
+    @Test fun transientIsShowOnlyAndSurvivesCanonicalSerialization() {
+        val payload = NoticeSurfaceContract.toPayload("id", NoticeSurfaceContent(null, "Thinking", null))
+        assertFalse(payload.has("transient"))
+        fun content() = (NoticeSurfaceContract.validateShow(payload) as NoticeSurfaceValidationResult.Valid).content
+        assertFalse(content().transient)
+        payload.put("transient", true)
+        assertTrue(NoticeSurfaceContract.toPayload("id", content()).getBoolean("transient"))
+        assertTrue(NoticeSurfaceContract.validateUpdate(payload) is NoticeSurfacePatchResult.Invalid)
+        payload.put("transient", "true")
+        assertTrue(NoticeSurfaceContract.validateShow(payload) is NoticeSurfaceValidationResult.Invalid)
+    }
+
     @Test
     fun `v5 keeps the grown-band text budgets with qualified interactions`() {
         assertEquals(5, NoticeSurfaceContract.VERSION)

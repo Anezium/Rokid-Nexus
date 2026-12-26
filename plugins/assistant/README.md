@@ -28,9 +28,49 @@ which go through the Responses API (`OpenAiResponsesAdapter`); the preset
 catalog lives in `ProviderCatalog.kt`.
 Each provider keeps its own encrypted key, model, and endpoint.
 
-**On the phone.** The Assistant page opens on the last answer, the saved
+**Live voice.** Tap stays the default. In *Live voice*, choose Gemini Live
+or OpenAI Realtime and supply that engine's API key. OpenAI shares the OpenAI
+provider key. A ChatGPT subscription alone does not provide Realtime API access.
+Both engines use their own fixed WebSocket endpoint, independent of the selected
+Tap provider and its base URL. The model ID can be changed per engine.
+
+With a key and the glasses connected, tap *Start Live* on the phone or
+*Go Live* on a completed Tap answer. Choosing *Live* as the voice mode makes
+Open app and the assist button start it directly. The selected engine receives
+glasses microphone audio, recent text from the current conversation when
+history is enabled, and results from tools it calls. API charges may apply.
+Completed turns follow the same conversation-history preference. Assistant
+does not save audio or Live images.
+
+On the glasses the notice band shows your words as they are recognised, then the
+written reply, spoken or not, with your question kept on one line under it.
+OpenAI sends recognised text once you pause; Gemini sends it while you speak. The
+band leaves after its reading time, or once a spoken reply ends. Tap or Back
+sends it away until your next turn. Its title shows when the microphone or
+camera is on. The glasses hub keeps CAM visible during continuous capture.
+
+Open the Live activity in the launcher to read the conversation, mute voice,
+control the camera or end the session. Earbuds allow interruption while speaking.
+On glasses speakers the microphone feed pauses during playback and briefly
+afterwards. Unverified audio routes get text replies. Muting pauses voice only.
+With Vision on, ask for a single glance to take one photo. On supported hubs,
+press *Vision* or ask Live to watch continuously for up to a minute. Live sends
+an in-memory preview about every two seconds, with a CAM countdown. Press
+*Vision off* or ask it to stop watching. Removing the glasses, ending Live or
+disabling Vision immediately stops capture. Older hubs show *Photo* for a single
+shot. A failed stream never triggers repeated photos. With Vision off, Live has
+no camera access. Removing the glasses for
+ten seconds, five minutes without speech, losing the link or microphone, or a
+failed connection ends Live.
+
+Live uses the existing local productivity, calendar, Workspace search and
+approved plugin tools. Operations requiring Assistant's dedicated confirmation
+screen, including sending a Relay message, remain available through Tap.
+
+**On the phone.** The Assistant page opens on *Live conversation* when Live has a
+key (*Start Live*, or its controls while it runs), the last exchange, the saved
 conversations and the background tasks, then one row per group of settings: *AI
-provider*, *Answers & voice*, *Background agent*, *Memory & files*, *Notes &
+provider*, *Answers & voice*, *Live voice*, *Background agent*, *Memory & files*, *Notes &
 calendar*. A finished background task opens as a page, with its sources and
 steps folded under the report.
 

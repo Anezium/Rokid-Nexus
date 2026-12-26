@@ -724,6 +724,8 @@ internal object NexusSession {
             if (!GlassesHub.isPhoneConnected()) dispatch(SessionEvent.LinkLost)
             // The activity tier presents in the session's context while it is up, explicitly.
             ActivityController.setSessionOpen(true)
+            // Keep the mandatory camera cue above the full-screen opaque session overlay.
+            if (PinController.visionActive) HudOverlayStack.reassert()
         }
 
         private fun detach() {

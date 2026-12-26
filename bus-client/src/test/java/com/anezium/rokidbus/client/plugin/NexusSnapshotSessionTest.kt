@@ -3,6 +3,7 @@ package com.anezium.rokidbus.client.plugin
 import com.anezium.rokidbus.client.PluginRegistrationResult
 import com.anezium.rokidbus.shared.BusPaths
 import com.anezium.rokidbus.shared.plugin.NexusInputEvent
+import com.anezium.rokidbus.shared.VisionStreamContract as V
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -29,6 +30,48 @@ class NexusSnapshotSessionTest {
         ) {
             generic += path
         }
+    }
+
+    @Test fun streamIsNegotiatedAndOnlyDeliversCurrentFramesOnce() {
+        val (client, transport, plugin) = fixture()
+        val events = mutableListOf<String>()
+        val stream = client.nexusVisionStreamSession(object : NexusVisionStreamCallbacks {
+            override fun onStarted() { events += "started" }
+            override fun onFrame(frame: V.Frame, jpeg: ByteArray) { events += "frame" }
+            override fun onStopped(reason: NexusVisionStopReason) { events += reason.name }
+        })
+        assertFalse(client.supportsVisionStream())
+        assertEquals(NexusSdkResult.CAPABILITY_NOT_AVAILABLE, stream.start())
+        transport.features = com.anezium.rokidbus.shared.BusCapabilityBits.GLASSES_VISION_STREAM
+        transport.listener.onLinkState(3)
+        assertTrue(client.supportsVisionStream())
+        assertEquals(NexusSdkResult.INVALID_PAYLOAD, stream.start(maxDurationMs = 120001))
+        assertEquals(NexusSdkResult.SENT, stream.start())
+        val key = transport.sends.last().id
+        fun JSONObject.local() = put("pluginId", "hello")
+        transport.listener.onMessage(BusPaths.CAMERA_VISION_STATE, "a", V.State(key).json().local())
+        for ((i, session) in listOf("stale", key, key).withIndex()) {
+            transport.listener.onBinary(BusPaths.CAMERA_VISION_FRAME, "f$i",
+                V.Frame(session, 1, 320, 240, 2).json().local(), byteArrayOf(1))
+        }
+        transport.listener.onMessage(BusPaths.CAMERA_VISION_STATE, "b", V.State(key, V.Reason.EXPIRED).json().local())
+        stream.start()
+        stream.stop()
+        assertEquals(BusPaths.CAMERA_VISION_STOP, transport.sends.last().path)
+        assertEquals(listOf(BusPaths.CAMERA_VISION_START, BusPaths.CAMERA_VISION_START,
+            BusPaths.CAMERA_VISION_STOP), transport.immediate)
+        stream.start()
+        transport.listener.onLinkState(0)
+        assertEquals(listOf("started", "frame", "EXPIRED", "STOPPED", "LINK_DOWN"), events)
+        assertTrue(plugin.generic.isEmpty())
+        transport.listener.onLinkState(3)
+        transport.sendSucceeds = false
+        assertEquals(NexusSdkResult.NOT_REGISTERED, stream.start())
+        transport.sendSucceeds = true
+        assertEquals(NexusSdkResult.SENT, stream.start())
+        client.close()
+        assertEquals("REVOKED", events.last())
+        assertFalse(client.supportsVisionStream())
     }
 
     private class SnapshotCallbacks : NexusSnapshotCallbacks {
