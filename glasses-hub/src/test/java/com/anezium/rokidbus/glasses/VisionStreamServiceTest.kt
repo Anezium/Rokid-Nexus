@@ -11,6 +11,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowPowerManager
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [32])
@@ -60,5 +61,32 @@ class VisionStreamServiceTest {
         assertTrue(gate.acquire(V.Start("lost"), SystemClock.elapsedRealtime()))
         rejectedStart("lost")
         assertNull(gate.active)
+    }
+
+    @Test fun attachHoldsBoundedScreenBrightWakeLockUntilStop() {
+        ShadowPowerManager.reset()
+        val previousLinkUp = VisionStreamController.linkUp
+        VisionStreamController.linkUp = { true }
+        val service = Robolectric.setupService(VisionStreamService::class.java)
+        try {
+            val request = V.Start("wake", maxDurationMs = 30_000L)
+            assertTrue(gate.acquire(request, SystemClock.elapsedRealtime()))
+            val attached = VisionStreamController.attach(service, "wake")
+            assertSame(request, attached)
+            val lock = ShadowPowerManager.getLatestWakeLock()
+            assertNotNull(lock)
+            assertTrue(lock!!.isHeld)
+            assertFalse(shadowOf(lock).isReferenceCounted)
+            assertEquals("rokidbus:vision-stream", shadowOf(lock).tag)
+            VisionStreamController.cueLost()
+            assertFalse(lock.isHeld)
+            assertFalse(PinController.visionActive)
+            assertNull(gate.active)
+        } finally {
+            VisionStreamController.cueLost()
+            VisionStreamController.linkUp = previousLinkUp
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            ShadowPowerManager.reset()
+        }
     }
 }

@@ -30,13 +30,24 @@ internal class PinStateMachine {
 
     fun activePin(): NexusPinSurface? = active
 
-    fun removeCameraCue() {
-        val pin = active ?: return
-        if (pin.content.lines.isNotEmpty()) return
-        active = when (pin.content.title) {
-            "CAM" -> null
-            "MIC · CAM" -> pin.copy(content = pin.content.copy(title = "MIC"))
-            else -> pin
+    fun removeCameraCue(nowMs: Long = 0L, maxMicTtlMs: Long = 5_000L): Boolean {
+        val pin = active ?: return false
+        if (pin.content.lines.isNotEmpty()) return false
+        return when (pin.content.title) {
+            "CAM" -> {
+                active = null
+                true
+            }
+            "MIC · CAM" -> {
+                val cap = nowMs + maxMicTtlMs
+                val expiresAt = pin.expiresAtMs?.let { minOf(it, cap) } ?: cap
+                active = pin.copy(
+                    content = pin.content.copy(title = "MIC"),
+                    expiresAtMs = expiresAt,
+                )
+                true
+            }
+            else -> false
         }
     }
 
@@ -104,8 +115,9 @@ internal object PinController {
     fun vision(active: Boolean) {
         // A lost link can strand the plugin's matching cue until its TTL.
         if (visionActive && !active) {
-            state.removeCameraCue()
-            if (state.activePin() == null) cancelExpiry()
+            if (state.removeCameraCue(SystemClock.elapsedRealtime())) {
+                state.activePin()?.let(::scheduleExpiry) ?: cancelExpiry()
+            }
         }
         visionActive = active
         notifyChanged()

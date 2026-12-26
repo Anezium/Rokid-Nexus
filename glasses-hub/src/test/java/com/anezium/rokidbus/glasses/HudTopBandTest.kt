@@ -5,15 +5,21 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.View
 import android.widget.FrameLayout
 import com.anezium.rokidbus.client.ui.BusTheme
+import com.anezium.rokidbus.glasses.page.SessionScreenView
+import com.anezium.rokidbus.glasses.session.SessionEvent
+import com.anezium.rokidbus.glasses.session.SessionState
 import com.anezium.rokidbus.shared.ActivitySurfaceContent
 import com.anezium.rokidbus.shared.NoticeSurfaceContent
+import com.anezium.rokidbus.shared.PageSurfaceContract
 import com.anezium.rokidbus.shared.PinSurfaceContent
 import com.anezium.rokidbus.shared.PinSurfacePosition
+import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -58,8 +64,9 @@ class HudTopBandTest {
     @Test
     fun visionStaysAboveNoticesAndActivitiesUntilTheMicPinIsRestored() {
         val state = field(PinController, "state") as PinStateMachine
-        val content = PinSurfaceContent("MIC · CAM", emptyList(), PinSurfacePosition.TOP_RIGHT, 5000)
-        state.show("assistant:pin", 1, content, 0)
+        val now = SystemClock.elapsedRealtime()
+        val content = PinSurfaceContent("MIC · CAM", emptyList(), PinSurfacePosition.TOP_RIGHT, 61_000)
+        state.show("assistant:pin", 1, content, now)
         fun layout() = pinView().layoutParams as WindowManager.LayoutParams
         fun keepsScreenOn() = layout().flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
         val watchdog = DisplayStandbyWatchdog(service, Handler(Looper.getMainLooper()))
@@ -68,6 +75,7 @@ class HudTopBandTest {
         pin("MIC")
         RemotePointerOverlayRenderer.show(GlassesPointerPosition(0.5, 0.5))
         notice("First")
+        val stopAt = SystemClock.elapsedRealtime()
         try {
             PinController.vision(true)
             idle()
@@ -90,16 +98,45 @@ class HudTopBandTest {
             PinController.vision(false)
             idle()
         }
+        val afterStop = SystemClock.elapsedRealtime()
         assertFalse(watchdog.readConditions().cameraSessionActive)
         assertFalse(keepsScreenOn())
         assertEquals(LAYERS, windows())
         assertEquals("MIC", state.activePin()?.content?.title)
-        assertEquals(5000L, state.activePin()?.expiresAtMs)
+        val downgradedExpiry = state.activePin()?.expiresAtMs!!
+        assertTrue(downgradedExpiry in (stopAt + 5_000L)..(afterStop + 5_000L))
         assertEquals(PinSurfacePosition.TOP_RIGHT, state.activePin()?.content?.position)
-        assertTrue(state.expire(5000, 1))
-        state.show("assistant:pin", 2, content.copy(title = "CAM"), 0)
-        state.removeCameraCue()
+        assertFalse(state.expire(downgradedExpiry - 1L, 1))
+        assertTrue(state.expire(downgradedExpiry, 1))
+        // A shorter remaining MIC TTL is never extended when vision ends.
+        state.show("assistant:pin", 2, content.copy(ttlMs = 2_000), afterStop)
+        assertTrue(state.removeCameraCue(afterStop))
+        assertEquals(afterStop + 2_000L, state.activePin()?.expiresAtMs)
+        state.show("assistant:pin", 3, content.copy(title = "CAM"), afterStop)
+        assertTrue(state.removeCameraCue(afterStop))
         assertEquals(null, state.activePin())
+    }
+
+    @Test
+    fun openingSessionLauncherDuringVisionKeepsCameraPinAboveTheOpaqueOverlay() {
+        NexusSession.onServiceConnected(service)
+        RemotePointerOverlayRenderer.show(GlassesPointerPosition(0.5, 0.5))
+        try {
+            PinController.vision(true)
+            idle()
+            NexusSession.dispatch(SessionEvent.TripleTap(SystemClock.uptimeMillis()))
+            idle()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(PageSurfaceContract.GATE_MS + 50))
+            assertTrue("${NexusSession.state}", NexusSession.state is SessionState.Root)
+            assertEquals(listOf("session", "pin", "pointer"), windows())
+            assertTrue(PinOverlayRenderer.cueVisible())
+        } finally {
+            NexusSession.dispatch(SessionEvent.Abort)
+            idle()
+            NexusSession.onServiceDestroyed()
+            PinController.vision(false)
+            idle()
+        }
     }
 
     private lateinit var service: OverlayService
@@ -253,7 +290,9 @@ class HudTopBandTest {
         val global = Class.forName("android.view.WindowManagerGlobal")
         val instance = global.getMethod("getInstance").invoke(null)
         val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<*>
-        return views.mapNotNull(byView::get)
+        return views.mapNotNull { view ->
+            byView[view] ?: if (view is SessionScreenView) "session" else null
+        }
     }
 
     private fun field(owner: Any, name: String): Any? =

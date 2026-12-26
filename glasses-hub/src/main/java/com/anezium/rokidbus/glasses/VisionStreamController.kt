@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import com.anezium.rokidbus.shared.BusEnvelope
 import com.anezium.rokidbus.shared.BusPaths
@@ -44,6 +45,8 @@ internal class VisionGate(private val foreground: () -> Boolean) {
 
     fun canEmit(request: V.Start, now: Long) = active === request && now < deadline && !foreground()
 
+    fun remainingMs(now: Long): Long = (deadline - now).coerceAtLeast(0L)
+
     fun release() = active.also { active = null }
 }
 
@@ -66,7 +69,9 @@ internal object VisionStreamController {
     private val main = Handler(Looper.getMainLooper())
     private val replies = Executors.newSingleThreadExecutor()
     private val gate = VisionGate(GlassesHub::isCameraSessionActive)
+    internal var linkUp: () -> Boolean = GlassesHub::visionLinkUp
     private var service: VisionStreamService? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private val expiry = Runnable { stop(Reason.EXPIRED) }
 
     fun receive(context: Context, envelope: BusEnvelope) {
@@ -76,7 +81,7 @@ internal object VisionStreamController {
                 BusPaths.CAMERA_VISION_STOP -> if (gate.active?.sessionId == id) stop(Reason.STOPPED)
                 BusPaths.CAMERA_VISION_START -> {
                     val request = V.start(envelope.payload) ?: return@post report(id, Reason.ERROR)
-                    if (!GlassesHub.visionLinkUp()) return@post report(id, Reason.LINK_DOWN)
+                    if (!linkUp()) return@post report(id, Reason.LINK_DOWN)
                     if (!gate.acquire(request, SystemClock.elapsedRealtime())) return@post report(id, Reason.BUSY)
                     main.postDelayed(expiry, request.maxDurationMs)
                     runCatching {
@@ -92,13 +97,19 @@ internal object VisionStreamController {
         val request = gate.active?.takeIf { it.sessionId == id } ?: return null
         // Check before binding the service so a refusal only stops this startId.
         if (!check(request)) return null
+        val remainingMs = gate.remainingMs(SystemClock.elapsedRealtime())
+        if (remainingMs <= 0L) {
+            stop(Reason.EXPIRED)
+            return null
+        }
         service = sender
+        acquireWakeLock(sender, remainingMs)
         PinController.vision(true)
         return request
     }
 
     fun current(request: V.Start) = gate.active === request
-    fun canEmit(request: V.Start) = gate.canEmit(request, SystemClock.elapsedRealtime()) && GlassesHub.visionLinkUp()
+    fun canEmit(request: V.Start) = gate.canEmit(request, SystemClock.elapsedRealtime()) && linkUp()
 
     fun cameraOpened() {
         val request = gate.active ?: return
@@ -113,7 +124,7 @@ internal object VisionStreamController {
 
     fun check(request: V.Start): Boolean {
         if (!current(request)) return false
-        val reason = gate.failure(SystemClock.elapsedRealtime(), GlassesHub.visionLinkUp())
+        val reason = gate.failure(SystemClock.elapsedRealtime(), linkUp())
         if (reason != null) stop(reason)
         return reason == null
     }
@@ -126,9 +137,30 @@ internal object VisionStreamController {
         replies.execute { GlassesHub.sendToPhone(BusPaths.CAMERA_VISION_STATE, V.State(id, reason).json()) }
     }
 
+    // The ROM sleeps the display after 5 s despite FLAG_KEEP_SCREEN_ON on non-focusable overlays.
+    @Suppress("DEPRECATION")
+    private fun acquireWakeLock(context: Context, timeoutMs: Long) {
+        releaseWakeLock()
+        if (timeoutMs <= 0L) return
+        val power = context.getSystemService(PowerManager::class.java) ?: return
+        runCatching {
+            power.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "rokidbus:vision-stream").apply {
+                setReferenceCounted(false)
+                acquire(timeoutMs)
+            }
+        }.onSuccess { wakeLock = it }
+    }
+
+    private fun releaseWakeLock() {
+        val held = wakeLock ?: return
+        wakeLock = null
+        runCatching { if (held.isHeld) held.release() }
+    }
+
     private fun stop(reason: Reason) {
         val request = gate.release() ?: return
         main.removeCallbacks(expiry)
+        releaseWakeLock()
         service?.shutdown()
         service = null
         PinController.vision(false)
