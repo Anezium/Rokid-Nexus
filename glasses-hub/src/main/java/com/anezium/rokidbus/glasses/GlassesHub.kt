@@ -122,6 +122,7 @@ object GlassesHub {
     @Volatile private var phoneFilesHotspotSupported = false
     @Volatile private var wifiOwnership: GlassesWifiOwnership? = null
     private val cameraSessionTracker = CameraSessionTracker { active ->
+        if (active) VisionStreamController.cameraOpened()
         appContext?.let { context ->
             wifiRequestExecutor.execute {
                 if (active) {

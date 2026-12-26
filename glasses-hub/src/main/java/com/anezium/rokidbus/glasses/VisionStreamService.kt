@@ -15,6 +15,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
@@ -37,14 +39,24 @@ class VisionStreamService : Service() {
 
     override fun onBind(intent: Intent?) = null
 
+    private lateinit var notification: Notification
+
+    override fun onCreate() {
+        super.onCreate()
+        val channel = "vision"
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(channel, "Camera", NotificationManager.IMPORTANCE_LOW))
+        notification = Notification.Builder(this, channel)
+            .setSmallIcon(android.R.drawable.ic_menu_camera).setContentTitle("Camera active").build()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(4792, notification)
         val request = VisionStreamController.attach(this, intent?.getStringExtra("sessionId"))
-        if (request == null) stopSelf(startId) else guard(request) {
-            val channel = "vision"
-            getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(channel, "Camera", NotificationManager.IMPORTANCE_LOW))
-            startForeground(4792, Notification.Builder(this, channel)
-                .setSmallIcon(android.R.drawable.ic_menu_camera).setContentTitle("Camera active").build())
+        if (request == null) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+        } else {
             // The accessibility window attaches on the next traversal. Fail closed without it.
             main.postDelayed({
                 guard(request) {
@@ -105,7 +117,9 @@ class VisionStreamService : Service() {
         val thread = HandlerThread("VisionImages").also { images = it; it.start() }
         val output = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
         reader = output
-        output.setOnImageAvailableListener(VisionImages(request, rotation), Handler(thread.looper))
+        val imageHandler = Handler(thread.looper)
+        val listener = VisionImages(request, rotation)
+        output.setOnImageAvailableListener(listener, imageHandler)
         manager.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onDisconnected(camera: CameraDevice) {
                 camera.close()
@@ -138,7 +152,7 @@ class VisionStreamService : Service() {
                             if (!VisionStreamController.check(request)) return session.close()
                             capture = session
                             guard(request) {
-                                session.setRepeatingRequest(preview, null, main)
+                                session.setRepeatingRequest(preview, listener, imageHandler)
                                 VisionStreamController.report(request.sessionId)
                             }
                         }
@@ -170,18 +184,40 @@ class VisionStreamService : Service() {
     }
 }
 
+internal class ExposureWarmup {
+    private var ready = false
+    private var firstFrameMs: Long? = null
+
+    fun update(state: Int?) {
+        if (state == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+            state == CaptureResult.CONTROL_AE_STATE_LOCKED) ready = true
+    }
+
+    fun canCapture(nowMs: Long): Boolean {
+        val first = firstFrameMs ?: nowMs.also { firstFrameMs = it }
+        return ready || nowMs - first >= 1_000L
+    }
+}
+
 private class VisionImages(private val request: V.Start, private val rotation: Int) :
-    ImageReader.OnImageAvailableListener {
+    CameraCaptureSession.CaptureCallback(), ImageReader.OnImageAvailableListener {
     private val gate = FrameGate(request.intervalMs)
     private var seq = 0L
-    private var warmUntil = 0L
+    private val warmup = ExposureWarmup()
+
+    override fun onCaptureCompleted(
+        session: CameraCaptureSession,
+        request: CaptureRequest,
+        result: TotalCaptureResult,
+    ) {
+        warmup.update(result[CaptureResult.CONTROL_AE_STATE])
+    }
 
     override fun onImageAvailable(reader: ImageReader) {
         try {
             val now = SystemClock.elapsedRealtime()
             val jpeg = reader.acquireLatestImage()?.use { image ->
-                if (warmUntil == 0L) warmUntil = now + 350
-                if (now < warmUntil || !VisionStreamController.canEmit(request) || !gate.claim(now)) return
+                if (!warmup.canCapture(now) || !VisionStreamController.canEmit(request) || !gate.claim(now)) return
                 image.jpeg(rotation)
             } ?: return
             val size = CameraOrientation.orientedSize(reader.width, reader.height, rotation)

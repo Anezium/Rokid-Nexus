@@ -1316,6 +1316,7 @@ class BusHubService : Service() {
             runtime = cameraRuntime,
             scheduler = MainThreadExternalPluginScheduler(),
             resolveApprovedConsumer = cameraConsumerReadiness::resolveApproved,
+            onCameraOpened = { stopVision(VisionReason.CAMERA_PREEMPTED) },
             logger = ::log,
         )
         skillLeaseRuntime = AndroidSkillLeaseRuntime(

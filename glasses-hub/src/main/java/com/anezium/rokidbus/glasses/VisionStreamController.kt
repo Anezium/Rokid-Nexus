@@ -23,27 +23,26 @@ internal fun cameraPin(pin: NexusPinSurface?): NexusPinSurface {
     return NexusPinSurface("hub:vision", 0, content, null)
 }
 
-internal class VisionGate {
-    var foreground = false
+internal class VisionGate(private val foreground: () -> Boolean) {
     @Volatile var active: V.Start? = null
         private set
     @Volatile private var deadline = 0L
 
     fun acquire(request: V.Start, now: Long): Boolean {
-        if (foreground || active != null) return false
+        if (foreground() || active != null) return false
         deadline = now + request.maxDurationMs
         active = request
         return true
     }
 
     fun failure(now: Long, connected: Boolean): Reason? = when {
-        foreground -> Reason.CAMERA_PREEMPTED
+        foreground() -> Reason.CAMERA_PREEMPTED
         !connected -> Reason.LINK_DOWN
         now >= deadline -> Reason.EXPIRED
         else -> null
     }
 
-    fun canEmit(request: V.Start, now: Long) = active === request && now < deadline
+    fun canEmit(request: V.Start, now: Long) = active === request && now < deadline && !foreground()
 
     fun release() = active.also { active = null }
 }
@@ -66,7 +65,7 @@ internal class FrameGate(private val interval: Long) {
 internal object VisionStreamController {
     private val main = Handler(Looper.getMainLooper())
     private val replies = Executors.newSingleThreadExecutor()
-    private val gate = VisionGate()
+    private val gate = VisionGate(GlassesHub::isCameraSessionActive)
     private var service: VisionStreamService? = null
     private val expiry = Runnable { stop(Reason.EXPIRED) }
 
@@ -91,6 +90,8 @@ internal object VisionStreamController {
 
     fun attach(sender: VisionStreamService, id: String?): V.Start? {
         val request = gate.active?.takeIf { it.sessionId == id } ?: return null
+        // Check before binding the service so a refusal only stops this startId.
+        if (!check(request)) return null
         service = sender
         PinController.vision(true)
         return request
@@ -99,9 +100,9 @@ internal object VisionStreamController {
     fun current(request: V.Start) = gate.active === request
     fun canEmit(request: V.Start) = gate.canEmit(request, SystemClock.elapsedRealtime()) && GlassesHub.visionLinkUp()
 
-    fun cameraActive(active: Boolean) {
-        gate.foreground = active
-        if (active) stop(Reason.CAMERA_PREEMPTED)
+    fun cameraOpened() {
+        val request = gate.active ?: return
+        fail(request, Reason.CAMERA_PREEMPTED)
     }
 
     fun linkDown() { main.post { stop(Reason.LINK_DOWN) } }
