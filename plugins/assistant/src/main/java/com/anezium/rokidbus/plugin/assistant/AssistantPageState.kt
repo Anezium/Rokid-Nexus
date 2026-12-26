@@ -13,6 +13,7 @@ internal class AssistantPageState<T>(private val now: () -> Long) {
         var visible = false
         var visibleUntil: Long? = null
         var dirty = false
+        var linkLost = false
         var local: AssistantThread? = null
         var ended: NexusPage.Content? = null
         var handlingAction = false
@@ -91,9 +92,10 @@ internal class AssistantPageState<T>(private val now: () -> Long) {
     fun open(key: Key, request: T, refresh: Boolean): Frame<T> {
         frames.keys.removeAll { it.generation != key.generation || (it.index == key.index && it != key) }
         val existing = frames[key]
-        if (refresh && existing != null) {
+        if ((refresh || existing?.linkLost == true) && existing != null) {
             existing.request = request
             existing.dirty = false
+            existing.linkLost = false
             return existing
         }
         val threadId = when {
@@ -134,6 +136,15 @@ internal class AssistantPageState<T>(private val now: () -> Long) {
         frames.values.forEach {
             it.visible = false
             it.visibleUntil = null
+            it.linkLost = true
+        }
+    }
+
+    fun expireFrame(key: Key) {
+        frames[key]?.let {
+            it.visible = false
+            it.visibleUntil = null
+            it.linkLost = true
         }
     }
 

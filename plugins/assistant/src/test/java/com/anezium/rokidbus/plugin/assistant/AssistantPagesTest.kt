@@ -211,6 +211,13 @@ class AssistantPagesTest {
         assertSame(frame, pages.open(key, "refresh", true))
         assertEquals(id, frame.threadId)
         assertEquals(listOf("question", "answer"), frame.local!!.messages.map { it.text })
+        // Partial SPP link_lost closes only that frame; Retry reopens it with its unsaved history intact.
+        pages.visibility(key, true, null)
+        pages.expireFrame(key)
+        assertNull(pages.visible(key))
+        assertSame(frame, pages.open(key, "retry-open", false))
+        assertEquals(id, frame.threadId)
+        assertEquals(listOf("question", "answer"), frame.local!!.messages.map { it.text })
         pages.visibility(key, true, null)
         pages.visibility(key, false, null)
         assertNull(pages.visible(key))

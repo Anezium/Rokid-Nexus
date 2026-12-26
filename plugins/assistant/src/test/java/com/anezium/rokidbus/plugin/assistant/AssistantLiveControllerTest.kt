@@ -417,12 +417,36 @@ class AssistantLiveControllerTest {
         val s = start()
         assertTrue(s.live.ask("typed"))
         s.emit(LiveEvent.Transcript(true, "spoken"))
+        assertFalse(s.live.ask("cannot overwrite speech"))
         s.emit(LiveEvent.Transcript(false, "reply"))
         s.emit(LiveEvent.Done)
         runCurrent()
         assertEquals(listOf("typed", "spoken", "reply"), (s.live.page().body as PageBody.Conversation).messages.map { it.text })
         assertEquals(listOf("spoken", "reply"), s.history.threads().single().messages.map { it.text })
         s.live.stop()
+    }
+
+    @Test fun mutedTypedTurnSurvivesLateInterruptedAndTurnCompleteFromPreviousGeminiTurn() = runTest {
+        for (lateEvent in listOf(LiveEvent.Interrupted, LiveEvent.Done)) {
+            val s = start()
+            s.emit(LiveEvent.Audio(ByteArray(2)))
+            s.emit(LiveEvent.Transcript(false, "old reply"))
+            runCurrent()
+            assertTrue(s.live.command("live-mute"))
+            assertTrue(s.live.ask("new typed question"))
+            s.emit(lateEvent)
+            s.emit(LiveEvent.Calls(listOf(AssistantToolCall("read", "sk_transit__stops", "{}"))))
+            runCurrent()
+            assertEquals(1, s.skills.invocations.size)
+            s.emit(LiveEvent.Transcript(false, "new typed answer"))
+            s.emit(LiveEvent.Done)
+            runCurrent()
+            assertEquals(
+                listOf("new typed question", "new typed answer"),
+                s.history.threads().single().messages.map { it.text },
+            )
+            s.live.stop()
+        }
     }
 
     @Test fun delayedTranscriptionIsMatchedByItemId() = runTest {

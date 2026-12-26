@@ -206,6 +206,8 @@ internal class AssistantUiController(
 
     fun hasActiveNotice() = noticeShown
 
+    fun activeChoiceActions(): List<NexusNoticeAction> = if (noticeShown) answerChoices else emptyList()
+
     internal val isEngagedNoticeEpisode: Boolean
         get() = noticeShown && noticeMode == AssistantNoticeMode.ENGAGED
 

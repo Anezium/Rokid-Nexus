@@ -904,6 +904,10 @@ class AssistantPluginService : NexusPluginService() {
 
     override fun onNexusPageClosed(closed: NexusPageClosed) {
         val key = Key(closed.sessionGeneration, closed.frameIndex, closed.pageId)
+        if (closed.reason == "link_lost") {
+            pages.expireFrame(key)
+            return
+        }
         pages.close(key, uiController.hasActiveNotice(), ::stopAnswerSpeech)
     }
 
@@ -967,6 +971,7 @@ class AssistantPluginService : NexusPluginService() {
         ) {
             if (pageTurn != null) {
                 showBusy()
+                surface?.hide()
                 return
             }
             if (startLive()) return
@@ -1140,12 +1145,13 @@ class AssistantPluginService : NexusPluginService() {
     private fun onChoiceSelected(id: String) {
         skillMemory.routeChoice(id, followUpFromPage, followUpThread,
             admit = { origin -> !questionBusy() && (origin == null || holdAssistantWork()) },
-            busy = ::showBusy, tap = ::launchAssistantPipeline, page = ::startPageQuestion)
+            busy = { showBusy(rearmChoices = true) }, tap = ::launchAssistantPipeline, page = ::startPageQuestion)
     }
 
-    private fun showBusy() {
+    private fun showBusy(rearmChoices: Boolean = false) {
         if (live != null || uiController.hasActiveNotice()) {
-            nexusClient?.updateNotice(NexusNoticeUpdate(footer = "Assistant busy"))
+            val actions = if (rearmChoices) uiController.activeChoiceActions() else emptyList()
+            nexusClient?.updateNotice(NexusNoticeUpdate(footer = "Assistant busy", actions = actions))
         } else {
             nexusClient?.showNotice(NexusNotice(body = "Assistant busy", ttlMs = 2_000, transient = true))
         }
@@ -1270,7 +1276,11 @@ class AssistantPluginService : NexusPluginService() {
 
     private fun startCaptureOnce() {
         // AI Assist also delivers a gesture after the open callback.
-        if (pages.blocksLiveOpen(authStore.voiceMode)) return showBusy()
+        if (pages.blocksLiveOpen(authStore.voiceMode)) {
+            showBusy()
+            if (isNexusSessionOpen) surface?.hide()
+            return
+        }
         goLiveId = null
         stopAnswerSpeech()
         uiController.retireConfirmation()
@@ -1298,7 +1308,12 @@ class AssistantPluginService : NexusPluginService() {
             return
         }
 
-        pages.answer("Cancelled", System.currentTimeMillis(), ::publishFrame)
+        if (pageTurn != null) {
+            pages.answer("Cancelled", System.currentTimeMillis(), ::publishFrame)
+            pages.finishTurn()
+            if (!isNexusSessionOpen) workspaceController?.detach(workspaceOwner)
+            if (live == null && !agentHold) releaseNexusOngoingWork()
+        }
         cancelPipeline()
         // Type first: the question opens as a field and the microphone is never asked for.
         if (uiController.startQuestion()) return

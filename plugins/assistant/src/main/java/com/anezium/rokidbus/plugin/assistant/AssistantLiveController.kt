@@ -82,6 +82,8 @@ internal class AssistantLiveController(
     private var unworn: Long? = null
     private var user = ""
     private var typedInput = false
+    private var typedResponseStarted = false
+    private var mutedTurnPending = false
     private var turnInFlight = false
     private var inputItem: String? = null
     // The item [user] holds only a partial transcription of.
@@ -276,6 +278,8 @@ internal class AssistantLiveController(
         when (id) {
             "live-end" -> stop()
             "live-mute" -> if (state == LiveState.LISTENING || state == LiveState.SPEAKING) {
+                val mutedTurn = state == LiveState.SPEAKING || turnInFlight || receivingAudio ||
+                    answer.isNotEmpty() || activeCalls.isNotEmpty()
                 if (state == LiveState.LISTENING) transport.pauseInput()
                 if (receivingAudio) transport.interrupt()
                 nextKeepAlive = now() + 45_000
@@ -284,9 +288,11 @@ internal class AssistantLiveController(
                 change(LiveState.MUTED)
                 pendingChoice = null
                 interrupt()
+                mutedTurnPending = mutedTurn
             } else return false
             "live-unmute" -> {
                 if (state != LiveState.MUTED || !output.resumeAudio()) return false
+                mutedTurnPending = false
                 transport.resumeInput()
                 change(LiveState.LISTENING)
             }
@@ -327,6 +333,7 @@ internal class AssistantLiveController(
         turnInFlight = true
         user = question
         typedInput = true
+        typedResponseStarted = false
         hud.add(true, question)
         transport.choice(question)
         render()
@@ -390,6 +397,14 @@ internal class AssistantLiveController(
             }
             is LiveEvent.Truncate -> transport.truncate(event.item, output.playedMs)
             LiveEvent.Interrupted -> {
+                // While muted, a trailing interruption belongs to the previous turn, not a newly typed question.
+                if (state == LiveState.MUTED && typedInput && mutedTurnPending) {
+                    mutedTurnPending = false
+                    typedResponseStarted = false
+                    answer = ""
+                    return
+                }
+                mutedTurnPending = false
                 lastSpeech = now()
                 interrupt()
             }
@@ -426,9 +441,11 @@ internal class AssistantLiveController(
                     // starts the next voice input with an untagged transcription.
                     if (state == LiveState.MUTED || event.itemId != null && event.itemId != inputItem) return
                     if (event.text.isNotBlank()) {
+                        turnInFlight = true
                         beginInput()
                         if (typedInput) {
                             typedInput = false
+                            typedResponseStarted = false
                             user = ""
                         }
                     }
@@ -440,6 +457,7 @@ internal class AssistantLiveController(
                 } else {
                     if (state == LiveState.MUTED && !typedInput) return
                     turnInFlight = true
+                    if (typedInput) typedResponseStarted = true
                     answer = (if (event.replace) event.text else answer + event.text).take(NoticeSurfaceContract.MAX_BODY_CHARS)
                     if (state != LiveState.MUTED) band.answer(answer, complete = false)
                 }
@@ -449,7 +467,14 @@ internal class AssistantLiveController(
                 awaitingResults.removeAll(event.ids)
                 cancelReads(event.ids)
             }
-            LiveEvent.Done -> finishTurn()
+            LiveEvent.Done -> {
+                if (state == LiveState.MUTED && typedInput && !typedResponseStarted && mutedTurnPending) {
+                    mutedTurnPending = false
+                    return
+                }
+                mutedTurnPending = false
+                finishTurn()
+            }
         }
     }
 
@@ -470,6 +495,10 @@ internal class AssistantLiveController(
             return
         }
         turnInFlight = true
+        if (typedInput) {
+            typedResponseStarted = true
+            mutedTurnPending = false
+        }
         if (resetTools) {
             // Completed turns clear the action guard even if a tool call arrives before
             // inputTranscription; interrupted turns keep dispatched writes protected.
@@ -547,6 +576,8 @@ internal class AssistantLiveController(
         answer = ""
         user = ""
         typedInput = false
+        typedResponseStarted = false
+        mutedTurnPending = false
         hadImage = false
         if (state == LiveState.SPEAKING) change(LiveState.LISTENING)
     }
@@ -578,8 +609,10 @@ internal class AssistantLiveController(
         if (text.isNotEmpty() || activeCalls.isEmpty()) {
             user = ""
             typedInput = false
+            typedResponseStarted = false
             hadImage = false
         }
+        mutedTurnPending = false
         toolRounds = 0
         inputItem = null
         partialItem = null
