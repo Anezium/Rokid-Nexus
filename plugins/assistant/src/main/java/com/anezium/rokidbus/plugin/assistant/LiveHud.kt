@@ -9,14 +9,11 @@ import com.anezium.rokidbus.client.plugin.NexusPage
 import com.anezium.rokidbus.client.plugin.NexusPageActionKind
 import com.anezium.rokidbus.client.plugin.NexusPageActionSpec
 import com.anezium.rokidbus.client.plugin.NexusPageDestination
-import com.anezium.rokidbus.client.plugin.NexusPageRequestReason
 import com.anezium.rokidbus.client.plugin.NexusPin
 import com.anezium.rokidbus.shared.ConversationMessage
 import com.anezium.rokidbus.shared.ConversationRole
 import com.anezium.rokidbus.shared.PageBody
 import com.anezium.rokidbus.shared.PageRow
-import com.anezium.rokidbus.shared.PageSegment
-import com.anezium.rokidbus.shared.PageSegmentKind
 import com.anezium.rokidbus.shared.PageTarget
 import kotlinx.coroutines.delay
 import java.util.UUID
@@ -46,6 +43,13 @@ internal data class LiveStatus(
     }
     val cameraDetail get() = cameraSeconds?.let { "CAM ${it / 60}:${(it % 60).toString().padStart(2, '0')}" }
         ?: "Photo…".takeIf { capturingPhoto }
+}
+
+internal fun LiveStatus.actions() = buildList {
+    if (state == LiveState.MUTED) add(NexusActivityAction("live-unmute", "mic", "Unmute"))
+    else add(NexusActivityAction("live-mute", "pause", "Mute"))
+    if (visionEnabled) add(NexusActivityAction(cameraAction, "camera", cameraLabel))
+    add(NexusActivityAction("live-end", "stop", "End"))
 }
 
 internal const val ASSISTANT_MAIN_PAGE = "assistant:main"
@@ -84,49 +88,35 @@ internal class LiveHud {
     fun completeInput(item: String, text: String) {
         val id = pending.remove(item) ?: return
         val index = messages.indexOfFirst { it.id == id }
-        if (index >= 0) messages[index] = messages[index].copy(text = text.take(1000))
+        if (index >= 0) messages[index] = messages[index].copy(text = AssistantPages.clip(text, 2000))
     }
 
     fun add(user: Boolean, text: String) {
         if (text.isBlank()) return
         val role = if (user) ConversationRole.OURS else ConversationRole.RECEIVED
-        messages += ConversationMessage((++sequence).toString(), role, text.trim().take(1000))
+        messages += ConversationMessage((++sequence).toString(), role, AssistantPages.clip(text.trim(), 2000))
         if (messages.size > 12) pending.values.remove(messages.removeAt(0).id)
     }
 
-    private fun actions(status: LiveStatus) = buildList {
-        if (status.state == LiveState.MUTED) add(NexusActivityAction("live-unmute", "mic", "Unmute"))
-        else add(NexusActivityAction("live-mute", "mic", "Mute"))
-        if (status.visionEnabled) add(NexusActivityAction(status.cameraAction, "camera", status.cameraLabel))
-        add(NexusActivityAction("live-end", "close", "End"))
-    }
-
-    fun activity(status: LiveStatus, flare: String?): NexusActivity {
+    fun activity(status: LiveStatus, flare: String?, question: String = ""): NexusActivity {
         if (flare != null) eventKey = UUID.randomUUID().toString()
         return NexusActivity(
             glyph = "assistant", primary = "Live",
-            headline = flare?.filterNot(Char::isISOControl)?.trim()?.take(40)?.ifBlank { "Live" },
+            headline = flare?.let { AssistantPages.line(it, 40) }?.takeIf(String::isNotBlank) ?: "Live · ${status.state.title}",
+            wholeSecondary = (messages.lastOrNull { it.role == ConversationRole.RECEIVED }?.text
+                ?: question.takeIf(String::isNotBlank) ?: messages.lastOrNull()?.text)
+                ?.let { AssistantPages.line(it, 60) }?.takeIf(String::isNotBlank),
             secondary = listOfNotNull(status.state.title, status.cameraDetail).joinToString(" · "),
-            actions = actions(status), eventKey = eventKey,
+            actions = status.actions(), eventKey = eventKey,
+            defaultActionId = if (status.state == LiveState.MUTED) "live-unmute" else "live-mute",
             destination = NexusPageDestination(LIVE_PAGE),
             activation = NexusActivityActivation.COMMANDS,
         )
     }
 
-    fun page(status: LiveStatus?, floor: Long = 0, interactive: Boolean = true): NexusPage.Content {
+    fun page(status: LiveStatus?, floor: Long = 0, interactive: Boolean = true, supportsTools: Boolean = true): NexusPage.Content {
         revision = maxOf(revision, floor) + 1
-        val caption = status?.let { live ->
-            listOfNotNull(live.state.title, live.cameraDetail, live.route.title).joinToString(" · ")
-        } ?: "Live ended"
-        if (interactive) return NexusPage.Content(
-            revision, "Assistant Live", PageBody.Conversation(session, messages.toList(), caption), live = true,
-        )
-        val controls = status?.let(::actions).orEmpty().map { NexusPageActionSpec(it.id, it.label, confirm = false) }
-        val transcript = listOf(PageSegment("status", PageSegmentKind.HEADER, caption)) + messages.map {
-            val speaker = if (it.role == ConversationRole.OURS) "You" else "Assistant"
-            PageSegment(it.id, PageSegmentKind.PROSE, "$speaker · ${it.text}")
-        }
-        return NexusPage.Content(revision, "Assistant Live", PageBody.Document(transcript, controls.rows()), controls, live = true)
+        return AssistantPages.live(revision, session, status, messages, interactive, supportsTools)
     }
 
     fun choices(pending: AssistantSkillMemory.PendingChoices) = NexusNotice(
@@ -222,56 +212,5 @@ internal class LivePrivacyCue(
     private fun hide() {
         if (shown != null) pin(null)
         shown = null
-    }
-}
-
-/** A cover suspends publication but keeps the request, including an undelivered final revision. */
-internal class LivePagePublisher<T : Any>(private val send: (T, NexusPage.Content) -> Boolean) {
-    var request: T? = null
-        private set
-    var livePageVisible = false
-        private set
-    private var endedPage: NexusPage.Content? = null
-    private var ended = false
-
-    private var frame: Triple<Long, Int, String>? = null
-
-    fun open(value: T, reason: NexusPageRequestReason, sessionGeneration: Long, frameIndex: Int, pageId: String) {
-        val next = Triple(sessionGeneration, frameIndex, pageId)
-        if (reason != NexusPageRequestReason.REFRESH || next != frame) livePageVisible = false
-        frame = next
-        request = value
-        endedPage = null
-        ended = false
-    }
-
-    fun visibility(visible: Boolean, current: () -> NexusPage.Content?) {
-        livePageVisible = visible
-        if (!visible) return
-        if (ended) publishEnded() else current()?.let(::publish)
-    }
-
-    fun publish(page: NexusPage.Content) {
-        if (livePageVisible && !ended) request?.let { send(it, page) }
-    }
-
-    fun end(page: NexusPage.Content) {
-        if (request == null) return
-        ended = true
-        endedPage = page
-        if (livePageVisible) publishEnded()
-    }
-
-    private fun publishEnded() {
-        val page = endedPage ?: return
-        if (send(request ?: return, page)) endedPage = null
-    }
-
-    fun close() {
-        request = null
-        frame = null
-        ended = false
-        livePageVisible = false
-        endedPage = null
     }
 }

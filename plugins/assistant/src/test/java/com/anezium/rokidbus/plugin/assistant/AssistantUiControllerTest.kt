@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,6 +22,30 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AssistantUiControllerTest {
+    @Test
+    fun `completed answers use generic events and only retained threads have destinations`() = runTest {
+        val renderer = FakeRenderer(supportsNotice = true)
+        val ui = controller(renderer)
+        ui.showTransient("Thinking…")
+        ui.showAnswer("partial", emptyList(), streaming = true)
+        ui.showAnswer("Answer", emptyList(), event = AnswerEvent("  Why?\n  " + "x".repeat(70), "req", "thread", true))
+        advanceUntilIdle()
+        val notice = renderer.shows.last()
+        assertTrue(renderer.shows.first().transient)
+        assertFalse(notice.transient)
+        assertFalse(notice.conversation)
+        assertEquals("Why? " + "x".repeat(27), notice.title)
+        assertEquals("Answer", notice.body)
+        assertEquals("answer-req", notice.eventKey)
+        assertEquals("assistant:thread:thread", notice.destination?.pageId)
+        ui.showAnswer("Private", emptyList(), event = AnswerEvent("   ", "next", "thread", false))
+        advanceUntilIdle()
+        assertEquals("Assistant", renderer.shows.last().title)
+        assertEquals(null, renderer.shows.last().destination)
+        assertEquals(null, AnswerEvent("q", "r", " ", true).destination)
+        ui.onClose()
+    }
+
     @Test
     fun `transient states use notices when supported and cards in legacy mode`() =
         runTest {
@@ -2603,7 +2628,9 @@ class AssistantUiControllerTest {
         override val supportsNoticeSurface: Boolean
             get() = supportsNotice
 
+        val shows = mutableListOf<NexusNotice>()
         override fun showNotice(notice: NexusNotice): NexusSdkResult {
+            shows += notice
             calls += RenderCall.ShowNotice(notice.title, notice.body, notice.lines)
             showTtls += notice.ttlMs
             transientShows += notice.transient

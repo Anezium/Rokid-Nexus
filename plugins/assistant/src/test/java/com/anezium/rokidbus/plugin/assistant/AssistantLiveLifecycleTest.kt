@@ -3,8 +3,6 @@ package com.anezium.rokidbus.plugin.assistant
 import com.anezium.rokidbus.client.plugin.NexusAudioCallbacks
 import com.anezium.rokidbus.client.plugin.NexusAudioFormat
 import com.anezium.rokidbus.client.plugin.NexusAudioStopReason
-import com.anezium.rokidbus.client.plugin.NexusPage
-import com.anezium.rokidbus.client.plugin.NexusPageRequestReason
 import com.anezium.rokidbus.client.plugin.NexusPin
 import com.anezium.rokidbus.client.plugin.NexusSdkResult
 import com.anezium.rokidbus.shared.PageBody
@@ -14,57 +12,44 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AssistantLiveLifecycleTest {
-    @Test fun visibilityResumesAndFinalPageWaitsWhileCovered() {
-        val pages = mutableListOf<NexusPage.Content>()
-        val publisher = LivePagePublisher<String> { request, page ->
-            assertEquals("lease", request)
-            pages.add(page)
-        }
+    @Test fun coveredLiveFrameKeepsItsFinalTranscriptUntilItIsClosed() {
+        val pages = AssistantPageState<String> { 10L }
+        val key = AssistantPageState.Key(1, 0, LIVE_PAGE)
+        val frame = pages.open(key, "a", false)
         val hud = LiveHud()
-        val status = LiveStatus(LiveState.LISTENING, LiveRoute.NO_PRIVATE_OUTPUT, false, true)
-        publisher.open("lease", NexusPageRequestReason.OPEN, 1, 0, LIVE_PAGE)
-        repeat(2) {
-            publisher.visibility(true) { hud.page(status) }
-            publisher.visibility(false) { error("covered") }
-            publisher.publish(hud.page(status))
-        }
-        assertEquals(2, pages.size)
-        publisher.end(hud.page(null))
-        publisher.visibility(true) { error("ended") }
-        publisher.visibility(true) { error("ended") }
-        assertEquals(3, pages.size)
-        assertTrue(pages.last().live)
-        assertEquals("Live ended", (pages.last().body as PageBody.Conversation).caption)
-        publisher.close()
-        assertNull(publisher.request)
+        hud.add(false, "Goodbye")
+        pages.visibility(key, 500)
+        pages.visibility(key, null)
+        pages.update({ it.ended = hud.page(null); true }) { error("covered") }
+        val visible = pages.visibility(key, 500)!!
+        assertSame(frame, visible)
+        assertTrue(visible.dirty)
+        val body = visible.ended!!.body as PageBody.Conversation
+        assertEquals("Live ended", body.caption)
+        assertEquals("Goodbye", body.messages.single().text)
+        assertNull(body.composer)
+        pages.close(key)
+        assertNull(pages.visible(key))
     }
 
-    @Test fun refreshPreservesOnlyTheSameVisibleFrameAndPublishesTheFinalRevision() {
-        val sent = mutableListOf<String>()
-        val publisher = LivePagePublisher<String> { request, _ -> sent.add(request) }
-        val hud = LiveHud()
-        val open = NexusPageRequestReason.OPEN
-        val refresh = NexusPageRequestReason.REFRESH
-        publisher.open("a", open, 1, 0, LIVE_PAGE)
-        publisher.visibility(true) { null }
-        publisher.open("b", refresh, 1, 0, LIVE_PAGE)
-        publisher.publish(hud.page(LiveStatus(LiveState.SPEAKING, LiveRoute.GLASSES_HALF_DUPLEX, false, true)))
-        publisher.end(hud.page(null))
-        assertEquals(listOf("b", "b"), sent)
-        publisher.close()
-        var called = false
-        publisher.visibility(true) { called = true; null }
-        assertTrue(called)
-        publisher.open("c", open, 1, 0, LIVE_PAGE)
-        publisher.visibility(true) { null }
-        publisher.open("d", refresh, 1, 0, ASSISTANT_MAIN_PAGE)
-        assertFalse(publisher.livePageVisible)
-        publisher.visibility(true) { null }
-        publisher.open("e", refresh, 1, 1, ASSISTANT_MAIN_PAGE)
-        assertFalse(publisher.livePageVisible)
-        publisher.visibility(true) { null }
-        publisher.open("f", refresh, 2, 1, ASSISTANT_MAIN_PAGE)
-        assertFalse(publisher.livePageVisible)
+    @Test fun refreshPreservesOnlyTheSameVisibleFrameAndExpiryEndsSuppression() {
+        var clock = 0L
+        val pages = AssistantPageState<String> { clock }
+        val key = AssistantPageState.Key(1, 1, "assistant:thread:older")
+        pages.open(key, "a", false)
+        pages.visibility(key, 100)
+        assertTrue(pages.reading("older"))
+        assertFalse(pages.reading("other"))
+        pages.open(key, "b", true)
+        assertEquals("b", pages.visible(key)?.request)
+        clock = 100
+        assertFalse(pages.reading("older"))
+        pages.visibility(key, 100)
+        pages.open(key.copy(page = LIVE_PAGE), "c", true)
+        assertFalse(pages.reading("older"))
+        assertNull(pages.visible(key))
+        assertEquals(51, pages.next(50))
+        assertEquals(52, pages.next(1))
     }
 
     @Test fun endingAfterDetachedReopenHidesTheReacquiredSurfaceBeforeSessionCleanup() {

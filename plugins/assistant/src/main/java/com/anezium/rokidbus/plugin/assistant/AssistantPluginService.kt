@@ -21,6 +21,10 @@ import com.anezium.rokidbus.client.plugin.NexusNoticeAction
 import com.anezium.rokidbus.client.plugin.NexusNoticeUpdate
 import com.anezium.rokidbus.client.plugin.NexusPage
 import com.anezium.rokidbus.client.plugin.NexusPageAction
+import com.anezium.rokidbus.client.plugin.NexusPageActionMode
+import com.anezium.rokidbus.client.plugin.NexusPageRequestReason
+import com.anezium.rokidbus.plugin.assistant.AssistantPageState.Frame
+import com.anezium.rokidbus.plugin.assistant.AssistantPageState.Key
 import com.anezium.rokidbus.client.plugin.NexusPageVisibility
 import com.anezium.rokidbus.client.plugin.NexusPageClosed
 import com.anezium.rokidbus.client.plugin.NexusPageRequest
@@ -61,9 +65,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -184,8 +190,8 @@ class AssistantPluginService : NexusPluginService() {
                 TakePhotoTool(createTakePhotoToolCapabilities()),
                 RenderTemplateTool(inkPageToolRuntime, inkTemplateLoader),
                 RenderInkPageTool(inkPageToolRuntime),
-                SearchWorkspaceTool { isNexusSessionOpen },
-                ViewWorkspacePageTool { isNexusSessionOpen },
+                SearchWorkspaceTool { hasActiveTurn },
+                ViewWorkspacePageTool { hasActiveTurn },
             ) +
                 assistantProductivityTools(
                     noteStore = noteStore,
@@ -366,11 +372,10 @@ class AssistantPluginService : NexusPluginService() {
     override fun onCreate() {
         super.onCreate()
         debugInstance = this
-        // Recover any orphaned local running tasks from an earlier process restart.
-        serviceScope.launch(Dispatchers.IO) {
-            agentTaskStore.recoverOrphanedLocalTasks()
-            agentTaskStore.purgeStaleChatGptTasks(authStore)
-        }
+        unwatchThreads = threadStore.addListener { refreshPages() }
+        unwatchTasks = agentTaskStore.addListener { refreshPages() }
+        unwatchAccount = authStore.watchChatGptAuthChanges(::refreshPages)
+        serviceScope.launch { loadPages() }
         scheduleAccountContextSyncIfStale()
     }
 
@@ -379,7 +384,7 @@ class AssistantPluginService : NexusPluginService() {
             get() = nexusClient?.isApproved == true
 
         override val isSessionOpen: Boolean
-            get() = isNexusSessionOpen || live != null
+            get() = hasActiveTurn || live != null
 
         override val supportsNoticeSurface: Boolean
             get() = nexusClient?.supportsNoticeSurface == true
@@ -387,11 +392,12 @@ class AssistantPluginService : NexusPluginService() {
         override val supportsLauncherInteractive: Boolean
             get() = nexusClient?.supportsLauncherInteractive() == true
 
-        override fun holdOngoingWork(): Boolean = holdNexusOngoingWork().also { agentHold = it }
+        override fun holdOngoingWork(): Boolean =
+            (isNexusOngoingWorkHeld || holdNexusOngoingWork()).also { agentHold = it }
 
         override fun releaseOngoingWork() {
             agentHold = false
-            if (live == null) releaseNexusOngoingWork()
+            if (live == null && pageTurn == null) releaseNexusOngoingWork()
         }
 
         override fun startActivity(activity: NexusActivity): NexusSdkResult =
@@ -483,9 +489,14 @@ class AssistantPluginService : NexusPluginService() {
     )
 
     private var live: AssistantLiveController? = null
-    private val livePage = LivePagePublisher<NexusPageRequest> { request, page ->
-        nexusClient?.publishPage(request, page) == NexusSdkResult.SENT
-    }
+    private val pages = AssistantPageState<NexusPageRequest>(SystemClock::elapsedRealtime)
+    private var pageTurn: String? = null
+    private val hasActiveTurn get() = isNexusSessionOpen || pageTurn != null
+    private var unwatchThreads: (() -> Unit)? = null
+    private var unwatchTasks: (() -> Unit)? = null
+    private var unwatchAccount: (() -> Unit)? = null
+    private val pageChanges = Channel<Unit>(Channel.CONFLATED)
+    private var followUpThread: String? = null
     private var livePublish: Job? = null
     private var goLiveId: String? = null
     private var agentHold = false
@@ -495,8 +506,9 @@ class AssistantPluginService : NexusPluginService() {
         liveConnected.value = nexusClient?.isApproved == true && liveLinked(currentLinkState)
     }
 
-    private fun startLive(fromTapTurn: Boolean = false): Boolean {
+    private fun startLive(fromTapTurn: Boolean = false, threadId: String? = null): Boolean {
         if (live != null) return true
+        if (pageTurn != null && !fromTapTurn) return false
         val engine = authStore.liveEngine
         val key = authStore.liveKey(engine)
         if (key.isNullOrBlank() || !liveLinked(currentLinkState) || nexusClient?.isApproved != true) {
@@ -517,7 +529,7 @@ class AssistantPluginService : NexusPluginService() {
         closeAnswerSpeechSession()
         clearInkSurface(hide = true)
         agentTaskManager.onActivityClosed()
-        val host = LiveSessionHost(engine, key, authStore.liveModel)
+        val host = LiveSessionHost(engine, key, authStore.liveModel, threadId)
         val transport = when (engine) {
             LiveEngine.GEMINI_LIVE -> GeminiLiveTransport()
             LiveEngine.OPENAI_REALTIME -> OpenAiRealtimeTransport()
@@ -535,6 +547,7 @@ class AssistantPluginService : NexusPluginService() {
         val engine: LiveEngine,
         val key: String,
         val model: String,
+        val requestedThread: String?,
     ) : LiveHost {
         lateinit var controller: AssistantLiveController
         private var lease: NexusAudioCallbacks? = null
@@ -547,6 +560,7 @@ class AssistantPluginService : NexusPluginService() {
         private val enabled = authStore.liveVisionPolicy == LiveVisionPolicy.ON_REQUEST
 
         override fun interactive() = nexusClient?.supportsLauncherInteractive() == true
+        override fun supportsTools() = nexusClient?.supportsComposerTools() == true
 
         override fun microphone(): Boolean {
             val callbacks = object : NexusAudioCallbacks {
@@ -598,11 +612,10 @@ class AssistantPluginService : NexusPluginService() {
 
         override fun publish(status: LiveStatus) {
             liveStatus.value = status
-            val request = livePage.request ?: return
-            if (!livePage.livePageVisible || livePublish?.isActive == true) return
+            if (livePublish?.isActive == true) return
             livePublish = serviceScope.launch {
                 delay(500)
-                if (livePage.request === request && live === controller) livePage.publish(controller.page(pageId = request.pageId))
+                if (live === controller) pages.update({ it.isLiveRelated() }, ::publishFrame)
             }
         }
 
@@ -645,9 +658,9 @@ class AssistantPluginService : NexusPluginService() {
         override suspend fun prepare(vision: LiveVisionController, fullDuplex: Boolean): LiveSetup {
             val keep = authStore.keepConversation()
             val thread = if (keep) withContext(liveWrites) {
-                threadStore.activeThreadOrNull(authStore.conversationIdleWindowMinutes())
+                conversationThreading.selectedThread(requestedThread, authStore.conversationIdleWindowMinutes())
             } else null
-            val threadId = thread?.id ?: threadStore.newThreadId()
+            val threadId = requestedThread ?: thread?.id ?: threadStore.newThreadId()
             val memory = AssistantSkillMemory().apply { beginTurn(threadId) }
             val catalog = GatedSkillOperations.modelOffer(skillGateway.catalog(), confirmable = false)
             val operations = catalog.map { (entry, _) ->
@@ -686,7 +699,10 @@ class AssistantPluginService : NexusPluginService() {
             live = null
             liveStatus.value = null
             livePublish?.cancel()
-            livePage.end(controller.page(pageId = livePage.request?.pageId ?: LIVE_PAGE))
+            pages.update({ frame ->
+                if (frame.key.page == LIVE_PAGE) frame.ended = controller.page()
+                frame.isLiveRelated()
+            }, ::publishFrame)
             nexusClient?.hideNotice()
             if (started) nexusClient?.endActivity()
             if (error != null) notice(NexusNotice(title = "Live ended", body = error))
@@ -714,44 +730,128 @@ class AssistantPluginService : NexusPluginService() {
         inkSurface = null
     }
 
+    private fun Frame<NexusPageRequest>.isLiveRelated() =
+        key.page == LIVE_PAGE || key.page == ASSISTANT_MAIN_PAGE || threadId != null
+
+    private fun refreshPages() {
+        pageChanges.trySend(Unit)
+    }
+
+    private suspend fun loadPages() {
+        withContext(Dispatchers.IO) {
+            agentTaskStore.recoverOrphanedLocalTasks()
+            agentTaskStore.purgeStaleChatGptTasks(authStore)
+        }
+        refreshPages()
+        for (change in pageChanges) {
+            val snapshot = withContext(Dispatchers.IO) {
+                val account = authStore.chatGptAccountId()
+                val tasks = agentTaskStore.tasks().filter {
+                    it.providerId != CodexAuthStore.CHATGPT_PROVIDER_ID || (account != null && account == it.accountScope)
+                }
+                AssistantPageState.Snapshot(threadStore.threads(), tasks, !authStore.liveKey().isNullOrBlank(), authStore.voiceMode)
+            }
+            pages.loaded(snapshot, ::publishFrame)
+        }
+    }
+
+    private fun page(frame: Frame<NexusPageRequest>, floor: Long = 0): NexusPage.Content {
+        val revision = pages.next(floor)
+        val interactive = nexusClient?.supportsLauncherInteractive() == true
+        val pageId = frame.key.page
+        val id = frame.threadId
+        return when {
+            pageId == ASSISTANT_MAIN_PAGE && !interactive -> live?.page(pageId = pageId)?.copy(revision = revision)
+                ?: assistantEntryPage(revision - 1, pages.snapshot?.mode ?: VoiceMode.TAP, pages.configured).copy(live = true)
+            pageId == ASSISTANT_MAIN_PAGE -> AssistantPages.main(revision, pages.threads, pages.tasks.orEmpty(), liveStatus.value, pages.configured)
+            pageId == LIVE_PAGE -> live?.page()?.copy(revision = revision) ?: frame.ended?.copy(revision = revision)
+                ?: AssistantPages.live(revision, "ended", null, emptyList(), interactive, false)
+            pageId == AssistantPages.THREADS -> AssistantPages.threads(revision, pages.threads)
+            id != null -> {
+                val thread = frame.local ?: pages.thread(id)
+                if (thread == null && pageId != AssistantPages.NEW) AssistantPages.placeholder(revision, pages.threads == null)
+                else AssistantPages.thread(revision, id, thread,
+                    pages.configured && live == null && nexusClient?.supportsComposerTools() == true, interactive)
+            }
+            pageId == AssistantPages.TASKS -> AssistantPages.tasks(revision, pages.tasks)
+            else -> {
+                val task = pages.tasks?.find { AssistantPages.TASK + it.id == pageId }
+                if (task == null) AssistantPages.placeholder(revision, pages.tasks == null)
+                else AssistantPages.task(revision, task)
+            }
+        }
+    }
+
+    private fun readTask(frame: Frame<NexusPageRequest>) {
+        val task = pages.tasks?.find { AssistantPages.TASK + it.id == frame.key.page } ?: return
+        if (task.unread && task.status.isTerminal) serviceScope.launch(Dispatchers.IO) { agentTaskStore.markRead(task.id) }
+    }
+
+    private fun publishFrame(frame: Frame<NexusPageRequest>) {
+        if (nexusClient?.publishPage(frame.request, page(frame)) == NexusSdkResult.SENT) {
+            frame.dirty = false
+            readTask(frame)
+        }
+    }
+
     override fun onNexusPageRequest(request: NexusPageRequest): NexusPage {
-        if (request.pageId != LIVE_PAGE && request.pageId != ASSISTANT_MAIN_PAGE) return NexusPage.Unavailable
-        livePublish?.cancel()
-        livePage.open(request, request.reason, request.sessionGeneration, request.frameIndex, request.pageId)
-        return live?.page(request.minimumRevision ?: 0, request.pageId) ?: assistantEntryPage(request.minimumRevision ?: 0,
-            authStore.voiceMode, !authStore.liveKey().isNullOrBlank())
+        val id = request.pageId
+        if (id !in setOf(ASSISTANT_MAIN_PAGE, LIVE_PAGE, AssistantPages.NEW, AssistantPages.THREADS, AssistantPages.TASKS) &&
+            !id.startsWith(AssistantPages.THREAD) && !id.startsWith(AssistantPages.TASK)
+        ) return NexusPage.Unavailable
+        val key = Key(request.sessionGeneration, request.frameIndex, id)
+        val frame = pages.open(key, request, request.reason != NexusPageRequestReason.OPEN)
+        if (id == ASSISTANT_MAIN_PAGE) refreshPages()
+        return page(frame, request.minimumRevision ?: 0)
     }
 
     override fun onNexusPageAction(action: NexusPageAction): NexusPageResult {
-        val request = livePage.request ?: return NexusPageResult.rejected()
-        if (action.pageId != request.pageId || action.sessionGeneration != request.sessionGeneration ||
-            action.frameIndex != request.frameIndex
-        ) return NexusPageResult.rejected()
-        if (action.actionId == "go-live") {
-            if (!startLive()) return NexusPageResult.rejected()
-        } else if (live?.command(action.actionId) != true) return NexusPageResult.rejected()
-        return NexusPageResult.done(replacement = live?.page(action.revision, request.pageId,
-            goLive = action.actionId == "go-live"))
+        val key = Key(action.sessionGeneration, action.frameIndex, action.pageId)
+        val frame = pages.visible(key) ?: return NexusPageResult.stale()
+        val id = frame.threadId
+        val command = action.actionId
+        if (id != null && key.page != AssistantPages.NEW && pages.thread(id) == null) return NexusPageResult.stale()
+        when {
+            command == "send" || command == "live-send" -> {
+                val text = action.text?.trim()?.takeIf(String::isNotEmpty)
+                if (action.mode != NexusPageActionMode.COMPOSE || text == null) return NexusPageResult.rejected()
+                val accepted = if (command == "send") id != null && sendQuestion(id, text)
+                    else key.page == LIVE_PAGE && live?.ask(text) == true
+                if (!accepted) return NexusPageResult.rejected("Assistant busy", NexusPageResult.CODE_NOT_SENT)
+            }
+            command == "go-live" -> {
+                if (live != null || pipelineJob?.isActive == true || !startLive(threadId = id)) return NexusPageResult.rejected()
+                if (id != null) pages.consume(id)
+            }
+            command.startsWith(AssistantPages.STOP) -> {
+                val taskId = command.removePrefix(AssistantPages.STOP)
+                val running = pages.tasks?.any { it.id == taskId && it.status.isRunning } == true
+                if (key.page != AssistantPages.TASK + taskId || !running) return NexusPageResult.stale()
+                if (agentTaskManager.cancel(taskId) !is AgentTaskCancelResult.Cancelled) return NexusPageResult.stale()
+                return NexusPageResult.done("Stopped")
+            }
+            else -> if (live?.command(command) != true) return NexusPageResult.rejected()
+        }
+        return NexusPageResult.done(replacement = page(frame, action.revision))
     }
 
     override fun onNexusPageVisibility(visibility: NexusPageVisibility) {
-        val request = livePage.request ?: return
-        if (visibility.sessionGeneration != request.sessionGeneration || visibility.frameIndex != request.frameIndex) return
-        if (!visibility.visible) livePublish?.cancel()
-        livePage.visibility(visibility.visible) { live?.page(pageId = request.pageId) }
+        val key = Key(visibility.sessionGeneration, visibility.frameIndex, visibility.pageId)
+        val frame = pages.visibility(key, visibility.leaseDurationMs.takeIf { visibility.visible }) ?: return
+        if (frame.dirty) publishFrame(frame) else readTask(frame)
     }
 
     override fun onNexusPageClosed(closed: NexusPageClosed) {
-        val request = livePage.request ?: return
-        if (closed.sessionGeneration == request.sessionGeneration && closed.frameIndex == request.frameIndex) {
-            livePublish?.cancel()
-            livePage.close()
-        }
+        pages.close(Key(closed.sessionGeneration, closed.frameIndex, closed.pageId))
     }
 
     override fun onNexusRegistrationState(result: Int) {
         updateLiveConnection()
-        if (result != PluginRegistrationResult.APPROVED) live?.stop()
+        if (result != PluginRegistrationResult.APPROVED) {
+            pages.clear()
+            if (pageTurn != null) cancelPipeline()
+            live?.stop()
+        }
         if (result != PluginRegistrationResult.APPROVED && agentTaskManagerLazy.isInitialized()) {
             agentTaskManager.onRegistrationLost()
         }
@@ -869,6 +969,7 @@ class AssistantPluginService : NexusPluginService() {
         updateLiveConnection()
         live?.link(state)
         if (state and (LinkStateBits.CXR_CONTROL_UP or LinkStateBits.SPP_DATA_UP) == 0) {
+            pages.clear()
             uiController.retireConfirmation()
         }
     }
@@ -935,7 +1036,7 @@ class AssistantPluginService : NexusPluginService() {
                 startLive()
             } else if (id == goLiveId && !captureActive && !uiController.isTyping) {
                 goLiveId = null
-                if (!startLive() && isNexusSessionOpen) surface?.hide()
+                if (!startLive(threadId = followUpThread) && isNexusSessionOpen) surface?.hide()
             }
             return
         }
@@ -963,7 +1064,8 @@ class AssistantPluginService : NexusPluginService() {
         val index = parts.getOrNull(1)?.toIntOrNull() ?: return
         val label = skillMemory.select(token, index) ?: return
         if (pipelineJob?.isActive == true) return
-        launchAssistantPipeline(label)
+        val threadId = followUpThread
+        if (threadId == null) launchAssistantPipeline(label) else sendQuestion(threadId, label)
     }
 
     override fun onNexusSkillCatalog(entries: List<SkillCatalogEntry>, errorCode: String?) {
@@ -1064,6 +1166,10 @@ class AssistantPluginService : NexusPluginService() {
     }
 
     override fun onDestroy() {
+        unwatchTasks?.invoke()
+        unwatchThreads?.invoke()
+        unwatchAccount?.invoke()
+        pages.clear()
         live?.stop()
         liveConnected.value = false
         if (agentTaskManagerLazy.isInitialized()) agentTaskManager.dispose()
@@ -1297,8 +1403,33 @@ class AssistantPluginService : NexusPluginService() {
         }
     }
 
-    private fun launchPipeline(block: suspend () -> TapTurnResult) {
+    private fun sendQuestion(id: String, text: String): Boolean {
+        if (pageTurn != null || pipelineJob?.isActive == true || live != null || captureActive || uiController.isTyping ||
+            confirmationGate.isPresented || confirmationFlow.commitInFlight || pendingNoteEntry
+        ) return false
+        if (!isNexusOngoingWorkHeld && !holdNexusOngoingWork()) {
+            releaseNexusOngoingWork()
+            return false
+        }
+        pageTurn = id
+        pages.append(id, text, at = System.currentTimeMillis())
+        launchPipeline(id) {
+            // Let the action result clear the draft before starting provider or workspace work.
+            yield()
+            stopAnswerSpeech()
+            uiController.beginGestureFlow()
+            val controller = WorkspaceRuntime.get(applicationContext)
+            workspaceController = controller
+            controller.attach(workspaceOwner)
+            controller.refresh()
+            streamAssistantAnswer(text, id)
+        }
+        return true
+    }
+
+    private fun launchPipeline(origin: String? = null, block: suspend () -> TapTurnResult) {
         goLiveId = null
+        followUpThread = null
         pipelineJob?.cancel()
         uiController.retireConfirmation()
         val launched = serviceScope.launch(start = CoroutineStart.LAZY) {
@@ -1307,9 +1438,9 @@ class AssistantPluginService : NexusPluginService() {
                 if (pipelineJob !== currentCoroutineContext()[Job]) return@launch
                 result.finish(
                     start = {
-                        if (canGoLive() && !captureActive && !uiController.isTyping && isNexusSessionOpen) {
+                        if (canGoLive() && !captureActive && !uiController.isTyping && hasActiveTurn) {
                             pipelineJob = null
-                            startLive(fromTapTurn = true)
+                            startLive(fromTapTurn = true, threadId = origin)
                         } else false
                     },
                     answer = { showAnswer(it) },
@@ -1323,6 +1454,14 @@ class AssistantPluginService : NexusPluginService() {
             } finally {
                 if (pipelineJob === currentCoroutineContext()[Job]) {
                     pipelineJob = null
+                }
+                if (origin != null && pageTurn == origin) {
+                    pageTurn = null
+                    if (!isNexusSessionOpen) workspaceController?.detach(workspaceOwner)
+                    if (live == null) {
+                        if (!isNexusSessionOpen && agentTaskManagerLazy.isInitialized()) agentTaskManager.onSessionClosed()
+                        if (!agentHold) releaseNexusOngoingWork()
+                    }
                 }
                 uiController.onPipelineFinished()
             }
@@ -1368,10 +1507,10 @@ class AssistantPluginService : NexusPluginService() {
         }
     }
 
-    private suspend fun streamAssistantAnswer(transcript: String): TapTurnResult {
+    private suspend fun streamAssistantAnswer(transcript: String, origin: String? = null): TapTurnResult {
         val noticeBandMode = uiController.isNoticeBandMode
         val providerId = selectedProviderId()
-        uiController.showTransient("Thinking…")
+        if (origin == null) uiController.showTransient("Thinking…")
         ensureProviderBackendDetected(providerId)
         val keepConversation = authStore.keepConversation()
         val keepPhotosInConversations = authStore.keepPhotosInConversations()
@@ -1386,6 +1525,7 @@ class AssistantPluginService : NexusPluginService() {
             conversationThreading.prepare(
                 keepConversation = keepConversation,
                 idleWindowMinutes = authStore.conversationIdleWindowMinutes(),
+                threadId = origin,
             )
         }
         // Hermes consumes structured calls server-side, so Nexus advertises its phone tools in text.
@@ -1491,7 +1631,7 @@ class AssistantPluginService : NexusPluginService() {
                     is AiProviderEvent.Started -> Unit
                     is AiProviderEvent.Progress -> {
                         escalation.observeProviderProgress()
-                        uiController.showTransient(event.message)
+                        if (origin == null) uiController.showTransient(event.message)
                     }
                     is AiProviderEvent.TextReset -> {
                         answer.clear()
@@ -1501,7 +1641,7 @@ class AssistantPluginService : NexusPluginService() {
                         answer.append(event.delta)
                         val now = SystemClock.elapsedRealtime()
                         // Once a draft is staged the wearer reads the provider's words, not these.
-                        if (now - lastHudUpdateMs >= HUD_UPDATE_INTERVAL_MS &&
+                        if (origin == null && now - lastHudUpdateMs >= HUD_UPDATE_INTERVAL_MS &&
                             confirmationFlow.stagedFor(requestId) == null &&
                             workspaceEffectsAllowed()
                         ) {
@@ -1562,13 +1702,25 @@ class AssistantPluginService : NexusPluginService() {
                         listOfNotNull(goLiveAction(authStore.voiceMode, !authStore.liveKey().isNullOrBlank(), false, requestId)
                             ?.also { goLiveId = it.id })
                     } else emptyList()
-                    // Attach actions in the final render. Persistence can outlive a dismissed band.
-                    showAnswer(finalAnswer.orEmpty(), actions)
+                    val answer = finalAnswer.orEmpty()
+                    val id = origin ?: conversationContext.threadId
+                    followUpThread = id
+                    if (origin != null) {
+                        pages.append(origin, transcript, answer, System.currentTimeMillis())
+                        pages.update({ it.threadId == origin }, ::publishFrame)
+                    }
+                    if (choices == null && pages.reading(id)) {
+                        uiController.finishOnPage()
+                    } else {
+                        val event = AnswerEvent(transcript, requestId, conversationContext.threadId,
+                            conversationContext.keepConversation && authStore.keepConversation())
+                        showAnswer(answer, actions, event = event)
+                    }
                 }
                 if (!startAfterTurn && staged == null && workspaceEffectsAllowed()) {
                     answerSpeaker.speakCompletedAnswer(finalAnswer.orEmpty())
                 }
-                if (workspaceEffectsAllowed()) try {
+                if (conversationContext.keepConversation && authStore.keepConversation() && workspaceEffectsAllowed()) try {
                     val keepPhotosAtCompletion = authStore.keepPhotosInConversations()
                     withContext(Dispatchers.IO) {
                         if (!keepPhotosAtCompletion && threadStore.hasStoredPhotos()) {
@@ -1637,7 +1789,7 @@ class AssistantPluginService : NexusPluginService() {
                     currentAssistantGeneration == session.generation &&
                     captureGeneration == session.generation &&
                     pipelineJob?.isActive == true &&
-                    isNexusSessionOpen
+                    hasActiveTurn
 
             override fun hasCameraGrant(): Boolean =
                 nexusClient?.hasCapability(PluginCapability.CAMERA) == true
@@ -1770,7 +1922,7 @@ class AssistantPluginService : NexusPluginService() {
             currentAssistantGeneration == session.generation &&
             captureGeneration == session.generation &&
             pipelineJob?.isActive == true &&
-            isNexusSessionOpen
+            hasActiveTurn
 
     private fun clearInkSurface(hide: Boolean) {
         val hadInk = inkSurfaceActive || inkShownRequestId != null
@@ -1876,7 +2028,12 @@ class AssistantPluginService : NexusPluginService() {
         }
     }
 
-    private fun showAnswer(text: String, choices: List<NexusNoticeAction> = emptyList(), streaming: Boolean = false) {
+    private fun showAnswer(
+        text: String,
+        choices: List<NexusNoticeAction> = emptyList(),
+        streaming: Boolean = false,
+        event: AnswerEvent? = null,
+    ) {
         val plain = stripHudMarkdown(stripCitationMarkup(text))
         if (inkAnswerOwnsPresentation(inkShownRequestId, currentRequestId)) return
         uiController.showAnswer(
@@ -1884,6 +2041,7 @@ class AssistantPluginService : NexusPluginService() {
             legacyCardLines = wrapHudText(plain),
             streaming = streaming,
             choices = choices,
+            event = event,
         )
     }
 
@@ -2016,7 +2174,7 @@ class AssistantPluginService : NexusPluginService() {
 
     private fun assistantToolSessionContext(): AssistantToolSessionContext =
         AssistantToolSessionContext(
-            active = isNexusSessionOpen,
+            active = hasActiveTurn,
             grantedCapabilities = buildSet {
                 if (nexusClient?.hasCapability(PluginCapability.CAMERA) == true) {
                     add(PluginCapability.CAMERA.wireValue)

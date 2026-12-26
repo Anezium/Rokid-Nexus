@@ -291,6 +291,8 @@ class AgentSubAgentTest {
             assertEquals(1, host.endActivityCount)
             assertEquals(1, host.shownNotices.size)
             val alert = host.shownNotices.first()
+            assertEquals("assistant:task:${task.id}", alert.destination?.pageId)
+            assertFalse(alert.transient)
             assertEquals(2, alert.actions.size)
             assertEquals("${AgentTaskManager.ACTION_READ_PREFIX}${task.id}", alert.actions[0].id)
             assertEquals(0, host.releaseCount) // Still held while alert awaits Read/Later.
@@ -299,6 +301,7 @@ class AgentSubAgentTest {
             assertTrue(manager.onNoticeAction(alert.actions[0].id))
             assertFalse(store.task(task.id)!!.unread)
             assertEquals(2, host.shownNotices.size)
+            assertTrue(host.shownNotices[1].transient)
             assertTrue(host.shownNotices[1].body?.contains("Sony WF-1000XM5") == true)
 
             // The replaced alert close does not release early; closing the reading band releases work.

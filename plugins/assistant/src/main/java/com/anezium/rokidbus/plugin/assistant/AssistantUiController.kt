@@ -4,6 +4,7 @@ import com.anezium.rokidbus.client.plugin.NexusNotice
 import com.anezium.rokidbus.client.plugin.NexusNoticeAction
 import com.anezium.rokidbus.client.plugin.NexusNoticeCloseReason
 import com.anezium.rokidbus.client.plugin.NexusNoticeUpdate
+import com.anezium.rokidbus.client.plugin.NexusPageDestination
 import com.anezium.rokidbus.client.plugin.NexusSdkResult
 import com.anezium.rokidbus.shared.EditableSurfaceField
 import com.anezium.rokidbus.shared.NoticeSurfaceContract
@@ -118,6 +119,7 @@ internal class AssistantUiController(
      */
     private var bandActions: List<NexusNoticeAction> = emptyList()
 
+    private var answerEvent: AnswerEvent? = null
     /** Choice chips an answer carries while a plugin result waits on the wearer's pick. */
     private var answerChoices: List<NexusNoticeAction> = emptyList()
     private var bandFooter: String? = null
@@ -765,20 +767,28 @@ internal class AssistantUiController(
         onConfirmationLost()
     }
 
+    fun finishOnPage() {
+        stopKeepalive()
+        startNewState()
+        hideNoticeIfShown()
+    }
+
     fun showAnswer(
         body: String,
         legacyCardLines: List<String>,
         choices: List<NexusNoticeAction> = emptyList(),
         streaming: Boolean = false,
+        event: AnswerEvent? = null,
     ) {
         if (inkOwnsAnswer) return
         cancelLauncherHint()
         stopKeepalive()
         startNewState()
+        answerEvent = event
         answerChoices = choices
         if (useNoticeBand()) {
             spokenAnswerBody = body
-            showOrUpdateAnswerNotice(body, ttlMs = answerTtlMs(body), transient = streaming)
+            showOrUpdateAnswerNotice(body, ttlMs = answerTtlMs(body), transient = streaming, freshEvent = event != null)
             return
         }
 
@@ -1106,6 +1116,7 @@ internal class AssistantUiController(
         body: String,
         ttlMs: Long? = null,
         transient: Boolean = false,
+        freshEvent: Boolean = false,
     ): Boolean {
         val truncatedBody = truncateAnswerBody(body)
         val modeUpdate = AssistantNoticeMode.ENGAGED.takeIf {
@@ -1113,7 +1124,7 @@ internal class AssistantUiController(
         }
         val choices = answerChoices
         val freshRow = choices.isNotEmpty() && bandActions != choices
-        val result = if (noticeShown && bandTransient == transient && !freshRow && !needsFreshShow(choices)) {
+        val result = if (!freshEvent && noticeShown && bandTransient == transient && !freshRow && !needsFreshShow(choices)) {
             notices.update(
                 NexusNoticeUpdate(
                     interactive = modeUpdate?.let { true },
@@ -1124,7 +1135,9 @@ internal class AssistantUiController(
         } else {
             notices.show(
                 NexusNotice(
-                    title = NOTICE_TITLE,
+                    title = answerEvent?.title ?: NOTICE_TITLE,
+                    eventKey = answerEvent?.key,
+                    destination = answerEvent?.destination,
                     transient = transient,
                     interactive = choices.isEmpty(),
                     body = truncatedBody,
@@ -1231,6 +1244,7 @@ internal class AssistantUiController(
         noticeStateVersion += 1
         noticeHideJob?.cancel()
         noticeHideJob = null
+        answerEvent = null
         answerChoices = emptyList()
         // Whatever the voice was reading belongs to the state we are leaving. Callers that own an
         // answer claim it again right after; everyone else gets a clean slate, so a late utterance
@@ -1347,4 +1361,10 @@ internal class AssistantUiController(
         const val SCREEN_BUSY = "Screen busy — try again"
         const val SURFACE_BUSY = "SURFACE_BUSY"
     }
+}
+
+internal class AnswerEvent(question: String, requestId: String, threadId: String?, keep: Boolean) {
+    val title = AssistantPages.line(question, NoticeSurfaceContract.MAX_TITLE_CHARS).ifBlank { "Assistant" }
+    val key = "answer-$requestId"
+    val destination = threadId?.takeIf { keep && it.isNotBlank() }?.let { NexusPageDestination(AssistantPages.THREAD + it) }
 }

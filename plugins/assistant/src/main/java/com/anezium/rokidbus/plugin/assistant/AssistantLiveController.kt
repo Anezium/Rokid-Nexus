@@ -36,6 +36,7 @@ internal class LiveSetup(
 
 internal interface LiveHost {
     fun interactive(): Boolean = true
+    fun supportsTools(): Boolean = true
     fun microphoneCue(active: Boolean) = Unit
     fun microphone(): Boolean
     fun activity(model: NexusActivity, significant: Boolean): Boolean
@@ -80,6 +81,7 @@ internal class AssistantLiveController(
     private var seenWorn = false
     private var unworn: Long? = null
     private var user = ""
+    private var typedInput = false
     private var inputItem: String? = null
     // The item [user] holds only a partial transcription of.
     private var partialItem: String? = null
@@ -313,6 +315,22 @@ internal class AssistantLiveController(
         return vision.capturing
     }
 
+    fun ask(text: String): Boolean {
+        val question = text.trim()
+        if (question.isEmpty() || question.length > 1000 || !connected || !acquired ||
+            state !in setOf(LiveState.LISTENING, LiveState.MUTED) || unworn != null || endAfterReply != null ||
+            user.isNotEmpty() || answer.isNotEmpty() || inputItem != null || activeCalls.isNotEmpty() ||
+            awaitingResults.isNotEmpty() || pendingChoice != null || setup?.valid?.invoke() != true
+        ) return false
+        beginInput()
+        user = question
+        typedInput = true
+        hud.add(true, question)
+        transport.choice(question)
+        render()
+        return true
+    }
+
     fun choose(id: String) {
         if (!running || !id.startsWith(LIVE_CHOICE)) return
         val parts = id.removePrefix(LIVE_CHOICE).split(':')
@@ -346,7 +364,10 @@ internal class AssistantLiveController(
             LiveEvent.Failed -> stop("Live connection failed. Check key and model.")
             is LiveEvent.Fatal -> stop(event.message)
             LiveEvent.SessionEnding -> stop("Live session limit reached. Start Live again to continue.")
-            is LiveEvent.ReplyFailed -> if (!band.message(event.message)) render(event.message)
+            is LiveEvent.ReplyFailed -> {
+                if (typedInput) interrupt()
+                if (!band.message(event.message)) render(event.message)
+            }
             LiveEvent.SpeechStarted -> {
                 cancelGoodbye()
                 beginInput()
@@ -391,7 +412,7 @@ internal class AssistantLiveController(
                             hud.completeInput(event.itemId, event.text)
                             band.lateQuestion(event.text, late.first)
                             setup?.record?.invoke(event.text, late.first, late.second)
-                            host.publish(status)
+                            render()
                         }
                         return
                     }
@@ -401,6 +422,7 @@ internal class AssistantLiveController(
                     partialItem = event.itemId.takeUnless { event.replace }
                     user = (heard + event.text).take(8192)
                     if (state != LiveState.MUTED) band.question(user)
+                    if (event.replace && user.isNotBlank()) render(publishPage = false)
                 } else {
                     answer = (if (event.replace) event.text else answer + event.text).take(NoticeSurfaceContract.MAX_BODY_CHARS)
                     if (state != LiveState.MUTED) band.answer(answer, complete = false)
@@ -506,6 +528,7 @@ internal class AssistantLiveController(
         receivingAudio = false
         answer = ""
         user = ""
+        typedInput = false
         hadImage = false
         if (state == LiveState.SPEAKING) change(LiveState.LISTENING)
     }
@@ -520,7 +543,7 @@ internal class AssistantLiveController(
                 hud.reserveInput(id)
             } else {
                 val spoken = user.trim()
-                if (spoken.isNotBlank()) hud.add(true, spoken)
+                if (!typedInput && spoken.isNotBlank()) hud.add(true, spoken)
                 setup?.record?.invoke(spoken.ifBlank { "(Live voice)" }, text, hadImage)
             }
             hud.add(false, text)
@@ -535,6 +558,7 @@ internal class AssistantLiveController(
         answer = ""
         if (text.isNotEmpty() || activeCalls.isEmpty()) {
             user = ""
+            typedInput = false
             hadImage = false
         }
         toolRounds = 0
@@ -553,7 +577,7 @@ internal class AssistantLiveController(
                 else -> return stop()
             }
         }
-        if (state == LiveState.SPEAKING && !output.draining) playbackEnded() else host.publish(status)
+        if (state == LiveState.SPEAKING && !output.draining) playbackEnded() else render()
     }
 
     private fun change(next: LiveState) {
@@ -563,26 +587,26 @@ internal class AssistantLiveController(
         render()
     }
 
-    private fun render(event: String? = null) {
+    private fun render(event: String? = null, publishPage: Boolean = true) {
         // A band on screen says it in its footer; the island under it has no reason to flare too.
         val flare = event?.takeUnless(band::status)
         if (flare != null) {
             flareJob?.cancel()
-            showingFlare = flare.filterNot(Char::isISOControl).trim().take(40).ifBlank { "Live" }
+            showingFlare = AssistantPages.line(flare, 40).takeIf(String::isNotBlank)
             flareJob = scope.launch {
                 delay(3500)
                 showingFlare = null
                 render()
             }
         }
-        val model = hud.activity(status, flare)
+        val model = hud.activity(status, flare, user)
         val current = if (flare == null && showingFlare != null) model.copy(headline = showingFlare) else model
         if (!host.activity(current, flare != null)) return stop("Live controls unavailable")
-        host.publish(status)
+        if (publishPage) host.publish(status)
     }
 
     fun page(floor: Long = 0, pageId: String = LIVE_PAGE, goLive: Boolean = false): NexusPage.Content =
-        hud.page(status.takeIf { running }, floor, pageId == LIVE_PAGE && !goLive && host.interactive())
+        hud.page(status.takeIf { running }, floor, pageId == LIVE_PAGE && !goLive && host.interactive(), host.supportsTools())
 
     fun stop(error: String? = null) {
         if (!running) return

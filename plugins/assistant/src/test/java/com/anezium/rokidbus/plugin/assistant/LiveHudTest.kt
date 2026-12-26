@@ -44,7 +44,7 @@ class LiveHudTest {
                 assertEquals(setOf("ask", "go-live"), entry.actions.map { it.id }.toSet())
                 checkPage(assistantEntryPage(1, mode), version)
             }
-            val page = hud.page(status, interactive = version > 0)
+            val page = hud.page(status, interactive = version > 0, supportsTools = false)
             checkPage(page, version)
             if (version == 0) {
                 assertTrue((page.body as PageBody.Document).segments.last().text.contains("Hello"))

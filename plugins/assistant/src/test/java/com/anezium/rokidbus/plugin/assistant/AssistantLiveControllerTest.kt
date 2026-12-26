@@ -348,6 +348,38 @@ class AssistantLiveControllerTest {
         assertEquals(1, used.ended)
     }
 
+    @Test fun finalVoiceInputPreviewsOnTheCardBeforeTheCompletedTurnIsPublished() = runTest {
+        val s = start()
+        s.emit(LiveEvent.Transcript(true, "First   question", replace = true))
+        runCurrent()
+        assertEquals("First question", s.cards.last().first.wholeSecondary)
+        assertTrue((s.live.page().body as PageBody.Conversation).messages.isEmpty())
+        s.emit(LiveEvent.Transcript(false, "First answer"))
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        assertEquals("First answer", s.cards.last().first.wholeSecondary)
+        s.live.stop()
+    }
+
+    @Test fun typedLiveQuestionAppearsImmediatelyAndIsRecordedOnce() = runTest {
+        val s = start()
+        assertFalse(s.live.ask("  "))
+        assertTrue(s.live.ask("  When?  "))
+        assertEquals("When?", s.choice)
+        assertEquals("When?", s.cards.last().first.wholeSecondary)
+        assertFalse(s.live.ask("Another?"))
+        s.emit(LiveEvent.Transcript(false, "Tomorrow."))
+        runCurrent()
+        assertEquals("When?", s.cards.last().first.wholeSecondary)
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        assertEquals("Tomorrow.", s.cards.last().first.wholeSecondary)
+        assertEquals(listOf("When?", "Tomorrow."), (s.live.page().body as PageBody.Conversation).messages.map { it.text })
+        assertEquals(listOf("When?", "Tomorrow."), s.history.threads().single().messages.map { it.text })
+        s.live.stop()
+        assertFalse(s.live.ask("After end"))
+    }
+
     @Test fun delayedTranscriptionIsMatchedByItemId() = runTest {
         val s = start()
         s.emit(LiveEvent.InputItem("first"))

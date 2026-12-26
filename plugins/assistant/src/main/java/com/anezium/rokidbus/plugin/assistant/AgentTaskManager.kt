@@ -8,6 +8,7 @@ import com.anezium.rokidbus.client.plugin.NexusActivityCommandResult
 import com.anezium.rokidbus.client.plugin.NexusNotice
 import com.anezium.rokidbus.client.plugin.NexusNoticeAction
 import com.anezium.rokidbus.client.plugin.NexusNoticeCloseReason
+import com.anezium.rokidbus.client.plugin.NexusPageDestination
 import com.anezium.rokidbus.client.plugin.NexusSdkResult
 import com.anezium.rokidbus.shared.ActivitySurfaceContract
 import com.anezium.rokidbus.shared.NoticeSurfaceContract
@@ -618,6 +619,7 @@ internal class AgentTaskManager(
             return NexusNotice(
                 title = title,
                 body = body,
+                destination = NexusPageDestination(AssistantPages.TASK + task.id),
                 footer = if (moreReady > 0) "+$moreReady more · ask Assistant" else "tap Read or Later",
                 actions = listOf(
                     NexusNoticeAction(
@@ -648,6 +650,7 @@ internal class AgentTaskManager(
             return if (lines.size > 1) {
                 NexusNotice(
                     title = title,
+                    transient = true,
                     lines = lines,
                     footer = "swipe · back to close",
                     eventKey = "agent-read-${task.id}".take(MAX_NOTICE_EVENT_KEY_CHARS),
@@ -655,6 +658,7 @@ internal class AgentTaskManager(
             } else {
                 NexusNotice(
                     title = title,
+                    transient = true,
                     body = lines.firstOrNull() ?: task.hudNoticeBody(),
                     footer = "back to close",
                     eventKey = "agent-read-${task.id}".take(MAX_NOTICE_EVENT_KEY_CHARS),
