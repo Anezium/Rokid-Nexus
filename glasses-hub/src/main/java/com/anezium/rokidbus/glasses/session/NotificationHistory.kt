@@ -190,7 +190,7 @@ internal data class NotificationHistory(
     fun generic(entry: HistoryEntry): NoticePreview {
         val notice = entry.notice
         val destination = notice.destination
-        val secondary = if (destination != null && notice.title != null) {
+        val secondary = if (destination != null && !notice.title.isNullOrBlank()) {
             notice.body?.takeIf(String::isNotBlank) ?: notice.lines.joinToString(" ").takeIf(String::isNotBlank)
         } else null
         return NoticePreview(
@@ -199,7 +199,7 @@ internal data class NotificationHistory(
             sourceLabel = notice.sourceLabel.ifBlank { null },
             atWallMs = notice.atWallMs,
             paramsJson = if (destination != null) destination.paramsJson else entryParams(entry.id).takeIf { notice.pageId == RootStops.NOTICE_PAGE_ID },
-            card = NoticeCard(NoticeCardKind.GENERIC, entry.id, notice.ownerPluginId.ifBlank { null }, entry.state, secondary = secondary),
+            card = NoticeCard(NoticeCardKind.GENERIC, entry.id, notice.ownerPluginId.ifBlank { null }, entry.state, secondary = secondary?.takeUnless { it == notice.text }),
             icon = notice.icon,
         )
     }

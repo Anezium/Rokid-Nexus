@@ -156,7 +156,12 @@ internal class SessionScreenView(
         headerLine.visibility = if (screen.header == null || chromeless) View.GONE else View.VISIBLE
         headerTitle.text = title.orEmpty()
         headerTrail.text = screen.header?.trail.orEmpty()
-        (headerTitle.layoutParams as LinearLayout.LayoutParams).rightMargin = if (headerTrail.text.isEmpty()) 0 else 12
+        val titleParams = headerTitle.layoutParams as LinearLayout.LayoutParams
+        val margin = if (headerTrail.text.isEmpty()) 0 else 12
+        if (titleParams.rightMargin != margin) {
+            titleParams.rightMargin = margin
+            headerTitle.layoutParams = titleParams
+        }
         headerIcon.visibility = if (bindIcon(headerIcon, screen.header?.icon, IconTone.BRIGHT)) View.VISIBLE else View.GONE
         if (title != shownTitle) {
             viewport.resetOffset()

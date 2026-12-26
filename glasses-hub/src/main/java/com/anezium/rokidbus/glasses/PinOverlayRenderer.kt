@@ -115,7 +115,7 @@ object PinOverlayRenderer {
     }
 
     private fun compact(pin: NexusPinSurface) = HudTopBand.compactHeaderPin(
-        pin.content.position, PinController.visionActive, pin.content.lines.isNotEmpty(),
+        pin.content.position, PinController.visionActive,
     )
 
     private fun yieldToBand() {
@@ -305,7 +305,7 @@ object PinOverlayRenderer {
                 title.maxWidth = PageStyle.WIDTH_PX / 2
                 title.setCompoundDrawables(dot, null, null, null)
                 title.compoundDrawablePadding = 7
-                title.text = content?.title
+                title.text = content?.title?.takeIf(String::isNotBlank) ?: content?.lines?.firstOrNull()?.text
                 title.visibility = View.VISIBLE
                 subtitle.visibility = View.GONE
                 lines.forEach { it.visibility = View.GONE }

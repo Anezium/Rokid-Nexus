@@ -1554,7 +1554,7 @@ internal class SessionReducer(
     private fun openNoticeStop(model: SessionModel, state: SessionState.Root, stop: RootStop, nowMs: Long): SessionTransition {
         val card = stop.notice
         val entryId = card?.entryId
-        if (model.linkLost && entryId != null && stop.pageId != RootStops.NOTICE_PAGE_ID) {
+        if (entryId != null && (model.linkLost || model.history.entry(entryId)?.state == HistoryState.WITHDRAWN)) {
             return openFrame(model, state, emptyList(), RootStops.NOTICE_PAGE_ID, NotificationHistory.entryParams(entryId), nowMs)
         }
         val seen = if (entryId != null && !model.linkLost) model.copy(history = model.history.markSeen(entryId)) else model
@@ -1564,7 +1564,7 @@ internal class SessionReducer(
     /** A Notifications row opens its entry as the notification stop would, and marks it seen. */
     private fun openEntry(model: SessionModel, root: SessionState.Root, below: List<Frame>, entryId: String, nowMs: Long): SessionTransition {
         val entry = model.history.entry(entryId) ?: return keep(model)
-        val destination = entry.notice.destination?.takeIf { !model.linkLost }
+        val destination = entry.notice.destination?.takeIf { !model.linkLost && entry.state != HistoryState.WITHDRAWN }
         val seen = if (model.linkLost) model else model.copy(history = model.history.markSeen(entryId))
         return if (destination != null) {
             openFrame(seen, root, below, destination.pageId, destination.paramsJson, nowMs)

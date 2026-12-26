@@ -52,8 +52,8 @@ internal object HudTopBand {
             listeners.forEach { it() }
         }
 
-    fun compactHeaderPin(corner: PinSurfacePosition, visionActive: Boolean, hasLines: Boolean): Boolean =
-        launcherShown && !noticeShown && !flareShown && !hasLines &&
+    fun compactHeaderPin(corner: PinSurfacePosition, visionActive: Boolean): Boolean =
+        launcherShown && !noticeShown && !flareShown &&
             (corner == PinSurfacePosition.TOP_RIGHT || visionActive)
 
     /**

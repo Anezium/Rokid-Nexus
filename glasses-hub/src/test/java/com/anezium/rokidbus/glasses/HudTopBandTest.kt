@@ -18,6 +18,7 @@ import com.anezium.rokidbus.shared.ActivitySurfaceContent
 import com.anezium.rokidbus.shared.NoticeSurfaceContent
 import com.anezium.rokidbus.shared.PageSurfaceContract
 import com.anezium.rokidbus.shared.PinSurfaceContent
+import com.anezium.rokidbus.shared.PinSurfaceLine
 import com.anezium.rokidbus.shared.PinSurfacePosition
 import java.time.Duration
 import org.junit.After
@@ -59,7 +60,12 @@ class HudTopBandTest {
             assertEquals(7, title.compoundDrawablePadding)
             assertTrue(HudTopBand.headerPinWidthPx > 0)
             assertEquals(pinView().measuredWidth, HudTopBand.headerPinWidthPx)
-            assertFalse(HudTopBand.compactHeaderPin(PinSurfacePosition.TOP_RIGHT, false, true))
+            pin("Timer", listOf(PinSurfaceLine("5 minutes")))
+            assertEquals("Timer", title.text)
+            assertEquals(54, layout().height)
+            pin("", listOf(PinSurfaceLine("Remaining")))
+            assertEquals("Remaining", title.text)
+            assertEquals(pinView().measuredWidth, HudTopBand.headerPinWidthPx)
             notice("Hello")
             assertEquals(0, HudTopBand.headerPinWidthPx)
             assertEquals(View.INVISIBLE, pinView().visibility)
@@ -286,10 +292,10 @@ class HudTopBandTest {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-    private fun pin(title: String?) = call(
+    private fun pin(title: String?, lines: List<PinSurfaceLine> = emptyList()) = call(
         PinOverlayRenderer, "render", NexusPinSurface::class.java,
         title?.let {
-            NexusPinSurface("pin", 1, PinSurfaceContent(it, emptyList(), PinSurfacePosition.TOP_RIGHT, null), null)
+            NexusPinSurface("pin", 1, PinSurfaceContent(it, lines, PinSurfacePosition.TOP_RIGHT, null), null)
         },
     )
 
