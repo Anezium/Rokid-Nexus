@@ -55,6 +55,38 @@ class AssistantConversationThreadingTest {
     }
 
     @Test
+    fun explicitThreadBypassesRecencyAndIdleWindowAndNewIdsNeverReplayTheActiveThread() {
+        val store = AssistantThreadStore(temporaryFolder.root)
+        val threading = AssistantConversationThreading(store)
+        var changes = 0
+        val unsubscribe = AssistantThreadStore(temporaryFolder.root).addListener { changes++ }
+        val older = store.appendTurn(null, "Old", "First", false)
+        val active = store.appendTurn(null, "New", "Second", false)
+        val selected = threading.selectedThread(older, 0)!!
+        assertEquals(older, selected.id)
+        assertTrue(liveInstructions("", selected.messages).contains("First"))
+        assertTrue(!liveInstructions("", selected.messages).contains("Second"))
+        val turn = threading.prepare(true, 0, older)
+        assertEquals(older, turn.threadId)
+        assertEquals(listOf("Old", "First"), turn.history.map { it.content })
+        threading.recordCompletedTurn(turn, "Again", "Third", false)
+        assertEquals(4, store.thread(older)?.messages?.size)
+        assertEquals(2, store.thread(active)?.messages?.size)
+        val newId = store.newThreadId()
+        assertEquals(null, threading.selectedThread(newId, 10))
+        val fresh = threading.prepare(true, 10, newId)
+        assertEquals(newId, fresh.threadId)
+        assertTrue(fresh.history.isEmpty())
+        val disabled = threading.prepare(false, 10, older)
+        assertTrue(disabled.history.isEmpty())
+        threading.recordCompletedTurn(disabled, "Private", "Never store", false)
+        store.deleteThread(older)
+        unsubscribe()
+        store.deleteAll()
+        assertEquals(4, changes)
+    }
+
+    @Test
     fun failedTurnRecordsNothing() {
         val store = AssistantThreadStore(temporaryFolder.root) { 1_000L }
         val threading = AssistantConversationThreading(store)
