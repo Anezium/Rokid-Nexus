@@ -436,7 +436,8 @@ internal class AssistantLiveController(
         host.publish(status)
     }
 
-    fun page(floor: Long = 0): NexusPage.Content = hud.page(status.takeIf { running }, floor, host.interactive())
+    fun page(floor: Long = 0, pageId: String = LIVE_PAGE, goLive: Boolean = false): NexusPage.Content =
+        hud.page(status.takeIf { running }, floor, pageId == LIVE_PAGE && !goLive && host.interactive())
 
     fun stop(error: String? = null) {
         if (!running) return

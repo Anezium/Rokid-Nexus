@@ -175,6 +175,10 @@ class AssistantLiveControllerTest {
         assertEquals("answer", s.notices.single().body)
         val page = s.live.page(10)
         assertTrue(page.revision > 10)
+        for (controls in listOf(s.live.page(pageId = ASSISTANT_MAIN_PAGE), s.live.page(goLive = true))) {
+            assertEquals(listOf("Mute", "Vision off", "End"), controls.actions.map { it.label })
+            assertTrue((controls.body as PageBody.Document).segments.last().text.contains("answer"))
+        }
         assertEquals(listOf("question", "answer"), (page.body as PageBody.Conversation).messages.map { it.text })
         assertEquals(listOf("Mute", "Vision off", "End"), s.cards.last().first.actions.map { it.label })
         val thread = s.history.threads().single()

@@ -4,6 +4,7 @@ import com.anezium.rokidbus.client.plugin.NexusAudioCallbacks
 import com.anezium.rokidbus.client.plugin.NexusAudioFormat
 import com.anezium.rokidbus.client.plugin.NexusAudioStopReason
 import com.anezium.rokidbus.client.plugin.NexusPage
+import com.anezium.rokidbus.client.plugin.NexusPageRequestReason
 import com.anezium.rokidbus.client.plugin.NexusPin
 import com.anezium.rokidbus.client.plugin.NexusSdkResult
 import com.anezium.rokidbus.shared.PageBody
@@ -21,7 +22,7 @@ class AssistantLiveLifecycleTest {
         }
         val hud = LiveHud()
         val status = LiveStatus(LiveState.LISTENING, LiveRoute.NO_PRIVATE_OUTPUT, 0, true)
-        publisher.open("lease")
+        publisher.open("lease", NexusPageRequestReason.OPEN, 1, 0, LIVE_PAGE)
         repeat(2) {
             publisher.visibility(true) { hud.page(status) }
             publisher.visibility(false) { error("covered") }
@@ -36,6 +37,46 @@ class AssistantLiveLifecycleTest {
         assertEquals("Live ended", (pages.last().body as PageBody.Conversation).caption)
         publisher.close()
         assertNull(publisher.request)
+    }
+
+    @Test fun refreshPreservesOnlyTheSameVisibleFrameAndPublishesTheFinalRevision() {
+        val sent = mutableListOf<String>()
+        val publisher = LivePagePublisher<String> { request, _ -> sent.add(request) }
+        val hud = LiveHud()
+        val open = NexusPageRequestReason.OPEN
+        val refresh = NexusPageRequestReason.REFRESH
+        publisher.open("a", open, 1, 0, LIVE_PAGE)
+        publisher.visibility(true) { null }
+        publisher.open("b", refresh, 1, 0, LIVE_PAGE)
+        publisher.publish(hud.page(LiveStatus(LiveState.SPEAKING, LiveRoute.GLASSES_HALF_DUPLEX, 0, true)))
+        publisher.end(hud.page(null))
+        assertEquals(listOf("b", "b"), sent)
+        publisher.close()
+        var called = false
+        publisher.visibility(true) { called = true; null }
+        assertTrue(called)
+        publisher.open("c", open, 1, 0, LIVE_PAGE)
+        publisher.visibility(true) { null }
+        publisher.open("d", refresh, 1, 0, ASSISTANT_MAIN_PAGE)
+        assertFalse(publisher.livePageVisible)
+        publisher.visibility(true) { null }
+        publisher.open("e", refresh, 1, 1, ASSISTANT_MAIN_PAGE)
+        assertFalse(publisher.livePageVisible)
+        publisher.visibility(true) { null }
+        publisher.open("f", refresh, 2, 1, ASSISTANT_MAIN_PAGE)
+        assertFalse(publisher.livePageVisible)
+    }
+
+    @Test fun endingAfterDetachedReopenHidesTheReacquiredSurfaceBeforeSessionCleanup() {
+        val events = mutableListOf<String>()
+        fun end(open: Boolean, surface: String?) = endLiveSession(open, surface,
+            { events.add("reacquire"); "main" }, { events.add("hide $it") }, { events.add("closed") })
+        end(true, null)
+        assertEquals(listOf("reacquire", "hide main", "closed"), events)
+        events.clear()
+        end(true, "existing")
+        end(false, null)
+        assertEquals(listOf("hide existing", "closed", "closed"), events)
     }
 
     private class Owner : NexusAudioCallbacks {

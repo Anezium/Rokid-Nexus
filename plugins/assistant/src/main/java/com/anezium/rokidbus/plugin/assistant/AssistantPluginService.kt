@@ -72,6 +72,18 @@ import java.time.ZonedDateTime
 import java.util.UUID
 import kotlin.coroutines.resume
 
+// A delivered open can reacquire foreground ownership after the audio lease detached our surface.
+internal inline fun <T : Any> endLiveSession(
+    open: Boolean,
+    surface: T?,
+    reacquire: () -> T?,
+    hide: (T) -> Unit,
+    closed: () -> Unit,
+) {
+    if (open) (surface ?: reacquire())?.let(hide)
+    closed()
+}
+
 class AssistantPluginService : NexusPluginService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val authStore by lazy { CodexAuthStore(applicationContext) }
@@ -572,7 +584,7 @@ class AssistantPluginService : NexusPluginService() {
             if (!livePage.livePageVisible || livePublish?.isActive == true) return
             livePublish = serviceScope.launch {
                 delay(500)
-                if (livePage.request === request && live === controller) livePage.publish(controller.page())
+                if (livePage.request === request && live === controller) livePage.publish(controller.page(pageId = request.pageId))
             }
         }
 
@@ -631,20 +643,22 @@ class AssistantPluginService : NexusPluginService() {
             live = null
             liveStatus.value = null
             livePublish?.cancel()
-            livePage.end(controller.page())
+            livePage.end(controller.page(pageId = livePage.request?.pageId ?: LIVE_PAGE))
             nexusClient?.hideNotice()
             if (started) nexusClient?.endActivity()
             if (error != null) notice(NexusNotice(title = "Live ended", body = error))
             lease?.let(microphoneLease::stop)
-            if (isNexusSessionOpen) surface?.hide()
-            workspace?.detach(owner)
-            skillGateway.closeSession(session)
-            if (!agentHold) {
-                releaseNexusOngoingWork()
-                if (isNexusSessionOpen) stopNexusSessionForeground()
+            endLiveSession(isNexusSessionOpen, surface, { nexusSurfaceSession(SURFACE_ID) }, { it.hide() }) {
+                surface = null
+                workspace?.detach(owner)
+                skillGateway.closeSession(session)
+                if (!agentHold) {
+                    releaseNexusOngoingWork()
+                    if (isNexusSessionOpen) stopNexusSessionForeground()
+                }
+                agentTaskManager.restoreActivity()
+                agentTaskManager.onSessionClosed()
             }
-            agentTaskManager.restoreActivity()
-            if (!isNexusSessionOpen) agentTaskManager.onSessionClosed()
         }
     }
 
@@ -660,8 +674,8 @@ class AssistantPluginService : NexusPluginService() {
     override fun onNexusPageRequest(request: NexusPageRequest): NexusPage {
         if (request.pageId != LIVE_PAGE && request.pageId != ASSISTANT_MAIN_PAGE) return NexusPage.Unavailable
         livePublish?.cancel()
-        livePage.open(request)
-        return live?.page(request.minimumRevision ?: 0) ?: assistantEntryPage(request.minimumRevision ?: 0,
+        livePage.open(request, request.reason, request.sessionGeneration, request.frameIndex, request.pageId)
+        return live?.page(request.minimumRevision ?: 0, request.pageId) ?: assistantEntryPage(request.minimumRevision ?: 0,
             authStore.voiceMode, !authStore.liveKey().isNullOrBlank())
     }
 
@@ -673,14 +687,15 @@ class AssistantPluginService : NexusPluginService() {
         if (action.actionId == "go-live") {
             if (!startLive()) return NexusPageResult.rejected()
         } else if (live?.command(action.actionId) != true) return NexusPageResult.rejected()
-        return NexusPageResult.done(replacement = live?.page(action.revision))
+        return NexusPageResult.done(replacement = live?.page(action.revision, request.pageId,
+            goLive = action.actionId == "go-live"))
     }
 
     override fun onNexusPageVisibility(visibility: NexusPageVisibility) {
         val request = livePage.request ?: return
         if (visibility.sessionGeneration != request.sessionGeneration || visibility.frameIndex != request.frameIndex) return
         if (!visibility.visible) livePublish?.cancel()
-        livePage.visibility(visibility.visible) { live?.page() }
+        livePage.visibility(visibility.visible) { live?.page(pageId = request.pageId) }
     }
 
     override fun onNexusPageClosed(closed: NexusPageClosed) {

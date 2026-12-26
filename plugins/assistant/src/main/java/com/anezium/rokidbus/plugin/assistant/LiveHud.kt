@@ -9,6 +9,7 @@ import com.anezium.rokidbus.client.plugin.NexusPage
 import com.anezium.rokidbus.client.plugin.NexusPageActionKind
 import com.anezium.rokidbus.client.plugin.NexusPageActionSpec
 import com.anezium.rokidbus.client.plugin.NexusPageDestination
+import com.anezium.rokidbus.client.plugin.NexusPageRequestReason
 import com.anezium.rokidbus.client.plugin.NexusPin
 import com.anezium.rokidbus.shared.ConversationMessage
 import com.anezium.rokidbus.shared.ConversationRole
@@ -218,9 +219,13 @@ internal class LivePagePublisher<T : Any>(private val send: (T, NexusPage.Conten
     private var endedPage: NexusPage.Content? = null
     private var ended = false
 
-    fun open(value: T) {
+    private var frame: Triple<Long, Int, String>? = null
+
+    fun open(value: T, reason: NexusPageRequestReason, sessionGeneration: Long, frameIndex: Int, pageId: String) {
+        val next = Triple(sessionGeneration, frameIndex, pageId)
+        if (reason != NexusPageRequestReason.REFRESH || next != frame) livePageVisible = false
+        frame = next
         request = value
-        livePageVisible = false
         endedPage = null
         ended = false
     }
@@ -249,6 +254,8 @@ internal class LivePagePublisher<T : Any>(private val send: (T, NexusPage.Conten
 
     fun close() {
         request = null
+        frame = null
+        ended = false
         livePageVisible = false
         endedPage = null
     }
