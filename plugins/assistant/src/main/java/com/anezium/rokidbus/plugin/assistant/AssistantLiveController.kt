@@ -175,7 +175,10 @@ internal class AssistantLiveController(
 
     fun microphoneFrame(pcm: ByteArray) {
         if (state != LiveState.LISTENING && state != LiveState.SPEAKING) return
-        if (unworn == null && pcm.size % 2 == 0 && output.microphoneAllowed()) transport.audio(pcm)
+        if (unworn == null && pcm.size % 2 == 0 && output.microphoneAllowed()) {
+            LiveAudioDebugTap.onInput(pcm)
+            transport.audio(pcm)
+        }
     }
 
     fun link(bits: Int) {

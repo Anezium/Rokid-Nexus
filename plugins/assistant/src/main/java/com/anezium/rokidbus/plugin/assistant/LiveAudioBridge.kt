@@ -303,6 +303,7 @@ internal class LiveAudioBridge(
             val packet = queue.firstOrNull() ?: return 20
             val count = current.write(packet, offset, minOf(960, packet.size - offset))
             check(count >= 0)
+            if (count > 0) LiveAudioDebugTap.onOutput(packet, offset, count)
             queuedBytes -= count
             offset += count
             if (offset == packet.size) {
