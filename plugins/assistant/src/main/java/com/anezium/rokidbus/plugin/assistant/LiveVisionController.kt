@@ -7,6 +7,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -35,6 +37,7 @@ internal class LiveVisionController(
     private var timer: Job? = null
     private var camera: Job? = null
     private var single = false
+    private var lastPinAt: Long? = null
 
     fun start(): Boolean {
         if (!allowed() || single) return false
@@ -69,24 +72,38 @@ internal class LiveVisionController(
         return true
     }
 
-    private fun indicate(left: Int) =
-        pin(NexusPin("CAM", listOf("Live vision · ${liveCountdown(left)}"), ttlMs = 5_000L))
+    private fun indicate(left: Int): Boolean {
+        // The hub rejects a second show inside 500 ms, even after an explicit hide.
+        val time = now()
+        if (lastPinAt?.let { time - it < 500 } == true) return false
+        if (!pin(NexusPin("CAM", listOf("Live vision · ${liveCountdown(left)}"), ttlMs = 5_000L))) return false
+        lastPinAt = time
+        return true
+    }
 
     suspend fun photo(): Boolean {
         if (!allowed() || seconds > 0 || single || !indicate(4)) return false
         single = true
         deadline = now() + 4000
-        return try {
-            withTimeoutOrNull(4000) { frame() } == true
-        } finally {
-            if (single) {
-                single = false
-                pin(null)
+        return coroutineScope {
+            val request = async { withTimeoutOrNull(4000) { frame() } == true }
+            camera = request
+            try {
+                request.await()
+            } catch (cancelled: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                false
+            } finally {
+                if (camera === request && single) {
+                    single = false
+                    pin(null)
+                }
             }
         }
     }
 
     private suspend fun frame(): Boolean {
+        if (now() - (lastPinAt ?: return false) >= 5000) return false
         val jpeg = try {
             withTimeoutOrNull(8000) { capture() }
         } catch (cancelled: CancellationException) {
@@ -96,6 +113,7 @@ internal class LiveVisionController(
         }
         currentCoroutineContext().ensureActive()
         if (jpeg == null || jpeg.size !in 1..LIVE_MAX_JPEG_BYTES || now() >= deadline || !allowed()) return false
+        if (now() - (lastPinAt ?: return false) >= 5000) return false
         send(jpeg)
         return true
     }

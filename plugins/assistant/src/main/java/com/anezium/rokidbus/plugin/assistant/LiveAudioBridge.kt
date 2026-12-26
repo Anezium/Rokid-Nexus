@@ -35,9 +35,11 @@ internal object LiveAudioRoutePolicy {
 
 internal class LiveEchoGate {
     private var blockedUntil = 0L
+    private var wasPlaying = false
     fun allow(route: LiveRoute, playing: Boolean, now: Long): Boolean {
         if (route != LiveRoute.GLASSES_HALF_DUPLEX) return true
-        if (playing) blockedUntil = now + 250
+        if (playing || wasPlaying) blockedUntil = now + 250
+        wasPlaying = playing
         return !playing && now >= blockedUntil
     }
 }
@@ -60,6 +62,7 @@ internal class LiveAudioBridge(context: Context, private val changed: () -> Unit
     private var track: AudioTrack? = null
     private var deviceId = -1
     private var written = 0L
+    private var writing: Long? = null
     private var epoch = 0L
     @Volatile private var closed = false
     @Volatile override var route = LiveRoute.NO_PRIVATE_OUTPUT
@@ -76,8 +79,11 @@ internal class LiveAudioBridge(context: Context, private val changed: () -> Unit
     private val writer = Thread({
         try {
             while (!closed) {
-                val packet = synchronized(this) { queue.poll()?.let { epoch to it } }
-                if (packet == null) Thread.sleep(8) else write(packet.first, packet.second)
+                val packet = synchronized(this) { queue.poll()?.let { writing = epoch; epoch to it } }
+                if (packet == null) Thread.sleep(8) else {
+                    write(packet.first, packet.second)
+                    synchronized(this) { writing = null }
+                }
             }
         } catch (_: InterruptedException) {
             // Closed.
@@ -116,7 +122,8 @@ internal class LiveAudioBridge(context: Context, private val changed: () -> Unit
             stream.addOnRoutingChangedListener(routing, handler)
             stream.play()
             // Establish the actual route with silence before admitting any speech.
-            stream.write(ByteArray(960), 0, 960, AudioTrack.WRITE_NON_BLOCKING)
+            val silence = ByteArray(stream.bufferSizeInFrames * 2)
+            written = stream.write(silence, 0, silence.size, AudioTrack.WRITE_NON_BLOCKING).coerceAtLeast(0) / 2L
             if (!verified()) return disable()
             route = best.second
             handler.post(changed)
@@ -149,7 +156,7 @@ internal class LiveAudioBridge(context: Context, private val changed: () -> Unit
     @Synchronized
     override fun microphoneAllowed(): Boolean {
         val head = track?.playbackHeadPosition?.toLong()?.and(0xffffffffL) ?: 0L
-        return gate.allow(route, queue.isNotEmpty() || written > head, SystemClock.elapsedRealtime())
+        return gate.allow(route, writing == epoch || queue.isNotEmpty() || written > head, SystemClock.elapsedRealtime())
     }
 
     @Synchronized

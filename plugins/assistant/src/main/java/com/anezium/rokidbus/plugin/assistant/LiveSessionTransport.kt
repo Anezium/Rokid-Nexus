@@ -32,7 +32,13 @@ internal sealed interface LiveEvent {
     data object Done : LiveEvent
     data object Failed : LiveEvent
     class Audio(val pcm: ByteArray) : LiveEvent
-    class Transcript(val user: Boolean, val text: String, val replace: Boolean = false) : LiveEvent
+    class InputItem(val id: String) : LiveEvent
+    class Transcript(
+        val user: Boolean,
+        val text: String,
+        val replace: Boolean = false,
+        val itemId: String? = null,
+    ) : LiveEvent
     class Calls(val calls: List<AssistantToolCall>) : LiveEvent
     class Cancel(val ids: Set<String>) : LiveEvent
 }
@@ -43,6 +49,7 @@ internal interface LiveSessionTransport {
     fun image(jpeg: ByteArray)
     fun choice(text: String)
     fun results(outputs: List<Pair<AssistantToolCall, JSONObject>>)
+    fun duplex(full: Boolean) = Unit
     fun interrupt()
     fun close()
 }
@@ -106,7 +113,10 @@ internal abstract class JsonLiveTransport(private val client: LiveWebSocketClien
                 try {
                     require(text.length <= 2_000_000)
                     val frame = JSONObject(text)
-                    if (frame.has("error")) failed() else receive(frame)
+                    if (frame.has("error")) {
+                        // Server VAD can finish cancelling while our mute is in flight.
+                        if (frame.optJSONObject("error")?.optString("code") != "response_cancel_not_active") failed()
+                    } else receive(frame)
                 } catch (_: Exception) {
                     failed()
                 }

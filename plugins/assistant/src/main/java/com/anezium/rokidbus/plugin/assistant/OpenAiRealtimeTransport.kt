@@ -7,6 +7,7 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
     private val resampler = LivePcmResampler()
     private val calls = mutableListOf<AssistantToolCall>()
     private var responding = false
+    private var fullDuplex = false
     private var interrupted = false
 
     override fun url(config: LiveConfig) =
@@ -15,6 +16,7 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
 
     // GA nests formats and VAD under audio. Audio output includes a transcript.
     override fun setup(config: LiveConfig): JSONObject {
+        fullDuplex = config.fullDuplex
         val pcm = liveJson("type" to "audio/pcm", "rate" to 24000)
         val input = liveJson(
             "format" to pcm,
@@ -27,6 +29,15 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
             "audio" to liveJson("input" to input, "output" to liveJson("format" to pcm)),
             "tools" to config.tools,
         ))
+    }
+
+    @Synchronized
+    override fun duplex(full: Boolean) {
+        if (fullDuplex == full) return
+        fullDuplex = full
+        val vad = liveJson("type" to "server_vad", "interrupt_response" to full)
+        val audio = liveJson("input" to liveJson("turn_detection" to vad))
+        send(liveJson("type" to "session.update", "session" to liveJson("type" to "realtime", "audio" to audio)))
     }
 
     override fun audio(pcm: ByteArray) {
@@ -66,16 +77,19 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
                 interrupted = false
             }
             "input_audio_buffer.speech_started" -> {
+                if (responding && !fullDuplex) interrupt()
                 interrupted = responding
                 emit(LiveEvent.Interrupted)
             }
+            "input_audio_buffer.committed" -> emit(LiveEvent.InputItem(frame.getString("item_id")))
             "response.audio.delta", "response.output_audio.delta" -> if (!interrupted) play(frame.getString("delta"))
             "response.audio_transcript.delta", "response.output_audio_transcript.delta" ->
                 if (!interrupted) emit(LiveEvent.Transcript(false, frame.getString("delta")))
             "response.audio_transcript.done", "response.output_audio_transcript.done" ->
                 if (!interrupted) emit(LiveEvent.Transcript(false, frame.getString("transcript"), replace = true))
             "conversation.item.input_audio_transcription.completed" ->
-                emit(LiveEvent.Transcript(true, frame.getString("transcript"), replace = true))
+                emit(LiveEvent.Transcript(true, frame.getString("transcript"), replace = true,
+                    itemId = frame.optString("item_id").ifBlank { null }))
             "response.function_call_arguments.done" -> if (!interrupted) {
                 require(calls.size < 32)
                 calls += AssistantToolCall(frame.getString("call_id"), frame.getString("name"), frame.getString("arguments"))
@@ -85,7 +99,8 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
                 val status = frame.optJSONObject("response")?.optString("status", "completed") ?: "completed"
                 when {
                     status == "failed" -> emit(LiveEvent.Failed)
-                    interrupted || status != "completed" -> emit(LiveEvent.Interrupted)
+                    interrupted -> Unit
+                    status != "completed" -> emit(LiveEvent.Interrupted)
                     calls.isNotEmpty() -> emit(LiveEvent.Calls(calls.toList()))
                     else -> emit(LiveEvent.Done)
                 }

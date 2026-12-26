@@ -2,6 +2,7 @@ package com.anezium.rokidbus.plugin.assistant
 
 import com.anezium.rokidbus.client.plugin.NexusPin
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -35,6 +36,22 @@ class LiveVisionControllerTest {
         assertEquals((30 downTo 0).toList(), ticks)
         assertNull(pin)
         assertEquals(60, liveDuration(0))
+    }
+
+    @Test fun stoppingSinglePhotoCancelsPendingCapture() = runTest {
+        var cancelled = false
+        var cue: NexusPin? = null
+        val camera = LiveVisionController(this, { testScheduler.currentTime }, { true }, { 60 }, { cue = it; true },
+            { try { delay(3000); byteArrayOf(1) } finally { cancelled = true } },
+            { error("must not send a cancelled image") }, {})
+        val pending = async { camera.photo() }
+        runCurrent()
+        camera.stop()
+        runCurrent()
+        assertTrue(cancelled)
+        assertFalse(pending.await())
+        assertNull(cue)
+        assertFalse(camera.start())
     }
 
     @Test fun noCueNoCamera() = runTest {
