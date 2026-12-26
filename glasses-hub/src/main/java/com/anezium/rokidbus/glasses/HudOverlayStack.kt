@@ -17,6 +17,13 @@ package com.anezium.rokidbus.glasses
  * order it renders: ambient first, most interruptive last.
  */
 internal object HudOverlayStack {
+    /** The ambient layers, bottom first. */
+    enum class Layer(val ensureOnTop: () -> Unit) {
+        PIN(PinOverlayRenderer::ensureOnTop),
+        ACTIVITY(ActivityOverlayRenderer::ensureOnTop),
+        NOTICE(NoticeOverlayRenderer::ensureOnTop),
+        POINTER(RemotePointerOverlayRenderer::ensureOnTop),
+    }
 
     /**
      * Re-assert the ambient layers above a window that was just added.
@@ -25,10 +32,11 @@ internal object HudOverlayStack {
      * renderer no-ops when it has nothing on screen, so calling it
      * unconditionally is correct and cheap.
      */
-    fun reassert() {
-        PinOverlayRenderer.ensureOnTop()
-        ActivityOverlayRenderer.ensureOnTop()
-        NoticeOverlayRenderer.ensureOnTop()
-        RemotePointerOverlayRenderer.ensureOnTop()
-    }
+    fun reassert() = Layer.entries.forEach { it.ensureOnTop() }
+
+    /**
+     * Re-assert only what belongs over [layer], whose own window was just added. An ambient window
+     * comes and goes with its content, so it lands over layers that were already up.
+     */
+    fun raiseAbove(layer: Layer) = Layer.entries.filter { it > layer }.forEach { it.ensureOnTop() }
 }

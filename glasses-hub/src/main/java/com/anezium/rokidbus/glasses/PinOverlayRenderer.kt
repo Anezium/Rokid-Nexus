@@ -29,6 +29,7 @@ object PinOverlayRenderer {
     private var params: WindowManager.LayoutParams? = null
     private var unsubscribe: (() -> Unit)? = null
     private var insetUnsubscribe: (() -> Unit)? = null
+    private var bandUnsubscribe: (() -> Unit)? = null
     private var position: PinSurfacePosition? = null
     private var hudTopInsetDp = 0
 
@@ -37,6 +38,8 @@ object PinOverlayRenderer {
         windowManager = service.getSystemService(WindowManager::class.java)
         insetUnsubscribe?.invoke()
         insetUnsubscribe = HudTopInset.observe(service, ::applyHudTopInset)
+        bandUnsubscribe?.invoke()
+        bandUnsubscribe = HudTopBand.observe(::yieldToBand)
         unsubscribe?.invoke()
         unsubscribe = PinController.observe(::render)
     }
@@ -47,6 +50,8 @@ object PinOverlayRenderer {
         unsubscribe = null
         insetUnsubscribe?.invoke()
         insetUnsubscribe = null
+        bandUnsubscribe?.invoke()
+        bandUnsubscribe = null
         hide()
         this.service = null
         windowManager = null
@@ -85,8 +90,10 @@ object PinOverlayRenderer {
             if (runCatching { manager.addView(next, nextParams) }.isFailure) return
             root = next
             params = nextParams
+            HudOverlayStack.raiseAbove(HudOverlayStack.Layer.PIN)
         }
         currentRoot.render(pin)
+        yieldToBand()
         params?.let { layout ->
             applyPosition(layout, pin.content.position, activeService)
             runCatching { manager.updateViewLayout(currentRoot, layout) }
@@ -101,6 +108,11 @@ object PinOverlayRenderer {
             View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
         )
         return view.measuredWidth
+    }
+
+    private fun yieldToBand() {
+        val corner = position ?: return
+        root?.visibility = if (HudTopBand.pinYields(corner)) View.INVISIBLE else View.VISIBLE
     }
 
     private fun hide() {

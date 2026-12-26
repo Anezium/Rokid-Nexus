@@ -758,6 +758,11 @@ oldest start as the deterministic fallback when no non-primary candidate
 exists. With it, the collection holds eight, one per plugin, and still two
 islands; see "Interactive activities" below.
 
+A notice band or an activity flare spans the top of the display. While one is up,
+a top-corner pin and the other top-corner islands are not drawn (a guidance island
+stays); they return by themselves when it leaves, and need no new `showPin` or
+`updateActivity`.
+
 Activity islands take no input: they are passive, and native apps and surfaces
 keep every key. A tap on an island neither opens your plugin nor runs an action.
 On the new launcher the wearer may also keep your plugin's island and pin off
