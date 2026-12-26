@@ -569,7 +569,7 @@ class AssistantPluginService : NexusPluginService() {
 
         private val privacy = LivePrivacyCue(SystemClock::elapsedRealtime, { model ->
             (if (model == null) nexusClient?.hidePin() else nexusClient?.showPin(model)) == NexusSdkResult.SENT
-        }, { controller.cameraShown(it) })
+        })
 
         override fun pin(model: NexusPin?) = privacy.camera(model)
         override fun microphoneCue(active: Boolean) = privacy.microphone(active)
@@ -594,8 +594,6 @@ class AssistantPluginService : NexusPluginService() {
 
         override fun cameraAllowed() = enabled && authStore.liveVisionPolicy == LiveVisionPolicy.ON_REQUEST &&
             nexusClient?.hasCapability(PluginCapability.CAMERA) == true
-
-        override fun seconds() = authStore.liveVisionAutoOffSeconds
 
         override suspend fun capture(): ByteArray? {
             if (snapshotSession != null || !privacy.beforeCapture()) return null

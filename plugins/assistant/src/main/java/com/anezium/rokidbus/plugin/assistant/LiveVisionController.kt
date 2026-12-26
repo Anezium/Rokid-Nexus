@@ -4,157 +4,86 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.anezium.rokidbus.client.plugin.NexusPin
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 
-internal fun liveDuration(seconds: Int) = seconds.takeIf { it == 30 || it == 60 || it == 120 } ?: 60
-internal fun liveCountdown(seconds: Int) = "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
-
-/** Main-thread owner. The deadline runs independently of the snapshot callback and JPEG worker. */
+/** One photo per request, with the CAM cue up only while it is being taken. Main thread only. */
 internal class LiveVisionController(
-    private val scope: CoroutineScope,
-    private val now: () -> Long,
     private val allowed: () -> Boolean,
-    private val duration: () -> Int,
     private val pin: (NexusPin?) -> Boolean,
     private val capture: suspend () -> ByteArray?,
     private val send: (ByteArray) -> Unit,
-    private val changed: (Int) -> Unit,
+    private val changed: (Boolean) -> Unit,
 ) {
-    var seconds = 0
-        private set
-    private var deadline = 0L
-    private var timer: Job? = null
     private var camera: Job? = null
-    private var single = false
-    private var lastPinAt: Long? = null
+    val capturing get() = camera != null
 
-    private var cutoff = false
+    suspend fun photo(): Boolean = shoot() == true
 
-    fun start(wearer: Boolean = false): Boolean {
-        if (cutoff && !wearer) return false
-        if (!allowed() || single) return false
-        if (seconds > 0) return true
-        val limit = liveDuration(duration())
-        if (!indicate()) return false
-        if (wearer) cutoff = false
-        deadline = now() + limit * 1000L
-        seconds = limit
-        changed(seconds)
-        timer = scope.launch {
-            while (true) {
-                delay(1000)
-                val left = ((deadline - now() + 999) / 1000).toInt()
-                if (left <= 0) cutoff = true
-                val refresh = now() - (lastPinAt ?: 0) >= 1_000L
-                if (left <= 0 || !allowed() || (refresh && !indicate())) {
-                    stop()
-                    break
-                }
-                seconds = left
-                changed(left)
-            }
+    /** Whether the photo was sent, or null when [stop] ended the capture. */
+    suspend fun shoot(): Boolean? {
+        if (capturing || !allowed()) return false
+        if (!pin(NexusPin("CAM", ttlMs = PIN_TTL_MS))) {
+            pin(null)
+            return false
         }
-        camera = scope.launch {
-            var misses = 0
-            while (now() < deadline && allowed()) {
-                val started = now()
-                if (frame()) {
-                    misses = 0
-                    delay((4000 - (now() - started)).coerceAtLeast(200))
-                } else {
-                    if (!allowed() || now() >= deadline || !pinFresh() || ++misses >= MAX_CONTINUOUS_MISSES) {
-                        stop()
-                        break
-                    }
-                    delay(1_000)
-                }
-            }
-        }
-        return true
-    }
-
-    fun cameraShown(at: Long) {
-        lastPinAt = at
-    }
-
-    private fun pinFresh(): Boolean {
-        val shownAt = lastPinAt ?: return false
-        return now() - shownAt < (if (single) 9_000L else 5_000L)
-    }
-
-    private fun indicate(ttl: Long = 5_000L): Boolean {
-        // The hub rejects a second show inside 500 ms, even after an explicit hide.
-        val time = now()
-        if (lastPinAt?.let { time - it < LivePrivacyCue.MIN_SHOW_INTERVAL_MS } == true) return false
-        if (!pin(NexusPin("CAM", ttlMs = ttl))) return false
-        lastPinAt = maxOf(time, lastPinAt ?: time)
-        return true
-    }
-
-    suspend fun photo(): Boolean {
-        if (!allowed() || seconds > 0 || single || !indicate(9_000L)) return false
-        single = true
-        deadline = now() + 8_000L
         return coroutineScope {
-            val request = async { withTimeoutOrNull(8_000L) { frame() } == true }
+            // Lazy: on an immediate dispatcher the capture would otherwise run before it is announced.
+            val request = async(start = CoroutineStart.LAZY) {
+                withTimeoutOrNull(CAPTURE_TIMEOUT_MS) { frame() } == true
+            }
             camera = request
             try {
+                changed(true)
                 request.await()
-            } catch (cancelled: CancellationException) {
+            } catch (_: CancellationException) {
                 currentCoroutineContext().ensureActive()
-                false
+                null
             } finally {
-                if (camera === request && single) {
-                    single = false
-                    pin(null)
-                }
+                request.cancel()
+                if (camera === request) finish()
             }
         }
     }
 
-    private suspend fun frame(): Boolean {
-        if (!pinFresh()) return false
-        val timeoutMs = if (single) 8_000L else CONTINUOUS_CAPTURE_TIMEOUT_MS
-        val jpeg = try {
-            withTimeoutOrNull(timeoutMs) { capture() }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
+    private suspend fun frame(): Boolean = try {
+        val jpeg = capture()
         currentCoroutineContext().ensureActive()
-        if (jpeg == null || jpeg.size !in 1..LIVE_MAX_JPEG_BYTES || now() >= deadline || !allowed()) return false
-        if (!pinFresh()) return false
-        send(jpeg)
-        return true
+        if (jpeg == null || jpeg.size !in 1..LIVE_MAX_JPEG_BYTES || !allowed()) false
+        else {
+            send(jpeg)
+            true
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
     }
 
-    fun stop(wearer: Boolean = false) {
-        if (wearer || seconds > 0 && now() >= deadline) cutoff = true
-        deadline = 0
-        timer?.cancel()
-        camera?.cancel()
-        if (seconds == 0 && !single) return
-        single = false
-        seconds = 0
+    fun stop() {
+        val request = camera ?: return
+        request.cancel()
+        finish()
+    }
+
+    private fun finish() {
+        camera = null
         pin(null)
-        changed(0)
+        changed(false)
     }
 
     private companion object {
-        const val CONTINUOUS_CAPTURE_TIMEOUT_MS = 12_000L
-        const val MAX_CONTINUOUS_MISSES = 3
+        const val CAPTURE_TIMEOUT_MS = 8_000L
+        /** Outlives the capture, so the cue never expires under a slow one. */
+        const val PIN_TTL_MS = 9_000L
     }
 }
 

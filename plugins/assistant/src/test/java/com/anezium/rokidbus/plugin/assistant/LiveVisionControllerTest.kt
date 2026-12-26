@@ -3,7 +3,9 @@ package com.anezium.rokidbus.plugin.assistant
 import com.anezium.rokidbus.client.plugin.NexusPin
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -12,159 +14,130 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LiveVisionControllerTest {
-    @Test fun indicationPrecedesCaptureAndExpiryCancelsSlowFrame() = runTest {
-        var granted = false
+    private class Rig(var allowed: Boolean = true, val shot: suspend () -> ByteArray?) {
         var pin: NexusPin? = null
         var captures = 0
         var sent = 0
-        val ticks = mutableListOf<Int>()
-        val camera = LiveVisionController(this, { testScheduler.currentTime }, { granted }, { 30 },
-            { pin = it; true }, {
-                assertEquals("CAM", pin?.title)
-                assertTrue(pin?.lines.orEmpty().isEmpty())
-                assertEquals(5000L, pin?.ttlMs)
-                captures++
-                delay(5100)
-                byteArrayOf(1)
-            }, { sent++ }, ticks::add)
-        assertFalse(camera.start())
-        granted = true
-        assertTrue(camera.start())
-        advanceTimeBy(30000)
-        runCurrent()
-        assertEquals(6, captures)
-        assertEquals(5, sent)
-        assertEquals((30 downTo 0).toList(), ticks)
-        assertNull(pin)
-        assertEquals(60, liveDuration(0))
-        assertFalse(camera.start())
-        assertTrue(camera.start(wearer = true))
-        camera.stop()
-    }
-
-    @Test fun stoppingSinglePhotoCancelsPendingCapture() = runTest {
-        var cancelled = false
-        var cue: NexusPin? = null
-        val camera = LiveVisionController(this, { testScheduler.currentTime }, { true }, { 60 }, { cue = it; true },
-            { try { delay(3000); byteArrayOf(1) } finally { cancelled = true } },
-            { error("must not send a cancelled image") }, {})
-        val pending = async { camera.photo() }
-        runCurrent()
-        camera.stop()
-        runCurrent()
-        assertTrue(cancelled)
-        assertFalse(pending.await())
-        assertNull(cue)
-        assertFalse(camera.start())
-    }
-
-    @Test fun earlyWakeRechecksTheClockAndDelayedCameraPinMovesTheFirstRefresh() = runTest {
-        val pins = mutableListOf<Pair<Long, String?>>()
-        lateinit var camera: LiveVisionController
-        fun clock() = testScheduler.currentTime.let { if (it >= 650) it - 40 else it }
-        val cue = LivePrivacyCue(::clock, { pins.add(clock() to it?.title) }, { camera.cameraShown(it) })
-        cue.microphone(true)
-        var captures = 0
-        camera = LiveVisionController(this, ::clock, { true }, { 30 }, cue::camera, {
-            assertTrue(cue.beforeCapture())
-            assertEquals("MIC · CAM", pins.last().second)
+        val changes = mutableListOf<Boolean>()
+        val camera = LiveVisionController({ allowed }, { pin = it; true }, {
+            assertEquals("CAM", pin?.title)
+            assertEquals(9_000L, pin?.ttlMs)
             captures++
-            byteArrayOf(1)
-        }, {}, {})
-        assertTrue(camera.start())
-        advanceTimeBy(689)
-        assertEquals(0, captures)
-        advanceTimeBy(312)
-        assertEquals(1, captures)
-        assertEquals(listOf(0L to "MIC", 650L to "MIC · CAM"), pins)
-        advanceTimeBy(1000)
-        assertEquals(1960L, pins.last().first)
-        camera.stop()
+            shot()
+        }, { sent++ }, { changes += it })
+
+        fun assertIdle() {
+            assertFalse(camera.capturing)
+            assertNull(pin)
+            assertEquals(listOf(true, false), changes)
+        }
     }
 
-    @Test fun wearerCutoffSurvivesUnavailableRestartAndMuteUpdatesSingleCapture() = runTest {
-        var granted = true
-        val pins = mutableListOf<NexusPin?>()
-        val cue = LivePrivacyCue({ testScheduler.currentTime }, pins::add)
-        val camera = LiveVisionController(this, { testScheduler.currentTime }, { granted }, { 30 },
-            cue::camera, { assertTrue(cue.beforeCapture()); delay(2000); byteArrayOf(1) }, {}, {})
-        assertTrue(camera.start())
-        camera.stop(wearer = true)
-        granted = false
-        assertFalse(camera.start(wearer = true))
-        granted = true
-        advanceTimeBy(700)
-        assertFalse(camera.start())
-        cue.microphone(true)
-        val photo = async { camera.photo() }
-        advanceTimeBy(1400)
-        assertEquals("MIC · CAM", pins.last()?.title)
-        cue.microphone(false)
-        assertEquals("CAM", pins.last()?.title)
-        assertFalse(camera.start(wearer = true))
+    @Test fun onePhotoShowsItsCueOnlyWhileItIsTaken() = runTest {
+        val rig = Rig { delay(2_000); byteArrayOf(1) }
+        val photo = async { rig.camera.photo() }
+        runCurrent()
+        assertTrue(rig.camera.capturing)
+        assertEquals(listOf(true), rig.changes)
+        assertEquals("CAM", rig.pin?.title)
         assertTrue(photo.await())
-        assertFalse(camera.start())
-        assertTrue(camera.start(wearer = true))
-        camera.stop()
+        assertEquals(2_000L, testScheduler.currentTime)
+        rig.assertIdle()
+        advanceTimeBy(120_000)
+        assertEquals("nothing is captured after the first photo", 1, rig.captures)
+        assertEquals(1, rig.sent)
+        assertTrue(rig.camera.photo())
+        assertEquals(2, rig.captures)
+    }
+
+    @Test fun aSecondRequestDuringACaptureIsRejected() = runTest {
+        val rig = Rig { delay(2_000); byteArrayOf(1) }
+        val photo = async { rig.camera.photo() }
+        runCurrent()
+        assertFalse(rig.camera.photo())
+        assertTrue(rig.camera.capturing)
+        assertEquals("CAM", rig.pin?.title)
+        assertTrue(photo.await())
+        assertEquals(1, rig.captures)
+        rig.assertIdle()
+    }
+
+    @Test fun failedCapturesClearTheCue() = runTest {
+        val shots = listOf<suspend () -> ByteArray?>(
+            { null }, { ByteArray(0) }, { ByteArray(LIVE_MAX_JPEG_BYTES + 1) }, { error("camera") },
+        )
+        for (shot in shots) {
+            val rig = Rig(shot = shot)
+            assertEquals(false, rig.camera.shoot())
+            assertEquals(0, rig.sent)
+            rig.assertIdle()
+        }
+    }
+
+    @Test fun aPhotoTimesOutAfterEightSeconds() = runTest {
+        val rig = Rig { delay(8_100); byteArrayOf(1) }
+        assertEquals(false, rig.camera.shoot())
+        assertEquals(8_000L, testScheduler.currentTime)
+        assertEquals(0, rig.sent)
+        rig.assertIdle()
+    }
+
+    @Test fun stopCancelsTheCaptureAndClearsTheCueAtOnce() = runTest {
+        var cancelled = false
+        val rig = Rig { try { delay(3_000); byteArrayOf(1) } finally { cancelled = true } }
+        rig.camera.stop()
+        assertTrue("nothing to stop", rig.changes.isEmpty())
+        val photo = async { rig.camera.shoot() }
+        runCurrent()
+        rig.camera.stop()
+        rig.assertIdle()
+        assertNull(photo.await())
+        assertTrue(cancelled)
+        assertEquals(0, rig.sent)
+        rig.assertIdle()
+    }
+
+    @Test fun cancellingTheCallerClearsTheCue() = runTest {
+        val rig = Rig { delay(3_000); byteArrayOf(1) }
+        val caller = launch { rig.camera.photo() }
+        runCurrent()
+        caller.cancelAndJoin()
+        assertEquals(0, rig.sent)
+        rig.assertIdle()
+    }
+
+    @Test fun permissionIsCheckedBeforeAndAfterTheCapture() = runTest {
+        val rig = Rig(allowed = false) { delay(1_000); byteArrayOf(1) }
+        assertFalse(rig.camera.photo())
+        assertEquals(0, rig.captures)
+        rig.allowed = true
+        val photo = async { rig.camera.photo() }
+        runCurrent()
+        rig.allowed = false
+        assertFalse(photo.await())
+        assertEquals(0, rig.sent)
+        rig.assertIdle()
     }
 
     @Test fun noCueNoCamera() = runTest {
-        val camera = LiveVisionController(this, { 0 }, { true }, { 120 }, { false },
-            { error("must not capture") }, {}, {})
-        assertFalse(camera.start())
-        assertFalse(camera.photo())
-    }
-
-    @Test fun jitterDoesNotEndVisionAndSlowPhotoKeepsItsCue() = runTest {
-        var clock = 0L
         val pins = mutableListOf<NexusPin?>()
-        val camera = LiveVisionController(this, { clock }, { true }, { 30 }, { pins.add(it) },
-            { delay(7900); clock += 7900; byteArrayOf(1) }, {}, {})
-        assertTrue(camera.start())
-        clock = 440
-        advanceTimeBy(1100)
-        assertEquals(1, pins.size)
-        assertTrue(camera.seconds > 0)
-        clock = 1500
-        advanceTimeBy(1000)
-        assertEquals(2, pins.size)
-        camera.stop()
-        clock += 1000
-        assertTrue(camera.photo())
-        assertEquals(9_000L, pins.dropLast(1).last()?.ttlMs)
-        assertNull(pins.last())
-    }
-
-    @Test fun photoTimesOutAndHidesCueAfterEightSeconds() = runTest {
-        var pin: NexusPin? = null
-        val camera = LiveVisionController(this, { testScheduler.currentTime }, { true }, { 60 }, { pin = it; true },
-            { delay(8100); byteArrayOf(1) }, { error("late frame") }, {})
+        val camera = LiveVisionController({ true }, { pins += it; false }, { error("must not capture") }, {}, {})
         assertFalse(camera.photo())
-        assertEquals(8000L, testScheduler.currentTime)
-        assertNull(pin)
+        assertFalse(camera.capturing)
+        assertNull("a refused cue is not left for the microphone cue to show", pins.last())
     }
 
-    @Test fun continuousVisionToleratesSlowFramesAndStopsAfterThreeConsecutiveMisses() = runTest {
-        var pin: NexusPin? = null
-        var attempt = 0
-        var sent = 0
-        val camera = LiveVisionController(this, { testScheduler.currentTime }, { true }, { 60 }, { pin = it; true }, {
-            when (++attempt) {
-                1 -> { delay(10_000); byteArrayOf(1) }
-                2 -> null
-                3 -> byteArrayOf(2)
-                else -> null
-            }
-        }, { sent++ }, {})
-        assertTrue(camera.start())
-        advanceTimeBy(16_000)
-        runCurrent()
-        assertEquals(2, sent)
-        assertTrue(camera.seconds > 0)
-        assertEquals("CAM", pin?.title)
-        advanceTimeBy(10_000)
-        runCurrent()
-        assertEquals(0, camera.seconds)
-        assertNull(pin)
+    @Test fun theSharedPinReturnsToTheMicrophoneAfterThePhoto() = runTest {
+        val pins = mutableListOf<Pair<Long, String?>>()
+        val cue = LivePrivacyCue({ testScheduler.currentTime }, { pins.add(testScheduler.currentTime to it?.title) })
+        cue.microphone(true)
+        val camera = LiveVisionController({ true }, cue::camera, {
+            assertTrue(cue.beforeCapture())
+            assertEquals("MIC · CAM", pins.last().second)
+            delay(2_000)
+            byteArrayOf(1)
+        }, {}, {})
+        assertTrue(camera.photo())
+        assertEquals(listOf(0L to "MIC", 650L to "MIC · CAM", 2_650L to null, 2_650L to "MIC"), pins)
     }
 }

@@ -21,7 +21,7 @@ class AssistantLiveLifecycleTest {
             pages.add(page)
         }
         val hud = LiveHud()
-        val status = LiveStatus(LiveState.LISTENING, LiveRoute.NO_PRIVATE_OUTPUT, 0, true)
+        val status = LiveStatus(LiveState.LISTENING, LiveRoute.NO_PRIVATE_OUTPUT, false, true)
         publisher.open("lease", NexusPageRequestReason.OPEN, 1, 0, LIVE_PAGE)
         repeat(2) {
             publisher.visibility(true) { hud.page(status) }
@@ -48,7 +48,7 @@ class AssistantLiveLifecycleTest {
         publisher.open("a", open, 1, 0, LIVE_PAGE)
         publisher.visibility(true) { null }
         publisher.open("b", refresh, 1, 0, LIVE_PAGE)
-        publisher.publish(hud.page(LiveStatus(LiveState.SPEAKING, LiveRoute.GLASSES_HALF_DUPLEX, 0, true)))
+        publisher.publish(hud.page(LiveStatus(LiveState.SPEAKING, LiveRoute.GLASSES_HALF_DUPLEX, false, true)))
         publisher.end(hud.page(null))
         assertEquals(listOf("b", "b"), sent)
         publisher.close()

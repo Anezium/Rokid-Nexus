@@ -50,12 +50,13 @@ sends it away until your next turn. It covers the MIC and CAM pin, so its title
 says which of the two is on.
 
 Open the Live activity in the launcher to read the conversation, mute voice,
-control Vision or end the session. Earbuds allow interruption while speaking.
+take a photo or end the session. Earbuds allow interruption while speaking.
 On glasses speakers the microphone feed pauses during playback and briefly
 afterwards. Unverified audio routes get text replies. Muting pauses voice only.
-Vision starts off each session and shares a snapshot about every four seconds
-on request, with a CAM pin and a 30, 60 or 120 second cutoff. Turning Vision
-off in settings disables single photos in Live too. Removing the glasses for
+With Vision on in settings, Live takes one photo when you ask it to look at
+something or press *Photo*, ready for your current or next question. CAM shows
+only while that photo is being taken. With Vision off, Live has no camera
+access. Removing the glasses for
 ten seconds, five minutes without speech, losing the link or microphone, or a
 failed connection ends Live.
 

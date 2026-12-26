@@ -80,7 +80,7 @@ class AssistantSettingsActivity : Activity() {
         liveWatch = scope.launch {
             var hadLive = AssistantPluginService.liveStatus.value != null
             combine(AssistantPluginService.liveConnected, AssistantPluginService.liveStatus) { connected, status ->
-                connected to status?.copy(seconds = if (status.seconds > 0) 1 else 0)
+                connected to status
             }.distinctUntilChanged().collect { (_, status) ->
                 val ended = hadLive && status == null
                 hadLive = status != null

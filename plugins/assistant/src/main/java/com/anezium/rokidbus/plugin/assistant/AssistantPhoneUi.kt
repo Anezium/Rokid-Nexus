@@ -236,9 +236,8 @@ internal object AssistantPhoneUi {
         }
         private val detail = NexusUi.cardBody(context, "")
         private var voiceAction = ""
-        private var visionAction = ""
         private val voice = tileButton(context) { command(voiceAction) }
-        private val vision = tileButton(context) { command(visionAction) }
+        private val photo = tileButton(context) { command("live-see") }
         private val stop = tileButton(context) { command("live-end") }.apply {
             text = "Stop Live"
             setTextColor(NexusUi.DANGER)
@@ -260,7 +259,7 @@ internal object AssistantPhoneUi {
                 LinearLayout(context).apply {
                     showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
                     dividerDrawable = gapDrawable(context, 8)
-                    listOf(voice, vision, stop).forEach { addView(it, weighted()) }
+                    listOf(voice, photo, stop).forEach { addView(it, weighted()) }
                 },
                 NexusUi.block().apply { topMargin = dp(14) },
             )
@@ -275,9 +274,9 @@ internal object AssistantPhoneUi {
             voiceAction = if (muted) "live-unmute" else "live-mute"
             voice.text = if (muted) "Unmute" else "Mute"
             voice.visibility = if (connecting) View.GONE else View.VISIBLE
-            visionAction = if (status.seconds > 0) "live-blind" else "live-see"
-            vision.text = if (status.seconds > 0) "Vision off" else "Vision"
-            vision.visibility = if (connecting || !status.visionEnabled) View.GONE else View.VISIBLE
+            photo.text = if (status.capturingPhoto) "Photo…" else "Photo"
+            photo.isEnabled = !status.capturingPhoto
+            photo.visibility = if (connecting || !status.visionEnabled) View.GONE else View.VISIBLE
         }
 
         private fun TextView.showIfChanged(value: String) {
@@ -726,15 +725,13 @@ internal object AssistantPhoneUi {
     private fun Context.px(value: Int): Int = NexusUi.dp(this, value)
 }
 
-/** Where the running session is heard and what it can see; the route is only known once audio is open. */
-internal fun liveDetail(status: LiveStatus): String = listOfNotNull(
+/** Where the running session is heard; the route is only known once audio is open. */
+internal fun liveDetail(status: LiveStatus): String =
     when (status.state) {
         LiveState.CONNECTING -> "Setting up the conversation"
         LiveState.MUTED -> "Microphone paused"
         else -> if (status.route == LiveRoute.NO_PRIVATE_OUTPUT) "Replies in text" else "Replies on ${status.route.title.lowercase()}"
-    },
-    "Vision on".takeIf { status.seconds > 0 },
-).joinToString(" · ")
+    }
 
 /** "just now", "5 min ago", "3 h ago", "2 days ago". */
 internal fun relativeAge(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {

@@ -44,10 +44,6 @@ class CodexAuthStore internal constructor(
             ?: LiveVisionPolicy.ON_REQUEST
         set(value) = prefs.edit().putString("live_vision", value.name).apply()
 
-    internal var liveVisionAutoOffSeconds: Int
-        get() = liveDuration(prefs.getInt("live_vision_seconds", 60))
-        set(value) = prefs.edit().putInt("live_vision_seconds", liveDuration(value)).apply()
-
     internal var geminiLiveApiKey: String?
         get() = prefs.getString("gemini_live_key", null)?.let { runCatching { decryptSecret(it) }.getOrNull() }
         set(value) {

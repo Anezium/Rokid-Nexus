@@ -20,10 +20,14 @@ class LiveHudTest {
 
     @Test fun applicationsAndTranscriptWorkAcrossLauncherVersions() {
         val hud = LiveHud()
-        val status = LiveStatus(LiveState.LISTENING, LiveRoute.NO_PRIVATE_OUTPUT, 0, true)
+        val status = LiveStatus(LiveState.LISTENING, LiveRoute.NO_PRIVATE_OUTPUT, false, true)
         val card = hud.activity(status, null)
         assertEquals(NexusActivityActivation.COMMANDS, card.activation)
-        assertEquals(listOf("Mute", "Vision", "End"), card.actions.map { it.label })
+        assertEquals(listOf("Mute", "Photo", "End"), card.actions.map { it.label })
+        val capturing = hud.activity(status.copy(capturingPhoto = true), null)
+        assertEquals("Listening · Photo…", capturing.secondary)
+        assertEquals("controls stay put", card.actions, capturing.actions)
+        assertEquals(listOf("Mute", "End"), hud.activity(status.copy(visionEnabled = false), null).actions.map { it.label })
         hud.add(false, "Hello")
         for (version in 0..1) {
             for (mode in VoiceMode.entries) {

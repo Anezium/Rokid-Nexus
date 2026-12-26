@@ -165,10 +165,6 @@ internal class LiveToolAdapter(
 
 internal fun liveCameraTools(vision: LiveVisionController): List<AssistantToolDefinition> = listOf(
     LiveCameraTool(TAKE_PHOTO_TOOL_NAME, TAKE_PHOTO_TOOL_DESCRIPTION) { vision.photo() },
-    LiveCameraTool("start_vision", "Only on explicit request, share periodic snapshots until the automatic cutoff.") {
-        vision.start()
-    },
-    LiveCameraTool("stop_vision", "Stop sharing snapshots immediately.") { vision.stop(); true },
 )
 
 private class LiveCameraTool(

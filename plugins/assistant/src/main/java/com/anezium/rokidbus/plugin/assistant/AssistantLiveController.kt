@@ -45,7 +45,6 @@ internal interface LiveHost {
     fun publish(status: LiveStatus)
     fun ended(error: String?)
     fun cameraAllowed(): Boolean
-    fun seconds(): Int
     suspend fun capture(): ByteArray?
     suspend fun prepare(vision: LiveVisionController, fullDuplex: Boolean): LiveSetup
 }
@@ -96,25 +95,22 @@ internal class AssistantLiveController(
     private val toolLock = Mutex()
     private var flareJob: Job? = null
     private var showingFlare: String? = null
-    private var seconds = 0
     var state = LiveState.IDLE
         private set
     private val running get() = state in setOf(LiveState.CONNECTING, LiveState.LISTENING, LiveState.SPEAKING, LiveState.MUTED)
-    val status get() = LiveStatus(if (output.transientLoss) LiveState.MUTED else state,
-        output.route, seconds, host.cameraAllowed())
+    val status: LiveStatus get() = LiveStatus(if (output.transientLoss) LiveState.MUTED else state,
+        output.route, vision.capturing, host.cameraAllowed())
     private val listening get() = acquired && running && status.state != LiveState.MUTED && unworn == null
     private val band = LiveNoticeBand(scope, now, host::notice, host::updateNotice, host::hideNotice,
-        cue = { listOfNotNull("MIC".takeIf { listening }, "CAM".takeIf { seconds > 0 }).joinToString(" · ") },
+        cue = { listOfNotNull("MIC".takeIf { listening }, "CAM".takeIf { status.capturingPhoto }).joinToString(" · ") },
         speaking = { running && (output.draining || state == LiveState.SPEAKING) },
     )
-    private val vision = LiveVisionController(scope, now,
-        { running && acquired && connected && unworn == null && host.cameraAllowed() }, host::seconds, host::pin, host::capture,
+    private val vision = LiveVisionController(
+        { running && acquired && connected && unworn == null && host.cameraAllowed() }, host::pin, host::capture,
         { hadImage = true; transport.image(it) },
-        { left ->
-            val toggle = (seconds == 0) != (left == 0)
-            seconds = left
+        {
             band.refreshCue()
-            if (running) render(if (toggle) if (left > 0) "Vision on" else "Vision off" else null)
+            if (running) render()
         },
     )
 
@@ -162,12 +158,13 @@ internal class AssistantLiveController(
         band.refreshCue()
     }
 
-    fun cameraShown(at: Long) = vision.cameraShown(at)
-
     fun hubError(code: String) {
         when (code) {
             ActivitySurfaceContract.ERROR_ACTIVITY_DISABLED -> stop("Live activities disabled")
-            PinSurfaceContract.ERROR_PIN_RATE_LIMITED, PinSurfaceContract.ERROR_INVALID_PIN -> vision.stop()
+            PinSurfaceContract.ERROR_PIN_RATE_LIMITED, PinSurfaceContract.ERROR_INVALID_PIN -> if (vision.capturing) {
+                vision.stop()
+                render(PHOTO_UNAVAILABLE)
+            }
             NoticeSurfaceContract.ERROR_NOTICE_RATE_LIMITED -> band.rejected()
         }
     }
@@ -261,14 +258,23 @@ internal class AssistantLiveController(
                 transport.resumeInput()
                 change(LiveState.LISTENING)
             }
-            "live-see" -> if (unworn != null || !vision.start(wearer = true)) {
-                render("Vision unavailable")
-                return false
+            "live-see" -> return takePhoto()
+            "live-blind" -> {
+                vision.stop()
+                render()
             }
-            "live-blind" -> vision.stop(wearer = true)
             else -> return false
         }
         return true
+    }
+
+    /** A second tap during a capture is already being served: it neither fails nor takes another. */
+    private fun takePhoto(): Boolean {
+        if (vision.capturing) return true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (vision.shoot() == false) render(PHOTO_UNAVAILABLE)
+        }
+        return vision.capturing
     }
 
     fun choose(id: String) {
@@ -409,7 +415,7 @@ internal class AssistantLiveController(
                             if (event.choices != null) {
                                 pendingChoice = event.choices.token
                                 band.choice(hud.choices(event.choices))
-                            } else if (call.name != "start_vision" && call.name != "stop_vision") render(event.summary)
+                            } else if (call.name != TAKE_PHOTO_TOOL_NAME) render(event.summary)
                         }
                         ensureActive()
                         outputs += call to result
@@ -533,5 +539,9 @@ internal class AssistantLiveController(
         output.close()
         state = if (error == null) LiveState.IDLE else LiveState.ERROR
         host.ended(error)
+    }
+
+    private companion object {
+        const val PHOTO_UNAVAILABLE = "Photo unavailable"
     }
 }

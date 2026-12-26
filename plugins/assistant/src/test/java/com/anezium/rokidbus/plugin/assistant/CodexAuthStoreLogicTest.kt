@@ -10,7 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CodexAuthStoreLogicTest {
-    @Test fun liveKeysAndModelsStaySeparateAndVisionAlwaysExpires() {
+    @Test fun liveKeysAndModelsStaySeparateAndVisionIsOnRequest() {
         val prefs = FakeSharedPreferences()
         val store = CodexAuthStore(prefs, { it.reversed() }, { it.reversed() })
         assertEquals(VoiceMode.TAP, store.voiceMode)
@@ -23,8 +23,6 @@ class CodexAuthStoreLogicTest {
         store.liveEngine = LiveEngine.OPENAI_REALTIME
         assertEquals(LiveEngine.OPENAI_REALTIME.defaultModel, store.liveModel)
         assertEquals(null, store.liveKey())
-        store.liveVisionAutoOffSeconds = 0
-        assertEquals(60, store.liveVisionAutoOffSeconds)
     }
     @Test
     fun conversationSettingsHaveExpectedDefaults() {

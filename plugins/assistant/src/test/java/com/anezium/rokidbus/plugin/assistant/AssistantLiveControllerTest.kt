@@ -12,6 +12,7 @@ import com.anezium.rokidbus.shared.skills.SkillChoice
 import com.anezium.rokidbus.shared.skills.SkillInputRequest
 import com.anezium.rokidbus.shared.skills.SkillStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -89,8 +90,12 @@ class AssistantLiveControllerTest {
             lastError = error
         }
         override fun cameraAllowed() = true
-        override fun seconds() = 60
-        override suspend fun capture() = byteArrayOf(1)
+        var captures = 0
+        var shot: suspend () -> ByteArray? = { byteArrayOf(1) }
+        override suspend fun capture(): ByteArray? {
+            captures++
+            return shot()
+        }
         override suspend fun prepare(vision: LiveVisionController, fullDuplex: Boolean): LiveSetup {
             val memory = AssistantSkillMemory()
             val gateway = AssistantSkillGateway(skills).also { skills.gateway = it }
@@ -171,7 +176,6 @@ class AssistantLiveControllerTest {
         assertEquals(updates, socket.sent.count { it.optString("type") == "session.update" })
         assertTrue(s.skills.cancels.isEmpty())
         assertEquals(1, s.skills.invocations.size)
-        assertTrue(s.live.status.seconds > 0)
         frame("""{"type":"response.done","response":{"status":"failed","status_details":{"error":{"code":"insufficient_quota"}}}}""")
         assertTrue(s.notices.last().body.orEmpty().contains("quota"))
         s.live.stop()
@@ -184,17 +188,21 @@ class AssistantLiveControllerTest {
         assertFalse(s.cards.last().second)
         assertEquals("Listening", first.secondary)
         assertNull(s.cue)
+        s.shot = { delay(2_000); byteArrayOf(1) }
         assertTrue(s.live.command("live-see"))
-        runCurrent()
-        assertEquals(1, s.images)
-        assertTrue(s.cards.last().second)
-        val flare = s.cards.last().first
-        assertNotEquals(first.eventKey, flare.eventKey)
         assertEquals("CAM", s.cue?.title)
-        advanceTimeBy(18000)
+        assertEquals("Listening · Photo…", s.cards.last().first.secondary)
+        assertTrue("a second tap is ignored", s.live.command("live-see"))
+        advanceTimeBy(2_000)
         runCurrent()
-        assertEquals("Listening · CAM 0:42", s.cards.last().first.secondary)
-        assertEquals(flare.eventKey, s.cards.last().first.eventKey)
+        assertNull(s.cue)
+        assertEquals("Listening", s.cards.last().first.secondary)
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(1, s.captures)
+        assertEquals(1, s.images)
+        assertFalse("the island does not flare", s.cards.any { it.second })
+        assertEquals(first.eventKey, s.cards.last().first.eventKey)
         s.emit(LiveEvent.Transcript(true, "question"))
         s.emit(LiveEvent.Audio(ByteArray(2)))
         s.emit(LiveEvent.Transcript(false, "answer"))
@@ -205,11 +213,11 @@ class AssistantLiveControllerTest {
         val page = s.live.page(10)
         assertTrue(page.revision > 10)
         for (controls in listOf(s.live.page(pageId = ASSISTANT_MAIN_PAGE), s.live.page(goLive = true))) {
-            assertEquals(listOf("Mute", "Vision off", "End"), controls.actions.map { it.label })
+            assertEquals(listOf("Mute", "Photo", "End"), controls.actions.map { it.label })
             assertTrue((controls.body as PageBody.Document).segments.last().text.contains("answer"))
         }
         assertEquals(listOf("question", "answer"), (page.body as PageBody.Conversation).messages.map { it.text })
-        assertEquals(listOf("Mute", "Vision off", "End"), s.cards.last().first.actions.map { it.label })
+        assertEquals(listOf("Mute", "Photo", "End"), s.cards.last().first.actions.map { it.label })
         val thread = s.history.threads().single()
         assertTrue(thread.messages.first().hadPhoto)
         assertTrue(liveInstructions("prompt", thread.messages).contains("answer"))
@@ -449,10 +457,10 @@ class AssistantLiveControllerTest {
 
     @Test fun blankCameraArgumentsAndMutedKeepAlive() = runTest {
         val s = start()
-        s.emit(LiveEvent.Calls(listOf(AssistantToolCall("a", "start_vision", " "))))
+        s.emit(LiveEvent.Calls(listOf(AssistantToolCall("a", TAKE_PHOTO_TOOL_NAME, " "))))
         runCurrent()
         assertEquals(1, s.images)
-        s.live.command("live-blind")
+        assertTrue(s.results.single().second.getBoolean("ok"))
         s.live.command("live-mute")
         advanceTimeBy(91_000)
         assertEquals(1, s.pauses)
@@ -626,23 +634,86 @@ class AssistantLiveControllerTest {
         s.live.stop()
     }
 
-    @Test fun anErrorSurvivesTheEndOfItsTurnAndVisionShowsInTheTitle() = runTest {
+    @Test fun anErrorSurvivesTheEndOfItsTurnAndAPhotoShowsInTheTitle() = runTest {
         val s = start()
         s.emit(LiveEvent.Transcript(true, "look"))
         settle()
-        assertTrue(s.live.command("live-see"))
+        s.shot = { delay(5_000); byteArrayOf(1) }
+        s.emit(LiveEvent.Calls(listOf(AssistantToolCall("p", TAKE_PHOTO_TOOL_NAME, "{}"))))
         settle()
         assertEquals("You · MIC · CAM", s.band?.title)
-        assertEquals("Vision on", s.band?.footer)
-        assertFalse("the band says it, the island does not flare", s.cards.any { it.second })
+        s.emit(LiveEvent.Transcript(false, "Let me look."))
+        settle()
+        assertEquals("Assistant · MIC · CAM", s.band?.title)
+        advanceTimeBy(5_000)
+        settle()
+        assertEquals("Assistant · MIC", s.band?.title)
+        assertEquals("“look”", s.band?.footer)
+        assertEquals(1, s.images)
+        assertTrue(s.results.single().second.getBoolean("ok"))
+        assertFalse("the island does not flare", s.cards.any { it.second })
+        assertTrue(s.live.command("live-see"))
+        settle()
+        assertEquals("Assistant · MIC · CAM", s.band?.title)
         s.live.command("live-blind")
         settle()
-        assertEquals("You · MIC", s.band?.title)
+        assertEquals("Assistant · MIC", s.band?.title)
+        assertEquals("“look”", s.band?.footer)
+        assertEquals("a cancelled photo is never sent", 1, s.images)
         s.emit(LiveEvent.ReplyFailed("Please try again."))
         s.emit(LiveEvent.Interrupted)
         settle()
         assertEquals("Please try again.", s.band?.body)
         s.live.stop()
+    }
+
+    @Test fun aFailedPhotoSaysSoAndLiveGoesOn() = runTest {
+        val s = start()
+        s.shot = { null }
+        s.live.command("live-see")
+        runCurrent()
+        assertNull(s.cue)
+        assertEquals("Photo unavailable", s.cards.last().first.headline)
+        assertTrue(s.cards.last().second)
+        advanceTimeBy(4_000)
+        s.shot = { delay(9_000); byteArrayOf(1) }
+        s.live.command("live-see")
+        advanceTimeBy(7_900)
+        assertEquals("CAM", s.cue?.title)
+        advanceTimeBy(200)
+        assertNull(s.cue)
+        assertEquals("Photo unavailable", s.cards.last().first.headline)
+        s.live.command("live-see")
+        s.live.hubError("PIN_RATE_LIMITED")
+        assertNull(s.cue)
+        assertEquals("Photo unavailable", s.cards.last().first.headline)
+        assertEquals(0, s.images)
+        assertEquals(LiveState.LISTENING, s.live.state)
+        s.live.stop()
+    }
+
+    @Test fun removingTheGlassesCancelsThePhotoAtOnce() = runTest {
+        val s = start()
+        s.shot = { delay(5_000); byteArrayOf(1) }
+        s.live.command("live-see")
+        runCurrent()
+        assertTrue(s.live.status.capturingPhoto)
+        s.live.link(linked)
+        assertNull(s.cue)
+        assertFalse(s.live.status.capturingPhoto)
+        assertFalse(s.live.command("live-see"))
+        assertNull(s.cue)
+        s.live.link(worn)
+        advanceTimeBy(6_000)
+        assertEquals(1, s.captures)
+        assertEquals(0, s.images)
+        s.live.stop()
+    }
+
+    @Test fun liveOffersOnlyTheSinglePhotoTool() {
+        val vision = LiveVisionController({ true }, { true }, { null }, {}, {})
+        assertEquals(listOf(TAKE_PHOTO_TOOL_NAME), liveCameraTools(vision).map { it.name })
+        assertFalse(liveInstructions("prompt", emptyList()).contains("vision", ignoreCase = true))
     }
 
     @Test fun partialRealtimeTranscriptionIsNeverRecordedAsTheQuestion() = runTest {
@@ -680,9 +751,9 @@ class AssistantLiveControllerTest {
     }
 
     @Test fun phoneCardSaysWhereRepliesGo() {
-        fun detail(state: LiveState, route: LiveRoute, seconds: Int = 0) = liveDetail(LiveStatus(state, route, seconds, true))
+        fun detail(state: LiveState, route: LiveRoute) = liveDetail(LiveStatus(state, route, false, true))
         assertEquals("Setting up the conversation", detail(LiveState.CONNECTING, LiveRoute.NO_PRIVATE_OUTPUT))
-        assertEquals("Replies on earbuds · Vision on", detail(LiveState.LISTENING, LiveRoute.EARBUDS_FULL_DUPLEX, 1))
+        assertEquals("Replies on earbuds", detail(LiveState.LISTENING, LiveRoute.EARBUDS_FULL_DUPLEX))
         assertEquals("Replies in text", detail(LiveState.LISTENING, LiveRoute.NO_PRIVATE_OUTPUT))
         assertEquals("Microphone paused", detail(LiveState.MUTED, LiveRoute.GLASSES_HALF_DUPLEX))
         assertEquals("Gemini Live, ready", liveLaunchDetail("Gemini Live", true))
