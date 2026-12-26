@@ -83,6 +83,7 @@ class AgentSubAgentTest {
     private class FakeHost : AgentTaskManager.Host {
         override var isApproved: Boolean = true
         override var isSessionOpen: Boolean = false
+        override var hasActiveBand: Boolean = false
         override var supportsNoticeSurface: Boolean = true
         override var supportsLauncherInteractive: Boolean = true
 
@@ -697,6 +698,32 @@ class AgentSubAgentTest {
             assertEquals(1, host.releaseCount)
             manager.onSessionClosed()
             assertEquals(1, host.shownNotices.size)
+            manager.dispose()
+        }
+    }
+
+    @Test
+    fun pageConfirmationHoldsBothQueuedAndNewTaskAlertsUntilTheBandCloses() = runBlocking {
+        withTimeout(5_000) {
+            val auth = newAuthStore()
+            auth.saveOAuth(accountA, null)
+            val host = FakeHost().apply { isSessionOpen = true }
+            val gates = listOf("During turn", "During confirmation").associateWith { CompletableDeferred<SubAgentRunResult>() }
+            val manager = AgentTaskManager(
+                this, auth, newTaskStore(), gatedBackend(gates), { CodexAuthStore.CHATGPT_PROVIDER_ID }, host,
+            )
+            gates.keys.forEach { manager.start(it, "p") }
+            gates.getValue("During turn").complete(runResult("one"))
+            while (manager.runningTasks().size > 1) delay(10)
+            host.hasActiveBand = true
+            host.isSessionOpen = false
+            manager.onSessionClosed()
+            gates.getValue("During confirmation").complete(runResult("two"))
+            while (manager.runningTasks().isNotEmpty()) delay(10)
+            assertTrue(host.shownNotices.isEmpty())
+            host.hasActiveBand = false
+            manager.onSessionClosed()
+            assertEquals("+1 more · ask Assistant", host.shownNotices.single().footer)
             manager.dispose()
         }
     }

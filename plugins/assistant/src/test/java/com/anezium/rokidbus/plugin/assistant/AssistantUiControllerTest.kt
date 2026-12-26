@@ -2309,9 +2309,12 @@ class AssistantUiControllerTest {
             val controller = controller(renderer, onConfirmationLost = { lost += 1 })
             controller.showConfirmation(confirmationLines, confirmationActions)
             runCurrent()
+            assertTrue(controller.hasActiveNotice())
 
             controller.onNoticeClosed(reason)
 
+            // Timeout replaces the confirmation with a temporary error band.
+            assertEquals(reason == NexusNoticeCloseReason.TIMEOUT, controller.hasActiveNotice())
             assertEquals(reason.name, 1, lost)
             controller.onClose()
             assertEquals(reason.name, 1, lost)

@@ -18,10 +18,10 @@ class AssistantLiveLifecycleTest {
         val frame = pages.open(key, "a", false)
         val hud = LiveHud()
         hud.add(false, "Goodbye")
-        pages.visibility(key, 500)
-        pages.visibility(key, null)
+        pages.visibility(key, true, 500)
+        pages.visibility(key, false, null)
         pages.update({ it.ended = hud.page(null); true }) { error("covered") }
-        val visible = pages.visibility(key, 500)!!
+        val visible = pages.visibility(key, true, 500)!!
         assertSame(frame, visible)
         assertTrue(visible.dirty)
         val body = visible.ended!!.body as PageBody.Conversation
@@ -37,19 +37,33 @@ class AssistantLiveLifecycleTest {
         val pages = AssistantPageState<String> { clock }
         val key = AssistantPageState.Key(1, 1, "assistant:thread:older")
         pages.open(key, "a", false)
-        pages.visibility(key, 100)
+        pages.visibility(key, true, 100)
         assertTrue(pages.reading("older"))
         assertFalse(pages.reading("other"))
         pages.open(key, "b", true)
         assertEquals("b", pages.visible(key)?.request)
         clock = 100
         assertFalse(pages.reading("older"))
-        pages.visibility(key, 100)
+        pages.visibility(key, true, 100)
         pages.open(key.copy(page = LIVE_PAGE), "c", true)
         assertFalse(pages.reading("older"))
         assertNull(pages.visible(key))
         assertEquals(51, pages.next(50))
         assertEquals(52, pages.next(1))
+    }
+
+    @Test fun failedHoldPreservesTapAndTaskAlertsUntilLiveOwnsTheSession() {
+        val events = mutableListOf<String>()
+        fun start(held: Boolean) = beginLiveSession(
+            hold = { events += "hold"; held },
+            attach = { events += "attach"; "live" },
+            opened = { events += "opened" },
+        )
+        assertNull(start(false))
+        assertEquals(listOf("hold"), events)
+        events.clear()
+        assertEquals("live", start(true))
+        assertEquals(listOf("hold", "attach", "opened"), events)
     }
 
     @Test fun endingAfterDetachedReopenHidesTheReacquiredSurfaceBeforeSessionCleanup() {

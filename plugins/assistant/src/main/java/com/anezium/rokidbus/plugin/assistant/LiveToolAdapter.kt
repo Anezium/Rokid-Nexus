@@ -172,7 +172,11 @@ internal val endLiveTool = VoiceSessionTool(
         "that's all, hang up). Say a brief goodbye afterwards.",
 ) { AssistantToolResult.Json("""{"ok":true,"ending":true}""") }
 
-internal data class TapTurnResult(val escalate: Boolean = false, val finalAnswer: String? = null) {
+internal data class TapTurnResult(
+    val escalate: Boolean = false,
+    val finalAnswer: String? = null,
+    val pageEvent: AnswerEvent? = null,
+) {
     fun finish(start: () -> Boolean, answer: (String) -> Unit, error: (String) -> Unit) {
         if (!escalate || start()) return
         if (finalAnswer.isNullOrBlank() || finalAnswer == SWITCHING_TO_LIVE) error("Live unavailable")

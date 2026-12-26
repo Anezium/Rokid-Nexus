@@ -98,6 +98,7 @@ internal class AssistantUiController(
     private val canGoLive: () -> Boolean = { false },
     /** The band asking the wearer to confirm a send is gone, or about to be replaced. */
     private val onConfirmationLost: () -> Unit = {},
+    private val onNoticeExpired: () -> Unit = {},
 ) : AssistantConfirmationUi {
     private var launcherHintJob: Job? = null
     private var holderReleaseJob: Job? = null
@@ -160,7 +161,10 @@ internal class AssistantUiController(
         sendUpdate = renderer::updateNotice,
         sendHide = renderer::hideNotice,
         intervalMs = noticeIntervalMs,
-        onDeferredFailure = { onNoticeSendFailed() },
+        onDeferredFailure = {
+            onNoticeSendFailed()
+            onNoticeExpired()
+        },
     )
 
     /** The answer the voice is about to read, kept so speech can hold its band open. */
@@ -199,6 +203,8 @@ internal class AssistantUiController(
     val isNoticeBandMode: Boolean
         get() = renderer.supportsNoticeSurface &&
             (!surfaceShown || anchorShown || typingOpen || holderShown)
+
+    fun hasActiveNotice() = noticeShown
 
     internal val isEngagedNoticeEpisode: Boolean
         get() = noticeShown && noticeMode == AssistantNoticeMode.ENGAGED
@@ -681,6 +687,7 @@ internal class AssistantUiController(
                     noticeHideJob = null
                     if (noticeStateVersion == stateVersion) {
                         hideNoticeIfShown()
+                        onNoticeExpired()
                         maybeReleaseHolder()
                     }
                 }

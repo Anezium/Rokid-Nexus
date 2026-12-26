@@ -1,6 +1,7 @@
 package com.anezium.rokidbus.plugin.assistant
 
 import com.anezium.rokidbus.client.plugin.NexusPage
+import com.anezium.rokidbus.client.plugin.NexusPageResult
 import com.anezium.rokidbus.shared.PageSurfaceContract
 import java.util.UUID
 
@@ -9,12 +10,38 @@ internal class AssistantPageState<T>(private val now: () -> Long) {
     data class Key(val generation: Long, val index: Int, val page: String)
 
     class Frame<T>(val key: Key, var request: T, val threadId: String?) {
-        var visibleUntil = 0L
+        var visible = false
+        var visibleUntil: Long? = null
         var dirty = false
         var local: AssistantThread? = null
         var ended: NexusPage.Content? = null
+        var handlingAction = false
+        private var published: NexusPage.Content? = null
+
+        fun isVisible(now: Long) = visible && visibleUntil?.let { it > now } != false
+
+        fun published(content: NexusPage.Content) {
+            published = content.copy(revision = 0)
+            dirty = false
+        }
+
+        fun publishIfChanged(content: NexusPage.Content, send: () -> Boolean) {
+            if (published == content.copy(revision = 0)) dirty = false
+            else if (send()) published(content)
+        }
+
+        fun isLiveRelated() = key.page == LIVE_PAGE || key.page == ASSISTANT_MAIN_PAGE
     }
 
+    data class Turn(val threadId: String, val question: String, val at: Long) {
+        var answered = false
+    }
+
+    var turn: Turn? = null
+        private set
+    private val results = object : LinkedHashMap<String, NexusPageResult>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, NexusPageResult>) = size > 64
+    }
     private val frames = linkedMapOf<Key, Frame<T>>()
     private var reserved = UUID.randomUUID().toString()
     private var revision = 0L
@@ -45,7 +72,10 @@ internal class AssistantPageState<T>(private val now: () -> Long) {
                 frame.key.page == AssistantPages.THREADS -> threadsChanged
                 id != null -> {
                     val changed = previous?.threads?.find { it.id == id } != thread(id)
-                    if (changed) frame.local = null
+                    if (changed) {
+                        frame.local = null
+                        restoreQuestion(frame)
+                    }
                     changed || previous == null || configChanged
                 }
                 else -> tasksChanged
@@ -73,6 +103,7 @@ internal class AssistantPageState<T>(private val now: () -> Long) {
         }
         val frame = Frame(key, request, threadId)
         frames[key] = frame
+        restoreQuestion(frame)
         while (frames.size > PageSurfaceContract.MAX_FRAMES) frames.remove(frames.keys.first())
         return frame
     }
@@ -83,36 +114,106 @@ internal class AssistantPageState<T>(private val now: () -> Long) {
 
     fun thread(id: String) = threads?.firstOrNull { it.id == id }
 
-    fun visible(key: Key) = frames[key]?.takeIf { it.visibleUntil > now() }
+    fun frame(key: Key) = frames[key]
 
-    fun reading(id: String?) = id != null && frames.values.any { it.threadId == id && it.visibleUntil > now() }
+    fun visible(key: Key) = frame(key)?.takeIf { it.isVisible(now()) }
 
-    fun visibility(key: Key, duration: Long?): Frame<T>? {
-        val frame = frames[key] ?: return null
-        if (duration != null) frames.values.forEach { it.visibleUntil = 0 }
-        frame.visibleUntil = duration?.let { now() + it } ?: 0
+    fun readingFrame(id: String?) = frames.values.firstOrNull { id != null && it.threadId == id && it.isVisible(now()) }
+
+    fun reading(id: String?) = readingFrame(id) != null
+
+    fun visibility(key: Key, visible: Boolean, duration: Long?): Frame<T>? {
+        val frame = frame(key) ?: return null
+        if (visible) expireVisibility()
+        frame.visible = visible
+        frame.visibleUntil = if (visible) duration?.let { now() + it } else null
         return visible(key)
     }
 
-    fun close(key: Key) { frames.remove(key) }
-    fun clear() { frames.clear() }
+    fun expireVisibility() {
+        frames.values.forEach {
+            it.visible = false
+            it.visibleUntil = null
+        }
+    }
+
+    // The phone broker checked the lease before dispatch. A local timer can expire in transit.
+    fun action(key: Key, invocationId: String, run: (Frame<T>) -> NexusPageResult): NexusPageResult {
+        val frame = frame(key) ?: return NexusPageResult.stale()
+        return results.getOrPut(invocationId) {
+            // A synchronous Live transition will already be in this action's replacement.
+            frame.handlingAction = true
+            try {
+                run(frame).also { result -> result.replacement?.let(frame::published) }
+            } finally {
+                frame.handlingAction = false
+            }
+        }
+    }
+
+    var speechPage: Key? = null
+
+    fun close(key: Key, bandActive: Boolean = false, stopSpeech: () -> Unit = {}) {
+        frames.remove(key)
+        if (speechPage == key) {
+            speechPage = null
+            if (!bandActive) stopSpeech()
+        }
+    }
+
+    fun clear() {
+        frames.clear()
+        results.clear()
+        speechPage = null
+        turn = null
+    }
 
     fun update(change: (Frame<T>) -> Boolean, publish: (Frame<T>) -> Unit) {
         frames.values.toList().forEach { frame ->
             if (change(frame)) {
                 frame.dirty = true
-                if (frame.visibleUntil > now()) publish(frame)
+                if (!frame.handlingAction && frame.isVisible(now())) publish(frame)
             }
         }
     }
 
-    fun append(id: String, question: String, answer: String? = null, at: Long) {
+    fun beginTurn(id: String, question: String, at: Long) {
         consume(id)
-        frames.values.filter { it.threadId == id }.forEach { frame ->
-            val previous = frame.local ?: thread(id)
-            val message = AssistantThreadMessage(if (answer == null) "user" else "assistant", answer ?: question, false, null, at)
-            frame.local = AssistantThread(id, previous?.title ?: question, previous?.createdAtMs ?: at, at,
-                (previous?.messages.orEmpty() + message).takeLast(40))
-        }
+        turn = Turn(id, question, at)
+        frames.values.forEach(::restoreQuestion)
+    }
+
+    fun finishTurn() { turn = null }
+
+    // The launcher page owns its pipeline independently of a Tap immersion.
+    fun closeTapSession(close: () -> Unit) {
+        if (turn == null) close()
+    }
+
+    fun blocksLiveOpen(mode: VoiceMode) = turn != null && mode == VoiceMode.LIVE
+
+    private fun restoreQuestion(frame: Frame<T>) {
+        val pending = turn?.takeIf { it.threadId == frame.threadId && !it.answered } ?: return
+        val stored = thread(pending.threadId)?.messages.orEmpty()
+        if (stored.takeLast(2).any { it.role == "user" && it.timestampMs >= pending.at && it.text == pending.question }) return
+        append(frame, pending, "user", pending.question, pending.at)
+    }
+
+    fun answer(text: String, at: Long, publish: (Frame<T>) -> Unit) {
+        val pending = turn?.takeUnless { it.answered } ?: return
+        pending.answered = true
+        update({ frame ->
+            if (frame.threadId != pending.threadId) return@update false
+            // A stored turn may have arrived before a failed Live escalation falls back to text.
+            if (frame.local != null) append(frame, pending, "assistant", text, at)
+            true
+        }, publish)
+    }
+
+    private fun append(frame: Frame<T>, pending: Turn, role: String, text: String, at: Long) {
+        val previous = frame.local ?: thread(pending.threadId)
+        val message = AssistantThreadMessage(role, text, false, null, at)
+        frame.local = AssistantThread(pending.threadId, previous?.title ?: pending.question, previous?.createdAtMs ?: at, at,
+            (previous?.messages.orEmpty() + message).takeLast(40))
     }
 }

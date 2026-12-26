@@ -53,6 +53,7 @@ internal class AgentTaskManager(
     interface Host {
         val isApproved: Boolean
         val isSessionOpen: Boolean
+        val hasActiveBand: Boolean
         val supportsNoticeSurface: Boolean
         val supportsLauncherInteractive: Boolean
         fun holdOngoingWork(): Boolean
@@ -235,6 +236,7 @@ internal class AgentTaskManager(
      * session as open here. Results the wearer already read by asking Assistant stay quiet.
      */
     fun onSessionClosed() {
+        if (host.hasActiveBand) return
         val finished = awaitingSessionClose.mapNotNull(taskStore::task)
             .filter { it.unread && it.status.isTerminal && canPresent(it) }
         awaitingSessionClose.clear()
@@ -432,7 +434,7 @@ internal class AgentTaskManager(
                 when {
                     finished == null || !finished.status.isTerminal || !canPresent(finished) ->
                         releaseOngoingWorkIfIdle()
-                    host.isSessionOpen -> awaitingSessionClose += finished.id
+                    host.isSessionOpen || host.hasActiveBand -> awaitingSessionClose += finished.id
                     else -> presentCompletionNotice(finished)
                 }
             }

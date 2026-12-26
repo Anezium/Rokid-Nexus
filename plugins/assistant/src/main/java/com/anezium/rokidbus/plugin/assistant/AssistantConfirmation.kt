@@ -308,6 +308,7 @@ internal class AssistantConfirmationFlow(
     /** Something newer holds the band, so a late result goes to the conversation only. */
     private val bandBusy: () -> Boolean,
     private val record: suspend (AssistantConversationContext, String, String) -> Unit,
+    private val onCommitFinished: () -> Unit = {},
 ) {
     private var commitJob: Job? = null
 
@@ -385,6 +386,7 @@ internal class AssistantConfirmationFlow(
             }
             pending.turn.conversation?.let { record(it, TAPPED_SEND, outcome) }
         }
+        commitJob?.invokeOnCompletion { scope.launch { onCommitFinished() } }
     }
 
     private fun keep(pending: PendingConfirmation, userText: String, assistantText: String) {

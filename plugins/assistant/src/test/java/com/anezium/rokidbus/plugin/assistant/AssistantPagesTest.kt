@@ -2,6 +2,8 @@ package com.anezium.rokidbus.plugin.assistant
 
 import com.anezium.rokidbus.client.plugin.NexusActionType
 import com.anezium.rokidbus.client.plugin.NexusPage
+import com.anezium.rokidbus.client.plugin.NexusPageResult
+import com.anezium.rokidbus.client.plugin.NexusPageResultStatus
 import com.anezium.rokidbus.shared.ComposerSlot
 import com.anezium.rokidbus.shared.ConversationRole
 import com.anezium.rokidbus.shared.PageActionType
@@ -138,25 +140,166 @@ class AssistantPagesTest {
         val frame = pages.open(key, "old", false)
         val sent = mutableListOf<String>()
         val snapshot = AssistantPageState.Snapshot(listOf(thread(1)), emptyList(), true, VoiceMode.TAP)
-        pages.visibility(key, 500)
+        pages.visibility(key, true, 500)
         pages.loaded(snapshot) { sent += it.request }
         assertEquals(listOf("old"), sent)
         assertTrue(pages.reading("id-1"))
-        pages.append("id-1", "Follow-up", at = 2)
+        pages.beginTurn("id-1", "Follow-up", at = 2)
         assertEquals(listOf("Answer 1", "Follow-up"), frame.local!!.messages.map { it.text })
         val other = AssistantPageState.Key(1, 2, AssistantPages.TASKS)
         pages.open(other, "tasks", false)
-        pages.visibility(other, 500)
+        pages.visibility(other, true, 500)
         assertFalse(pages.reading("id-1"))
         pages.loaded(snapshot.copy(tasks = listOf(task))) { sent += it.request }
         assertEquals(listOf("old", "tasks"), sent)
         assertNotNull(frame.local)
-        pages.visibility(key, 500)
+        pages.visibility(key, true, 500)
+        pages.finishTurn()
         pages.loaded(snapshot.copy(threads = emptyList())) { sent += it.request }
         assertEquals(listOf("old", "tasks", "old"), sent)
         assertNull(frame.local)
         pages.close(key)
         assertFalse(pages.reading("id-1"))
+    }
+
+    @Test fun liveTransitionsRemoveAndRestoreTheThreadComposerWithoutRoutineRefreshes() {
+        val pages = AssistantPageState<String> { 0 }
+        val key = AssistantPageState.Key(1, 0, AssistantPages.NEW)
+        val frame = pages.open(key, "new", false)
+        pages.visibility(key, true, null)
+        fun body(live: Boolean) = checkPage(AssistantPages.thread(1, frame.threadId!!, frame.local,
+            true, true, liveActive = live, keepConversation = false)) as PageBody.Conversation
+        assertEquals("Not saved · Keep conversation is off", body(false).caption)
+        assertNotNull(body(false).composer)
+        val active = body(true)
+        assertNull(active.composer)
+        assertEquals("Live is active · open Live from Assistant", active.caption)
+        pages.update({ it.isLiveRelated() }) { fail("Routine Live update reached a thread") }
+        assertFalse(frame.dirty)
+        assertNotNull(body(false).composer)
+    }
+
+    @Test fun pageDeduplicationIgnoresRevisionAndVisionSecondsButRetriesFailedChanges() {
+        val pages = AssistantPageState<String> { 0 }
+        val key = AssistantPageState.Key(1, 0, ASSISTANT_MAIN_PAGE)
+        val frame = pages.open(key, "main", false)
+        fun main(seconds: Long?) = AssistantPages.main(pages.next(), emptyList(), emptyList(),
+            status.copy(cameraSeconds = seconds), true)
+        val initial = main(60)
+        assertTrue(initial.body.items.first().sub!!.contains("Vision on"))
+        frame.published(initial)
+        repeat(10) { frame.publishIfChanged(main(59L - it)) { error("duplicate") } }
+        var attempts = 0
+        repeat(3) { frame.publishIfChanged(main(null)) { ++attempts == 2 } }
+        assertEquals(2, attempts)
+    }
+
+    @Test fun unboundedVisibilityAndLinkLossPreserveTheUnsavedConversation() {
+        var clock = 0L
+        val pages = AssistantPageState<String> { clock }
+        val key = AssistantPageState.Key(1, 0, AssistantPages.NEW)
+        val frame = pages.open(key, "new", false)
+        val id = frame.threadId!!
+        pages.visibility(key, true, null)
+        clock = 500_000
+        assertTrue(pages.reading(id))
+        pages.beginTurn(id, "question", 1)
+        pages.expireVisibility()
+        assertFalse(pages.reading(id))
+        pages.answer("answer", 2) { fail("offline") }
+        pages.finishTurn()
+        assertSame(frame, pages.open(key, "refresh", true))
+        assertEquals(id, frame.threadId)
+        assertEquals(listOf("question", "answer"), frame.local!!.messages.map { it.text })
+        pages.visibility(key, true, null)
+        pages.visibility(key, false, null)
+        assertNull(pages.visible(key))
+    }
+
+    @Test fun brokerActionsSurviveLocalExpiryAndRetriesAreBoundedByRegistration() {
+        var clock = 0L
+        val pages = AssistantPageState<String> { clock }
+        val key = AssistantPageState.Key(1, 0, LIVE_PAGE)
+        pages.open(key, "live", false)
+        pages.visibility(key, true, 10)
+        clock = 11
+        assertNull(pages.visible(key))
+        var calls = 0
+        fun action(id: String) = pages.action(key, id) { calls++; NexusPageResult.done() }
+        val first = action("send")
+        val second = action("go-live")
+        repeat(62) { action("live-$it") }
+        assertSame(first, action("send"))
+        action("another")
+        assertSame(first, action("send"))
+        assertNotSame(second, action("go-live"))
+        assertEquals(66, calls)
+        pages.close(key)
+        assertEquals(NexusPageResultStatus.STALE, action("send").status)
+        pages.clear()
+        pages.open(key, "live", false)
+        assertNotSame(first, action("send"))
+    }
+
+    @Test fun pageTurnSurvivesTapCloseAndReopeningButSupersedingCaptureMarksItCancelled() {
+        val pages = AssistantPageState<String> { 0 }
+        val key = AssistantPageState.Key(1, 0, AssistantPages.THREAD + "id-1")
+        pages.loaded(AssistantPageState.Snapshot(listOf(thread(1)), emptyList(), true, VoiceMode.TAP)) {}
+        pages.beginTurn("id-1", "Pending", 20)
+        pages.closeTapSession { fail("cancelled page pipeline") }
+        assertTrue(pages.blocksLiveOpen(VoiceMode.LIVE))
+        assertFalse(pages.blocksLiveOpen(VoiceMode.TAP))
+        val frame = pages.open(key, "opened mid-turn", false)
+        assertEquals("Pending", frame.local!!.messages.last().text)
+        assertEquals(20L, frame.local!!.messages.last().timestampMs)
+        pages.answer("Cancelled", 22) {}
+        pages.finishTurn()
+        assertEquals(listOf("Answer 1", "Pending", "Cancelled"), frame.local!!.messages.map { it.text })
+        assertFalse(pages.blocksLiveOpen(VoiceMode.LIVE))
+    }
+
+    @Test fun pageSpeechStopsOnlyForTheOwningFrameWithoutABand() {
+        val pages = AssistantPageState<String> { 0 }
+        val key = AssistantPageState.Key(1, 0, AssistantPages.NEW)
+        var stops = 0
+        pages.speechPage = key
+        pages.close(key.copy(index = 1)) { stops++ }
+        assertEquals(0, stops)
+        pages.close(key) { stops++ }
+        assertEquals(1, stops)
+        pages.speechPage = key
+        pages.close(key, bandActive = true) { stops++ }
+        assertEquals(1, stops)
+    }
+
+    @Test fun goLiveReturnsTheNewComposerStateOnlyOnceEvenWhenTheActionIsRetried() {
+        val pages = AssistantPageState<String> { 0 }
+        val key = AssistantPageState.Key(1, 0, AssistantPages.NEW)
+        pages.open(key, "new", false)
+        pages.visibility(key, true, null)
+        var starts = 0
+        fun goLive() = pages.action(key, "go-live") { frame ->
+            starts++
+            pages.update({ it.threadId != null }) { fail("Published while replacing") }
+            NexusPageResult.done(replacement = AssistantPages.thread(2, frame.threadId!!, null, false, true, liveActive = true))
+        }
+        val result = goLive()
+        assertSame(result, goLive())
+        assertNull((result.replacement!!.body as PageBody.Conversation).composer)
+        assertFalse(pages.frame(key)!!.dirty)
+        assertEquals(1, starts)
+    }
+
+    @Test fun failedLiveEscalationAnswersTheReopenedThreadOnce() {
+        val pages = AssistantPageState<String> { 0 }
+        val key = AssistantPageState.Key(1, 0, AssistantPages.THREAD + "id-1")
+        pages.beginTurn("id-1", "Pending", 20)
+        val frame = pages.open(key, "opened mid-turn", false)
+        pages.visibility(key, true, null)
+        var published = 0
+        TapTurnResult(true, "Fallback").finish({ false }, { text -> pages.answer(text, 21) { published++ } }, { fail(it) })
+        assertEquals(1, published)
+        assertEquals(listOf("Pending", "Fallback"), frame.local!!.messages.map { it.text })
     }
 
     @Test fun draftIdSurvivesBackUntilSendAndUnsavedTurnsStayInTheirFrame() {
@@ -166,9 +309,10 @@ class AssistantPagesTest {
         pages.close(key)
         val frame = pages.open(key, "b", false)
         assertEquals(id, frame.threadId)
-        pages.append(id, "question", at = 1)
+        pages.beginTurn(id, "question", at = 1)
         assertEquals("question", frame.local!!.messages.single().text)
-        pages.append(id, "question", "answer", 2)
+        pages.answer("answer", 2) {}
+        pages.finishTurn()
         assertEquals(listOf("question", "answer"), frame.local!!.messages.map { it.text })
         assertNull(pages.thread(id))
         pages.close(key)
