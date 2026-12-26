@@ -37,6 +37,11 @@ class AssistantLiveControllerTest {
         var closes = 0
         var ended = 0
         var choice = ""
+        val results = mutableListOf<Pair<AssistantToolCall, JSONObject>>()
+        var pauses = 0
+        var keepAlives = 0
+        override fun pauseInput() { pauses++ }
+        override fun mutedKeepAlive() { keepAlives++ }
         lateinit var emit: (LiveEvent) -> Unit
         val live = AssistantLiveController(scope, this, this, this) { scope.testScheduler.currentTime }
         override val route = LiveRoute.NO_PRIVATE_OUTPUT
@@ -56,7 +61,9 @@ class AssistantLiveControllerTest {
             val memory = AssistantSkillMemory()
             val gateway = AssistantSkillGateway(skills).also { skills.gateway = it }
             val tool = PluginSkillTool(skillEntry("stops"), gateway, { "test-session" }, { "test-turn" }, memory)
-            val registry = AssistantToolRegistry(liveCameraTools(vision), dynamicDefinitions = { listOf(tool) })
+            val write = PluginSkillTool(skillEntry("save", effect = com.anezium.rokidbus.shared.skills.SkillEffect.ACTION),
+                gateway, { "test-session" }, { "test-turn" }, memory)
+            val registry = AssistantToolRegistry(liveCameraTools(vision), dynamicDefinitions = { listOf(tool, write) })
             val id = history.newThreadId()
             return LiveSetup(LiveConfig("", "", "", false, liveArray()), LiveToolAdapter(registry, memory)) { u, a, im ->
                 history.appendTurn(id, u, a, im)
@@ -66,7 +73,7 @@ class AssistantLiveControllerTest {
         override fun audio(pcm: ByteArray) { sent++ }
         override fun image(jpeg: ByteArray) { images++ }
         override fun choice(text: String) { choice += text }
-        override fun results(outputs: List<Pair<AssistantToolCall, JSONObject>>) = Unit
+        override fun results(outputs: List<Pair<AssistantToolCall, JSONObject>>) { results.addAll(outputs) }
         override fun interrupt() = Unit
         override fun close() { closes++ }
     }
@@ -172,6 +179,8 @@ class AssistantLiveControllerTest {
         runCurrent()
         val chip = s.notices.single().actions.single()
         assertEquals("North", chip.label)
+        s.emit(LiveEvent.SpeechStarted)
+        runCurrent()
         s.live.choose("live-choice:stale:0")
         assertTrue(s.choice.isEmpty())
         s.live.choose(chip.id)
@@ -220,5 +229,60 @@ class AssistantLiveControllerTest {
         assertNull(goLiveAction(VoiceMode.TAP, false, false, "t"))
         assertNull(goLiveAction(VoiceMode.TAP, true, true, "t"))
         assertEquals("Go Live", goLiveAction(VoiceMode.TAP, true, false, "t")?.label)
+    }
+
+    @Test fun interruptedWriteReturnsOnceAndCannotBeReplayed() = runTest {
+        val s = start()
+        s.skills.handler = { null }
+        fun save(id: String) = s.emit(LiveEvent.Calls(listOf(AssistantToolCall(id, "sk_transit__save", "{}"))))
+        save("a")
+        runCurrent()
+        s.emit(LiveEvent.Interrupted)
+        runCurrent()
+        assertTrue(s.skills.cancels.isEmpty())
+        s.skills.gateway.onResult(skillResult(s.skills.invocations.single()))
+        runCurrent()
+        assertEquals("completed", s.results.single().second.getString("status"))
+        save("b")
+        runCurrent()
+        assertEquals(TOOL_ERROR_ALREADY_USED, s.results.last().second.getString("code"))
+        assertEquals(1, s.skills.invocations.size)
+        s.live.stop()
+    }
+
+    @Test fun cancellationOnlyDropsNamedCallsAndIdleSpeechPreservesReads() = runTest {
+        val s = start()
+        s.skills.handler = { null }
+        fun read(id: String) = AssistantToolCall(id, "sk_transit__stops", "{}")
+        s.emit(LiveEvent.Calls(listOf(read("a"), read("b"))))
+        runCurrent()
+        s.emit(LiveEvent.SpeechStarted)
+        runCurrent()
+        assertTrue(s.skills.cancels.isEmpty())
+        s.emit(LiveEvent.Cancel(setOf("a")))
+        runCurrent()
+        assertEquals(2, s.skills.invocations.size)
+        s.skills.gateway.onResult(skillResult(s.skills.invocations.last()))
+        runCurrent()
+        assertEquals("b", s.results.single().first.callId)
+        s.emit(LiveEvent.Calls(listOf(read("c"))))
+        runCurrent()
+        s.emit(LiveEvent.Interrupted)
+        runCurrent()
+        assertEquals(2, s.skills.cancels.size)
+        s.live.stop()
+    }
+
+    @Test fun blankCameraArgumentsAndMutedKeepAlive() = runTest {
+        val s = start()
+        s.emit(LiveEvent.Calls(listOf(AssistantToolCall("a", "start_vision", " "))))
+        runCurrent()
+        assertEquals(1, s.images)
+        s.live.command("live-blind")
+        s.live.command("live-mute")
+        advanceTimeBy(91_000)
+        assertEquals(1, s.pauses)
+        assertEquals(2, s.keepAlives)
+        s.live.stop()
     }
 }

@@ -506,7 +506,9 @@ class AssistantPluginService : NexusPluginService() {
         lateinit var controller: AssistantLiveController
         private var lease: NexusAudioSession? = null
         private var started = false
-        private val session = skillSessionFor(null)
+        // PluginSkillTool keeps the first 24 characters of the turn key.
+        private val session = skillSessionFor(null).take(16)
+        private var turnNumber = 1L
         private val owner = Any()
         private var workspace: WorkspaceController? = null
         private val enabled = authStore.liveVisionPolicy == LiveVisionPolicy.ON_REQUEST
@@ -582,12 +584,13 @@ class AssistantPluginService : NexusPluginService() {
             val memory = AssistantSkillMemory().apply { beginTurn(threadId) }
             val catalog = GatedSkillOperations.modelOffer(skillGateway.catalog(), confirmable = false)
             val operations = catalog.map { (entry, _) ->
-                PluginSkillTool(entry, skillGateway, { session }, { session }, memory)
+                PluginSkillTool(entry, skillGateway, { session }, { "$session:$turnNumber" }, memory)
             }
             val local = WorkspaceRuntime.get(applicationContext)
             currentCoroutineContext().ensureActive()
             workspace = local
             local.attach(owner)
+            local.refresh()
             val turn = local.contextForQuestion("", "").turn
             val registry = AssistantToolRegistry(
                 definitions = assistantProductivityTools(noteStore, reminderStore, reminderScheduler) +
@@ -596,14 +599,15 @@ class AssistantPluginService : NexusPluginService() {
                 sessionContext = { AssistantToolSessionContext(active = live === controller) },
                 dynamicDefinitions = { operations },
             )
-            val tools = LiveToolAdapter(registry, memory, turn)
+            val tools = LiveToolAdapter(registry, memory, turn, local::nextLiveTurn) { turnNumber++ }
             val prompt = NexusAgentPolicy.buildSystemPrompt(
                 customPrompt = authStore.customSystemPrompt(), currentDateTime = ZonedDateTime.now(),
+                memory = authStore.combinedAssistantContextForPrompt(),
                 availableToolNames = tools.names, workspaceEnabled = SEARCH_WORKSPACE_TOOL_NAME in tools.names,
             )
             val config = LiveConfig(key, model, liveInstructions(prompt, thread?.messages.orEmpty()),
                 fullDuplex, tools.declarations(engine))
-            return LiveSetup(config, tools, { turn?.finalEffectsAllowed() != false }) { user, answer, image ->
+            return LiveSetup(config, tools, tools::valid) { user, answer, image ->
                 if (keep && authStore.keepConversation()) serviceScope.launch(liveWrites) {
                     runCatching { threadStore.appendTurn(threadId, user, answer, hadPhoto = image) }
                 }

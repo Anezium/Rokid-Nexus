@@ -8,7 +8,12 @@ import com.anezium.rokidbus.shared.LinkStateBits
 import com.anezium.rokidbus.shared.skills.SkillLimits
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -66,8 +71,9 @@ internal class AssistantLiveController(
     private var needsText = false
     private var hadImage = false
     private var pendingChoice: String? = null
-    private var activeCalls = emptySet<String>()
-    private var toolsJob: Job? = null
+    private val activeCalls = mutableMapOf<String, Job>()
+    private val dispatchedActions = mutableSetOf<String>()
+    private val toolLock = Mutex()
     private var flareJob: Job? = null
     private var showingFlare: String? = null
     private var seconds = 0
@@ -231,14 +237,15 @@ internal class AssistantLiveController(
                 } else answer = (if (event.replace) event.text else answer + event.text).take(8192)
             }
             is LiveEvent.Calls -> execute(event.calls)
-            is LiveEvent.Cancel -> if (event.ids.any { it in activeCalls }) toolsJob?.cancel()
+            is LiveEvent.Cancel -> cancelReads(event.ids)
             LiveEvent.Done -> finishTurn()
         }
     }
 
     private fun execute(calls: List<AssistantToolCall>) {
         val prepared = setup ?: return
-        if (toolsJob?.isActive == true || state == LiveState.MUTED || unworn != null) {
+        if (calls.map { it.callId }.distinct().size != calls.size || activeCalls.isNotEmpty() ||
+            state == LiveState.MUTED || unworn != null) {
             transport.results(calls.map { it to liveJson("ok" to false, "code" to "unavailable") })
             return
         }
@@ -246,29 +253,49 @@ internal class AssistantLiveController(
         if (toolRounds > SkillLimits.ASSISTANT_MAX_TOOL_ROUNDS ||
             now() - toolsStarted >= SkillLimits.ASSISTANT_TURN_DEADLINE_MS
         ) return stop("Live tool limit reached")
-        activeCalls = calls.map { it.callId }.toSet()
-        toolsJob = scope.launch {
-            try {
-                val outputs = calls.map { call ->
-                    call to prepared.tools.execute(call) { event ->
-                        if (event.choices != null) {
-                            pendingChoice = event.choices.token
-                            host.notice(hud.choices(event.choices))
-                        } else if (call.name != "start_vision" && call.name != "stop_vision") render(event.summary)
+        // The hub permits one skill invocation per session. Give every call its own job so
+        // cancellation can remove a queued sibling without aborting an already dispatched write.
+        val outputs = mutableListOf<Pair<AssistantToolCall, JSONObject>>()
+        val jobs = calls.map { call ->
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    toolLock.withLock {
+                        if (prepared.tools.sideEffecting(call.name)) dispatchedActions += call.callId
+                        val result = prepared.tools.execute(call) { event ->
+                            if (event.choices != null) {
+                                pendingChoice = event.choices.token
+                                host.notice(hud.choices(event.choices))
+                            } else if (call.name != "start_vision" && call.name != "stop_vision") render(event.summary)
+                        }
+                        ensureActive()
+                        outputs += call to result
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    stop("Live tool unavailable")
+                } finally {
+                    dispatchedActions.remove(call.callId)
+                    activeCalls.remove(call.callId)
                 }
-                ensureActive()
-                if (prepared.valid()) transport.results(outputs) else stop("Workspace access changed")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                stop("Live tool unavailable")
             }
+            activeCalls[call.callId] = job
+            job
+        }
+        jobs.forEach { it.start() }
+        scope.launch {
+            jobs.joinAll()
+            if (!prepared.valid()) stop("Workspace access changed")
+            else if (outputs.isNotEmpty()) transport.results(outputs)
         }
     }
 
+    private fun cancelReads(ids: Set<String>) {
+        (ids - dispatchedActions).forEach { activeCalls.remove(it)?.cancel() }
+    }
+
     private fun interrupt() {
-        toolsJob?.cancel()
+        cancelReads(activeCalls.keys.toSet())
         pendingChoice = null
         inputItem = null
         output.flush()
@@ -276,10 +303,8 @@ internal class AssistantLiveController(
         answer = ""
         user = ""
         hadImage = false
-        if (toolRounds > 0) {
-            toolRounds = 0
-            setup?.tools?.nextTurn()
-        }
+        needsText = false
+        // Only a completed turn retires action guards. A barge-in can retry a committed call.
         if (state == LiveState.SPEAKING) change(LiveState.LISTENING)
     }
 
@@ -307,7 +332,7 @@ internal class AssistantLiveController(
         needsText = false
         toolRounds = 0
         inputItem = null
-        setup?.tools?.nextTurn()
+        if (activeCalls.isEmpty()) setup?.tools?.nextTurn()
         if (state == LiveState.SPEAKING) change(LiveState.LISTENING) else host.publish(status)
     }
 

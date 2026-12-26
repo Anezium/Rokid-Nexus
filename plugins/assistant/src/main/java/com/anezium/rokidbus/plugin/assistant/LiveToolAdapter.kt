@@ -11,15 +11,28 @@ internal class LiveToolEvent(val summary: String, val choices: AssistantSkillMem
 internal class LiveToolAdapter(
     private val registry: AssistantToolRegistry,
     private val memory: AssistantSkillMemory,
-    private val workspace: WorkspaceTurnAccess? = null,
+    private var workspace: WorkspaceTurnAccess? = null,
+    private val renew: (WorkspaceTurnAccess) -> WorkspaceTurnAccess? = { null },
+    private val advance: () -> Unit = {},
 ) {
     private val features = AssistantProviderFeatures(true, true)
     private fun phase() = registry.newExecutionPhase(features, workspace?.version, workspace)
     private var turn = phase()
+    private val initialVersion = workspace?.version
+    private val actions = mutableSetOf<String>()
     private val seen = mutableSetOf<String>()
     val names get() = turn.availableDefinitions.map { it.name }
 
+    fun valid(): Boolean = workspace?.version == initialVersion &&
+        workspace?.finalEffectsAllowed() != false && workspace?.isUsable() != false
+
+    fun sideEffecting(name: String) = turn.availableDefinitions.any { it.name == name && it.sideEffecting }
+
     fun nextTurn() {
+        seen.clear()
+        actions.clear()
+        advance()
+        workspace = workspace?.let(renew)
         memory.endTurn()
         turn = phase()
     }
@@ -41,7 +54,13 @@ internal class LiveToolAdapter(
         if (call.callId.length !in 1..128 || call.argumentsJson.length > 65536 ||
             seen.size >= 1024 || !seen.add(call.callId)
         ) return liveJson("ok" to false, "code" to TOOL_ERROR_INVALID_CALL)
-        val result = withTimeoutOrNull(20_000) { turn.execute(call) } ?: AssistantToolResult.Error("timeout")
+        // Plugin operations may normally run more than once. A retried Live action, even with
+        // a different call id, must not dispatch another write after a barge-in.
+        val action = sideEffecting(call.name)
+        if (action && !actions.add(call.name)) return liveJson("ok" to false, "code" to TOOL_ERROR_ALREADY_USED)
+        val result = withTimeoutOrNull(20_000) { turn.execute(call) }
+            ?: return if (action) liveJson("ok" to false, "status" to "outcome_unknown")
+            else liveJson("ok" to false, "code" to "timeout")
         currentCoroutineContext().ensureActive()
         val output = when (result) {
             is AssistantToolResult.Json -> JSONObject(result.text)

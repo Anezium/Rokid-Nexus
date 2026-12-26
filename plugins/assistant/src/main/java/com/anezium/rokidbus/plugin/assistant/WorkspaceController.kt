@@ -315,6 +315,15 @@ internal class WorkspaceController(
             turn?.takeIf { activeTurn === it }, prefetch.carriesEvidence)
     }
 
+    /** Live retains earlier answers, but each question gets a fresh search and citation budget. */
+    fun nextLiveTurn(previous: WorkspaceTurnAccess): WorkspaceTurn? = synchronized(lock) {
+        if (previous !is WorkspaceTurn || !previous.isUsable()) return@synchronized null
+        val next = WorkspaceTurn(++turnSequence, previous.snapshot, previous.resolution, this, elapsed)
+        previous.withdraw("superseded")
+        activeTurn = next
+        next
+    }
+
     override fun isLive(turn: WorkspaceTurn): Boolean {
         if (suppressed || dirty || activeTurn !== turn) return false
         val snapshot = store.snapshot()

@@ -42,8 +42,30 @@ class LiveToolAdapterTest {
         assertTrue(call("a").getBoolean("ok"))
         assertFalse(call("b").getBoolean("ok"))
         adapter.nextTurn()
-        assertFalse(call("a").getBoolean("ok"))
-        assertTrue(call("c").getBoolean("ok"))
+        assertTrue(call("a").getBoolean("ok"))
+        assertFalse(call("c").getBoolean("ok"))
         assertEquals(2, calls)
+    }
+
+    @Test fun renewWorkspaceAndRejectAChangedSource() = runTest {
+        val turns = mutableListOf(FakeWorkspaceTurn())
+        val adapter = LiveToolAdapter(AssistantToolRegistry(listOf(SearchWorkspaceTool())), AssistantSkillMemory(),
+            turns.first(), { FakeWorkspaceTurn().also(turns::add) })
+        repeat(3) { index ->
+            if (index > 0) adapter.nextTurn()
+            val call = AssistantToolCall("1", SEARCH_WORKSPACE_TOOL_NAME, """{"query":"term$index"}""")
+            assertFalse(adapter.execute(call) {}.has("code"))
+            assertTrue(adapter.valid())
+        }
+        assertEquals(listOf(1, 1, 1), turns.map { it.executions })
+        turns.last().revision++
+        assertFalse(adapter.valid())
+    }
+
+    @Test fun liveExcludesSendAndPrepareForRelayAndSms() {
+        val entries = listOf("relay" to "reply", "sms" to "sms").flatMap { (provider, suffix) ->
+            listOf("prepare_", "send_").map { skillEntry(it + suffix).copy(providerId = provider) }
+        }
+        assertTrue(GatedSkillOperations.modelOffer(entries, confirmable = false).isEmpty())
     }
 }
