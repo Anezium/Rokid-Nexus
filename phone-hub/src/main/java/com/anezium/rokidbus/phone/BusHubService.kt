@@ -1000,8 +1000,27 @@ class BusHubService : Service() {
         }
     }
 
+    private val debugAudioHost = object : DebugAudioHost {
+        override fun hasActiveAudioLease(): Boolean =
+            BuildConfig.DEBUG && audioLeaseArbitrator.snapshot()?.streamStarted == true
+
+        override fun activeLeaseSummary(): String? {
+            if (!BuildConfig.DEBUG) return null
+            val lease = audioLeaseArbitrator.snapshot()?.takeIf { it.streamStarted } ?: return null
+            val owner = lease.holderPluginId ?: lease.internalTag ?: lease.leaseId
+            return "${lease.side.name.lowercase()}:$owner"
+        }
+
+        override fun injectPcmFrame(data: ByteArray, offset: Int, length: Int): Boolean {
+            if (!BuildConfig.DEBUG) return false
+            if (audioLeaseArbitrator.snapshot()?.streamStarted != true) return false
+            return forwardAudioFrame(data, offset, length)
+        }
+    }
+
     private val audioCallback = object : IAudioStreamCbk {
         override fun onAudioReceived(data: ByteArray, offset: Int, length: Int) {
+            if (DebugAudioBridge.isSuppressingHardwareMic()) return
             runCatching {
                 forwardAudioFrame(data, offset, length)
             }.onFailure {
@@ -1049,6 +1068,7 @@ class BusHubService : Service() {
         super.onCreate()
         NexusPhoneState.restore(applicationContext)
         activeInstance = this
+        if (BuildConfig.DEBUG) DebugAudioBridge.attach(debugAudioHost)
         youtubeSetup = YoutubeSetupController(
             applicationContext,
             connected = { linkState() and (LinkStateBits.CXR_CONTROL_UP or LinkStateBits.SPP_DATA_UP) != 0 },
@@ -1522,6 +1542,7 @@ class BusHubService : Service() {
         sppProvisioning.shutdownNow()
         if (::speechSessionManager.isInitialized) speechSessionManager.close()
         stopAudioLease(InternalAudioStopReason.HUB_STOPPED)
+        if (BuildConfig.DEBUG) DebugAudioBridge.detach(debugAudioHost)
         snapshotCaptureJob?.cancel()
         snapshotCaptureScope.cancel()
         if (::phoneTtsDispatcher.isInitialized) phoneTtsDispatcher.shutdown()
@@ -3409,7 +3430,8 @@ class BusHubService : Service() {
             replyToAudioRequest(envelope, replyRemote, JSONObject().put("granted", false).put("reason", "BUSY"), replyBinder, holderPluginId)
             return
         }
-        if (link == null || !isCxrUp()) {
+        val useVirtualMic = DebugAudioBridge.isVirtualMicEnabled() && (link == null || !isCxrUp())
+        if (!useVirtualMic && (link == null || !isCxrUp())) {
             replyToAudioRequest(envelope, replyRemote, JSONObject().put("granted", false).put("reason", "NO_CXR"), replyBinder, holderPluginId)
             return
         }
@@ -3427,15 +3449,21 @@ class BusHubService : Service() {
         }
 
         audioHandler.post {
-            val started = runCatching {
-                link.setInterruptAiWake(true)
-                link.setCXRAudioCbk(audioCallback)
-                val streamStarted = link.startAudioStream(CXR_AUDIO_PCM)
-                log("CXR audio start streamStarted=$streamStarted")
-                streamStarted
-            }.getOrElse {
-                log("CXR audio start failed ${it.javaClass.simpleName}: ${it.message}")
-                false
+            val started = if (useVirtualMic) {
+                log("Debug virtual mic lease started leaseId=${lease.leaseId}")
+                true
+            } else {
+                runCatching {
+                    val activeLink = link ?: return@runCatching false
+                    activeLink.setInterruptAiWake(true)
+                    activeLink.setCXRAudioCbk(audioCallback)
+                    val streamStarted = activeLink.startAudioStream(CXR_AUDIO_PCM)
+                    log("CXR audio start streamStarted=$streamStarted")
+                    streamStarted
+                }.getOrElse {
+                    log("CXR audio start failed ${it.javaClass.simpleName}: ${it.message}")
+                    false
+                }
             }
             if (!started) {
                 audioLeaseArbitrator.clearIf { it.leaseId == lease.leaseId }
@@ -3455,12 +3483,13 @@ class BusHubService : Service() {
                 // A concurrent revoke may have run stopAudioStreamQuietly() before our
                 // startAudioStream() landed; stop again so no orphan stream survives.
                 stopAudioStreamQuietly()
-                val reason = if (isCxrUp()) "START_FAILED" else "NO_CXR"
+                val reason = if (useVirtualMic || isCxrUp()) "START_FAILED" else "NO_CXR"
                 replyToAudioRequest(envelope, replyRemote, JSONObject().put("granted", false).put("reason", reason), replyBinder, holderPluginId)
                 return@post
             }
 
             silenceSpeechForMicrophone()
+            if (BuildConfig.DEBUG) DebugAudioBridge.notifyLeaseChanged(true)
             replyToAudioRequest(
                 envelope,
                 replyRemote,
@@ -3482,7 +3511,8 @@ class BusHubService : Service() {
     ): InternalAudioAcquireResult {
         val link = cxrLink
         if (audioLeaseArbitrator.snapshot() != null) return InternalAudioAcquireResult.BUSY
-        if (link == null || !isCxrUp()) return InternalAudioAcquireResult.NO_LINK
+        val useVirtualMic = DebugAudioBridge.isVirtualMicEnabled() && (link == null || !isCxrUp())
+        if (!useVirtualMic && (link == null || !isCxrUp())) return InternalAudioAcquireResult.NO_LINK
         val lease = AudioLease(
             leaseId = UUID.randomUUID().toString(),
             side = AudioLeaseSide.INTERNAL,
@@ -3494,11 +3524,17 @@ class BusHubService : Service() {
         if (!audioLeaseArbitrator.tryAcquire(lease)) return InternalAudioAcquireResult.BUSY
 
         val result = runOnAudioMain {
-            val started = runCatching {
-                link.setInterruptAiWake(true)
-                link.setCXRAudioCbk(audioCallback)
-                link.startAudioStream(CXR_AUDIO_PCM)
-            }.getOrDefault(false)
+            val started = if (useVirtualMic) {
+                log("Debug virtual mic internal lease started tag=$tag")
+                true
+            } else {
+                runCatching {
+                    val activeLink = link ?: return@runCatching false
+                    activeLink.setInterruptAiWake(true)
+                    activeLink.setCXRAudioCbk(audioCallback)
+                    activeLink.startAudioStream(CXR_AUDIO_PCM)
+                }.getOrDefault(false)
+            }
             if (!started) {
                 audioLeaseArbitrator.clearIf { it.leaseId == lease.leaseId }
                 stopAudioStreamQuietly()
@@ -3515,13 +3551,14 @@ class BusHubService : Service() {
                 // Match plugin acquisition's post-start double check so a concurrent link
                 // revoke cannot leave an orphan stream running.
                 stopAudioStreamQuietly()
-                if (isCxrUp()) {
+                if (useVirtualMic || isCxrUp()) {
                     InternalAudioAcquireResult.START_FAILED
                 } else {
                     InternalAudioAcquireResult.NO_LINK
                 }
             } else {
                 silenceSpeechForMicrophone()
+                if (BuildConfig.DEBUG) DebugAudioBridge.notifyLeaseChanged(true)
                 InternalAudioAcquireResult.OK
             }
         }
@@ -3550,13 +3587,19 @@ class BusHubService : Service() {
         val leaseToStop = audioLeaseArbitrator.clearIf {
             it.side == AudioLeaseSide.INTERNAL && it.internalTag == tag
         }
-        if (leaseToStop != null) stopAudioStreamQuietly()
+        if (leaseToStop != null) {
+            stopAudioStreamQuietly()
+            if (BuildConfig.DEBUG) DebugAudioBridge.notifyLeaseChanged(false)
+        }
     }
 
     private fun releaseAudioLease(envelope: BusEnvelope, replyRemote: Boolean, replyBinder: IBinder?) {
         val leaseId = envelope.payload.optString("leaseId")
         val leaseToStop = audioLeaseArbitrator.clearIf { it.leaseId == leaseId }
-        if (leaseToStop != null) stopAudioStreamQuietly()
+        if (leaseToStop != null) {
+            stopAudioStreamQuietly()
+            if (BuildConfig.DEBUG) DebugAudioBridge.notifyLeaseChanged(false)
+        }
         replyToAudioRequest(envelope, replyRemote, JSONObject().put("released", true), replyBinder, leaseToStop?.holderPluginId)
         leaseToStop?.let { finalizeBackgroundPluginForLease(it, "RELEASED") }
     }
@@ -3568,6 +3611,7 @@ class BusHubService : Service() {
         if (leaseToStop != null) {
             log("Audio lease ${leaseToStop.leaseId} released after $reason")
             stopAudioStreamQuietly()
+            if (BuildConfig.DEBUG) DebugAudioBridge.notifyLeaseChanged(false)
             finalizeBackgroundPluginForLease(leaseToStop, reason)
         }
     }
@@ -3594,6 +3638,7 @@ class BusHubService : Service() {
 
     private fun finishRevokedAudioLease(leaseToRevoke: AudioLease, reason: String) {
         stopAudioStreamQuietly()
+        if (BuildConfig.DEBUG) DebugAudioBridge.notifyLeaseChanged(false)
         if (leaseToRevoke.side == AudioLeaseSide.INTERNAL) {
             leaseToRevoke.internalConsumer?.onStopped(InternalAudioStopReason.LINK_LOST)
             return
@@ -3618,6 +3663,7 @@ class BusHubService : Service() {
         val leaseToStop = audioLeaseArbitrator.clear()
         if (leaseToStop != null) {
             stopAudioStreamQuietly()
+            if (BuildConfig.DEBUG) DebugAudioBridge.notifyLeaseChanged(false)
             if (leaseToStop.side == AudioLeaseSide.INTERNAL) {
                 leaseToStop.internalConsumer?.onStopped(internalReason)
             }
@@ -3658,15 +3704,15 @@ class BusHubService : Service() {
         }
     }
 
-    private fun forwardAudioFrame(data: ByteArray, offset: Int, length: Int) {
+    private fun forwardAudioFrame(data: ByteArray, offset: Int, length: Int): Boolean {
         val safeOffset = offset.coerceIn(0, data.size)
         val safeLength = length.coerceAtMost(data.size - safeOffset)
-        if (safeLength <= 0) return
+        if (safeLength <= 0) return false
         val leaseSnapshot = audioLeaseArbitrator.withActive { current ->
             val seq = current.seq
             current.seq += 1
             current.copy(seq = seq)
-        } ?: return
+        } ?: return false
         if (leaseSnapshot.side == AudioLeaseSide.INTERNAL) {
             leaseSnapshot.internalConsumer?.onPcm(
                 data = data,
@@ -3675,7 +3721,7 @@ class BusHubService : Service() {
                 seq = leaseSnapshot.seq,
                 elapsedRealtimeMs = SystemClock.elapsedRealtime(),
             )
-            return
+            return true
         }
         val chunk = data.copyOfRange(safeOffset, safeOffset + safeLength)
         val elapsedRealtime = SystemClock.elapsedRealtime()
@@ -3694,6 +3740,7 @@ class BusHubService : Service() {
             binary = chunk,
         )
         deliverAudioToHolder(leaseSnapshot, frame)
+        return true
     }
 
     private fun deliverAudioToHolder(lease: AudioLease, envelope: BusEnvelope) {
