@@ -83,10 +83,11 @@ class LiveToolAdapterTest {
 
     @Test fun renewWorkspaceAndRejectAChangedSource() = runTest {
         val turns = mutableListOf(FakeWorkspaceTurn())
-        val adapter = LiveToolAdapter(AssistantToolRegistry(listOf(SearchWorkspaceTool())), AssistantSkillMemory(),
-            turns.first(), { FakeWorkspaceTurn().also(turns::add) })
+        val workspace = LiveWorkspace(turns.first(), { FakeWorkspaceTurn().also(turns::add) })
+        val adapter = LiveToolAdapter(AssistantToolRegistry(listOf(workspace)), AssistantSkillMemory(), workspace)
         repeat(3) { index ->
             if (index > 0) adapter.nextTurn()
+            if (index == 2) turns.last().result = WorkspaceSearchResult("matches", 1)
             val call = AssistantToolCall("1", SEARCH_WORKSPACE_TOOL_NAME, """{"query":"term$index"}""")
             assertFalse(adapter.execute(call) {}.has("code"))
             assertTrue(adapter.valid())
@@ -94,6 +95,28 @@ class LiveToolAdapterTest {
         assertEquals(listOf(1, 1, 1), turns.map { it.executions })
         turns.last().revision++
         assertFalse(adapter.valid())
+    }
+
+    @Test fun staleUnusedWorkspaceCanRenewDuringASearchOrAtTheNextTurn() = runTest {
+        val stale = FakeWorkspaceTurn().apply { revision++ }
+        var fresh: FakeWorkspaceTurn? = null
+        val workspace = LiveWorkspace(stale, { fresh })
+        val adapter = LiveToolAdapter(AssistantToolRegistry(listOf(workspace)), AssistantSkillMemory(), workspace)
+        assertTrue(adapter.valid())
+        assertTrue(SEARCH_WORKSPACE_TOOL_NAME in adapter.names)
+        adapter.nextTurn()
+        assertTrue(adapter.valid())
+        assertNull(workspace.turn)
+        val ready = FakeWorkspaceTurn()
+        fresh = ready
+        val call = AssistantToolCall("find", SEARCH_WORKSPACE_TOOL_NAME, """{"query":"term"}""")
+        assertFalse(adapter.execute(call) {}.has("code"))
+        assertEquals(1, ready.executions)
+        ready.revision++
+        assertTrue(adapter.valid())
+        fresh = FakeWorkspaceTurn()
+        adapter.nextTurn()
+        assertSame(fresh, workspace.turn)
     }
 
     @Test fun liveExcludesSendAndPrepareForRelayAndSms() {

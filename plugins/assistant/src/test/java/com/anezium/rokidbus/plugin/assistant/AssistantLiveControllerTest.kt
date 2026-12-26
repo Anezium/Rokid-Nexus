@@ -28,6 +28,7 @@ class AssistantLiveControllerTest {
     private inner class Session(scope: TestScope, transport: LiveSessionTransport? = null, output: LiveOutput? = null) : LiveHost, LiveSessionTransport, LiveOutput {
         val history = AssistantThreadStore(folder.newFolder())
         val skills = FakeSkillTransport()
+        val workspaceTurn = FakeWorkspaceTurn()
         val cards = mutableListOf<Pair<NexusActivity, Boolean>>()
         val notices = mutableListOf<NexusNotice>()
         var cue: NexusPin? = null
@@ -71,9 +72,11 @@ class AssistantLiveControllerTest {
             val tool = PluginSkillTool(skillEntry("stops"), gateway, { "test-session" }, { "test-turn" }, memory)
             val write = PluginSkillTool(skillEntry("save", effect = com.anezium.rokidbus.shared.skills.SkillEffect.ACTION),
                 gateway, { "test-session" }, { "test-turn" }, memory)
-            val registry = AssistantToolRegistry(liveCameraTools(vision), dynamicDefinitions = { listOf(tool, write) })
+            val workspace = LiveWorkspace(workspaceTurn, { workspaceTurn })
+            val registry = AssistantToolRegistry(liveCameraTools(vision) + workspace, dynamicDefinitions = { listOf(tool, write) })
+            val tools = LiveToolAdapter(registry, memory, workspace)
             val id = history.newThreadId()
-            return LiveSetup(LiveConfig("", "", "", false, liveArray()), LiveToolAdapter(registry, memory)) { u, a, im ->
+            return LiveSetup(LiveConfig("", "", "", false, liveArray()), tools, tools::valid) { u, a, im ->
                 history.appendTurn(id, u, a, im)
             }
         }
@@ -191,6 +194,23 @@ class AssistantLiveControllerTest {
         s.emit(LiveEvent.Ready)
         runCurrent()
         assertEquals(LiveState.IDLE, s.live.state)
+    }
+
+    @Test fun onlyInvalidatingSuppliedWorkspaceEvidenceEndsLive() = runTest {
+        val unused = start()
+        unused.workspaceTurn.revision++
+        advanceTimeBy(1100)
+        assertEquals(LiveState.LISTENING, unused.live.state)
+        unused.live.stop()
+        val used = start()
+        used.workspaceTurn.result = WorkspaceSearchResult("matches", 1)
+        used.emit(LiveEvent.Calls(listOf(AssistantToolCall("search", SEARCH_WORKSPACE_TOOL_NAME, """{"query":"term"}"""))))
+        runCurrent()
+        assertTrue(used.workspaceTurn.evidence)
+        used.workspaceTurn.revision++
+        advanceTimeBy(1100)
+        assertEquals(LiveState.ERROR, used.live.state)
+        assertEquals(1, used.ended)
     }
 
     @Test fun delayedTranscriptionIsMatchedByItemId() = runTest {

@@ -316,10 +316,20 @@ internal class WorkspaceController(
     }
 
     /** Live retains earlier answers, but each question gets a fresh search and citation budget. */
-    fun nextLiveTurn(previous: WorkspaceTurnAccess): WorkspaceTurn? = synchronized(lock) {
-        if (previous !is WorkspaceTurn || !previous.isUsable()) return@synchronized null
-        val next = WorkspaceTurn(++turnSequence, previous.snapshot, previous.resolution, this, elapsed)
-        previous.withdraw("superseded")
+    fun nextLiveTurn(previous: WorkspaceTurnAccess?): WorkspaceTurn? = synchronized(lock) {
+        val prior = previous as? WorkspaceTurn
+        val current = prior?.takeIf { it.isUsable() }
+        if (current == null && prior?.finalEffectsAllowed() == false) return@synchronized prior
+        // Never switch snapshots after sending evidence. A search still performs the
+        // grant and root checks before returning anything from a newly validated index.
+        val snapshot = current?.snapshot ?: store.snapshot().takeIf {
+            !dirty && !suppressed && it.state.settings.enabled && it.state.validated &&
+                it.retriever != null && it.state.index != null
+        } ?: return@synchronized null
+        val resolution = current?.resolution ?: WorkspaceFileResolver.resolve("", snapshot.state.index!!.documents)
+        val next = WorkspaceTurn(++turnSequence, snapshot, resolution, this, elapsed,
+            retainedEvidence = current?.evidenceSupplied == true)
+        prior?.withdraw("superseded")
         activeTurn = next
         next
     }

@@ -614,16 +614,16 @@ class AssistantPluginService : NexusPluginService() {
             currentCoroutineContext().ensureActive()
             workspace = local
             local.attach(owner)
-            local.refresh()
-            val turn = local.contextForQuestion("", "").turn
+            val context = local.contextForQuestion("", "")
+            val search = if (context.enabled) LiveWorkspace(context.turn, local::nextLiveTurn) else null
             val registry = AssistantToolRegistry(
                 definitions = assistantProductivityTools(noteStore, reminderStore, reminderScheduler) +
-                    assistantCalendarTools(calendarGateway) + SearchWorkspaceTool { live === controller } +
+                    assistantCalendarTools(calendarGateway) + listOfNotNull(search) +
                     if (cameraAllowed()) liveCameraTools(vision) else emptyList(),
                 sessionContext = { AssistantToolSessionContext(active = live === controller) },
                 dynamicDefinitions = { operations },
             )
-            val tools = LiveToolAdapter(registry, memory, turn, local::nextLiveTurn) { turnNumber++ }
+            val tools = LiveToolAdapter(registry, memory, search) { turnNumber++ }
             val prompt = NexusAgentPolicy.buildSystemPrompt(
                 customPrompt = authStore.customSystemPrompt(), currentDateTime = ZonedDateTime.now(),
                 memory = authStore.combinedAssistantContextForPrompt(),

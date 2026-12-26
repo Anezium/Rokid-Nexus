@@ -9,23 +9,46 @@ import org.json.JSONObject
 
 internal class LiveToolEvent(val summary: String, val choices: AssistantSkillMemory.PendingChoices? = null)
 
+/** Live declares tools once. Resolve the current validated index at search time so an
+ * initial background check or an edit to an unused folder need not restart the session. */
+internal class LiveWorkspace(
+    initial: WorkspaceTurnAccess?,
+    private val renew: (WorkspaceTurnAccess?) -> WorkspaceTurnAccess?,
+    private val search: SearchWorkspaceTool = SearchWorkspaceTool(),
+) : AssistantToolDefinition by search {
+    var turn = initial
+        private set
+
+    override fun bindToTurn(workspaceVersion: Pair<Long, Long>?, workspaceTurn: WorkspaceTurnAccess?) = this
+
+    override fun isAvailable(context: AssistantToolAvailabilityContext) =
+        context.session.active && context.provider.supportsTools && context.provider.supportsWorkspaceSearch
+
+    fun nextTurn() {
+        if (turn?.finalEffectsAllowed() != false) turn = renew(turn)
+    }
+
+    override suspend fun execute(call: AssistantToolCall, arguments: JSONObject): AssistantToolResult {
+        if (turn?.isUsable() != true) nextTurn()
+        val current = turn?.takeIf { it.isUsable() && it.hasSearchableText() }
+            ?: return AssistantToolResult.Error(executionFailureCode)
+        return search.bindToTurn(current.version, current).execute(call, arguments)
+    }
+}
+
 internal class LiveToolAdapter(
     private val registry: AssistantToolRegistry,
     private val memory: AssistantSkillMemory,
-    private var workspace: WorkspaceTurnAccess? = null,
-    private val renew: (WorkspaceTurnAccess) -> WorkspaceTurnAccess? = { null },
+    private val workspace: LiveWorkspace? = null,
     private val advance: () -> Unit = {},
 ) {
     private val features = AssistantProviderFeatures(true, true)
-    private fun phase() = registry.newExecutionPhase(features, workspace?.version, workspace)
-    private var turn = phase()
-    private val initialVersion = workspace?.version
+    private var turn = registry.newExecutionPhase(features)
     private val actions = mutableSetOf<Pair<String, String>>()
     private val seen = mutableSetOf<String>()
     val names get() = turn.availableDefinitions.map { it.name }
 
-    fun valid(): Boolean = workspace?.version == initialVersion &&
-        workspace?.finalEffectsAllowed() != false && workspace?.isUsable() != false
+    fun valid(): Boolean = workspace?.turn?.finalEffectsAllowed() != false
 
     fun nextTurn(preserveActions: Boolean = false) {
         if (!preserveActions) {
@@ -33,9 +56,9 @@ internal class LiveToolAdapter(
             actions.clear()
         }
         advance()
-        workspace = workspace?.let(renew)
+        workspace?.nextTurn()
         memory.endTurn()
-        turn = phase()
+        turn = registry.newExecutionPhase(features)
     }
 
     fun declarations(engine: LiveEngine) = JSONArray().apply {
@@ -56,6 +79,7 @@ internal class LiveToolAdapter(
         event: (LiveToolEvent) -> Unit,
     ): JSONObject {
         currentCoroutineContext().ensureActive()
+        workspace?.turn?.beforeSend(false)
         if (call.callId.length !in 1..128 || call.argumentsJson.length > 65536 ||
             seen.size >= 1024 || !seen.add(call.callId)
         ) return liveJson("ok" to false, "code" to TOOL_ERROR_INVALID_CALL)
