@@ -45,6 +45,8 @@ internal interface LiveHost {
     fun publish(status: LiveStatus)
     fun ended(error: String?)
     fun cameraAllowed(): Boolean
+    fun supportsStream(): Boolean = false
+    fun openStream(frame: (ByteArray) -> Unit, ended: (Boolean) -> Unit): LiveStream? = null
     suspend fun capture(): ByteArray?
     suspend fun prepare(vision: LiveVisionController, fullDuplex: Boolean): LiveSetup
 }
@@ -102,7 +104,7 @@ internal class AssistantLiveController(
         private set
     private val running get() = state in setOf(LiveState.CONNECTING, LiveState.LISTENING, LiveState.SPEAKING, LiveState.MUTED)
     val status: LiveStatus get() = LiveStatus(if (output.transientLoss) LiveState.MUTED else state,
-        output.route, vision.capturing, host.cameraAllowed())
+        output.route, vision.capturing, host.cameraAllowed(), vision.supportsStream, vision.remainingSeconds)
     private val listening get() = acquired && running && status.state != LiveState.MUTED && unworn == null
     private val band = LiveNoticeBand(scope, now, host::notice, host::updateNotice, host::hideNotice,
         cue = { listOfNotNull("MIC".takeIf { listening }, "CAM".takeIf { status.capturingPhoto }).joinToString(" · ") },
@@ -115,6 +117,8 @@ internal class AssistantLiveController(
             band.refreshCue()
             if (running) render()
         },
+        host::supportsStream, host::openStream, now,
+        failed = { if (running) render("Vision unavailable") },
     )
 
     fun start(bits: Int) {
@@ -130,6 +134,8 @@ internal class AssistantLiveController(
             val started = now()
             while (running) {
                 delay(1000)
+                vision.tick()
+                if (vision.streaming) render()
                 updateCue()
                 if ((state == LiveState.MUTED || output.transientLoss) && now() >= nextKeepAlive) {
                     transport.mutedKeepAlive()
@@ -165,8 +171,9 @@ internal class AssistantLiveController(
         when (code) {
             ActivitySurfaceContract.ERROR_ACTIVITY_DISABLED -> stop("Live activities disabled")
             PinSurfaceContract.ERROR_PIN_RATE_LIMITED, PinSurfaceContract.ERROR_INVALID_PIN -> if (vision.capturing) {
+                val message = if (vision.streaming) "Vision unavailable" else PHOTO_UNAVAILABLE
                 vision.stop()
-                render(PHOTO_UNAVAILABLE)
+                render(message)
             }
             NoticeSurfaceContract.ERROR_NOTICE_RATE_LIMITED -> band.rejected()
         }
@@ -279,6 +286,13 @@ internal class AssistantLiveController(
                 change(LiveState.LISTENING)
             }
             "live-see" -> return takePhoto()
+            "live-vision" -> {
+                if (!vision.startStream()) {
+                    render("Vision unavailable")
+                    return false
+                }
+            }
+            "live-vision-off" -> vision.stopStream()
             "live-blind" -> {
                 vision.stop()
                 render()

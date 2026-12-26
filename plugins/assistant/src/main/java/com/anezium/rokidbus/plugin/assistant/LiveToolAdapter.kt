@@ -252,9 +252,18 @@ internal class VoiceSessionTool(
     override suspend fun execute(call: AssistantToolCall, arguments: JSONObject) = run()
 }
 
-internal fun liveCameraTools(vision: LiveVisionController): List<AssistantToolDefinition> = listOf(
-    LiveCameraTool(TAKE_PHOTO_TOOL_NAME, TAKE_PHOTO_TOOL_DESCRIPTION) { vision.photo() },
-)
+internal fun liveCameraTools(vision: LiveVisionController): List<AssistantToolDefinition> = buildList {
+    add(LiveCameraTool(TAKE_PHOTO_TOOL_NAME, TAKE_PHOTO_TOOL_DESCRIPTION) { vision.photo() })
+    if (vision.supportsStream) {
+        add(LiveCameraTool("start_vision", "Watch continuously for one minute only on explicit request.") {
+            vision.startStream()
+        })
+        add(LiveCameraTool("stop_vision", "Stop watching immediately on request.") {
+            vision.stopStream()
+            true
+        })
+    }
+}
 
 private class LiveCameraTool(
     override val name: String,

@@ -237,7 +237,8 @@ internal object AssistantPhoneUi {
         private val detail = NexusUi.cardBody(context, "")
         private var voiceAction = ""
         private val voice = tileButton(context) { command(voiceAction) }
-        private val photo = tileButton(context) { command("live-see") }
+        private var cameraAction = "live-see"
+        private val photo = tileButton(context) { command(cameraAction) }
         private val stop = tileButton(context) { command("live-end") }.apply {
             text = "Stop Live"
             setTextColor(NexusUi.DANGER)
@@ -274,8 +275,9 @@ internal object AssistantPhoneUi {
             voiceAction = if (muted) "live-unmute" else "live-mute"
             voice.text = if (muted) "Unmute" else "Mute"
             voice.visibility = if (connecting) View.GONE else View.VISIBLE
-            photo.text = if (status.capturingPhoto) "Photo…" else "Photo"
-            photo.isEnabled = !status.capturingPhoto
+            cameraAction = status.cameraAction
+            photo.text = if (status.capturingPhoto && !status.supportsStream) "Photo…" else status.cameraLabel
+            photo.isEnabled = !status.capturingPhoto || status.cameraSeconds != null
             photo.visibility = if (connecting || !status.visionEnabled) View.GONE else View.VISIBLE
         }
 
@@ -727,11 +729,11 @@ internal object AssistantPhoneUi {
 
 /** Where the running session is heard; the route is only known once audio is open. */
 internal fun liveDetail(status: LiveStatus): String =
-    when (status.state) {
+    listOfNotNull(status.cameraDetail.takeIf { status.cameraSeconds != null }, when (status.state) {
         LiveState.CONNECTING -> "Setting up the conversation"
         LiveState.MUTED -> "Microphone paused"
         else -> if (status.route == LiveRoute.NO_PRIVATE_OUTPUT) "Replies in text" else "Replies on ${status.route.title.lowercase()}"
-    }
+    }).joinToString(" · ")
 
 /** "just now", "5 min ago", "3 h ago", "2 days ago". */
 internal fun relativeAge(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {

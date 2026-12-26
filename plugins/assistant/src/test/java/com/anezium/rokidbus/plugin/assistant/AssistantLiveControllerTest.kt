@@ -174,6 +174,16 @@ class AssistantLiveControllerTest {
             lastError = error
         }
         override fun cameraAllowed() = true
+        var capable = false
+        var streamStops = 0
+        var incoming: ((ByteArray) -> Unit)? = null
+        var terminal: ((Boolean) -> Unit)? = null
+        override fun supportsStream() = capable
+        override fun openStream(frame: (ByteArray) -> Unit, ended: (Boolean) -> Unit): LiveStream {
+            incoming = frame
+            terminal = ended
+            return LiveStream { streamStops++ }
+        }
         var captures = 0
         var shot: suspend () -> ByteArray? = { byteArrayOf(1) }
         override suspend fun capture(): ByteArray? {
@@ -795,6 +805,65 @@ class AssistantLiveControllerTest {
         assertEquals(1, s.captures)
         assertEquals(0, s.images)
         s.live.stop()
+    }
+
+    @Test fun visionCountsDownAndDropsLateFramesWithoutTakingPhotos() = runTest {
+        val s = start()
+        assertEquals("Photo", s.live.status.cameraLabel)
+        assertFalse(s.live.command("live-vision"))
+        s.capable = true
+        assertEquals("Vision", s.live.status.cameraLabel)
+        assertTrue(s.live.command("live-vision"))
+        assertEquals("Vision off", s.live.status.cameraLabel)
+        s.incoming!!(byteArrayOf(1))
+        s.live.command("live-see")
+        advanceTimeBy(6000)
+        runCurrent()
+        assertTrue(liveDetail(s.live.status).contains("CAM 0:54"))
+        assertTrue(s.cards.last().first.secondary!!.contains("CAM 0:54"))
+        advanceTimeBy(54000)
+        runCurrent()
+        assertEquals(1, s.streamStops)
+        assertNull(s.cue)
+        s.incoming!!(byteArrayOf(1))
+        assertEquals(1, s.images)
+        assertEquals(0, s.captures)
+        s.live.stop()
+    }
+
+    @Test fun streamStopsOnManualStopSettingsUnwornErrorAndLiveEnd() = runTest {
+        val s = start()
+        s.capable = true
+        for (command in listOf("live-vision-off", "live-blind")) {
+            assertTrue(s.live.command("live-vision"))
+            assertTrue(s.live.command(command))
+            assertNull(s.cue)
+        }
+        assertTrue(s.live.command("live-vision"))
+        s.live.link(linked)
+        assertNull(s.cue)
+        s.live.link(worn)
+        assertTrue(s.live.command("live-vision"))
+        s.terminal!!(true)
+        assertNull(s.cue)
+        advanceTimeBy(10000)
+        assertEquals(0, s.captures)
+        assertTrue(s.live.command("live-vision"))
+        s.live.stop()
+        assertNull(s.cue)
+        assertEquals(4, s.streamStops)
+    }
+
+    @Test fun streamToolsRequireCapabilityAndRejectConcurrentPhoto() = runTest {
+        var allowed = true
+        val vision = LiveVisionController({ allowed }, { true }, { error("unexpected capture") }, {}, {},
+            supported = { true }, open = { _, _ -> LiveStream {} })
+        assertEquals(listOf(TAKE_PHOTO_TOOL_NAME, "start_vision", "stop_vision"), liveCameraTools(vision).map { it.name })
+        assertTrue(vision.startStream())
+        assertFalse(vision.photo())
+        allowed = false
+        vision.tick()
+        assertFalse(vision.capturing)
     }
 
     @Test fun liveOffersOnlyTheSinglePhotoTool() {

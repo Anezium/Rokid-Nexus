@@ -15,16 +15,83 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 
-/** One photo per request, with the CAM cue up only while it is being taken. Main thread only. */
+internal fun interface LiveStream {
+    fun stop()
+}
+
+/** Main thread only. A capture and a stream share a single camera and privacy cue. */
 internal class LiveVisionController(
     private val allowed: () -> Boolean,
     private val pin: (NexusPin?) -> Boolean,
     private val capture: suspend () -> ByteArray?,
     private val send: (ByteArray) -> Unit,
     private val changed: (Boolean) -> Unit,
+    private val supported: () -> Boolean = { false },
+    private val open: ((ByteArray) -> Unit, (Boolean) -> Unit) -> LiveStream? = { _, _ -> null },
+    private val now: () -> Long = { 0L },
+    private val failed: () -> Unit = {},
 ) {
     private var camera: Job? = null
-    val capturing get() = camera != null
+    private var stream: LiveStream? = null
+    private var token: Any? = null
+    private var deadline = 0L
+    val streaming get() = token != null
+    val capturing get() = camera != null || streaming
+    val supportsStream get() = supported()
+    val remainingSeconds: Long? get() =
+        if (streaming) ((deadline - now()).coerceAtLeast(0) + 999) / 1000 else null
+
+    fun startStream(): Boolean {
+        if (capturing || !allowed() || !supported()) return false
+        if (!pin(NexusPin("CAM", ttlMs = 61_000L))) {
+            pin(null)
+            return false
+        }
+        val generation = Any()
+        token = generation
+        deadline = now() + 60_000
+        val opened = runCatching {
+            open({ bytes ->
+                if (token === generation) {
+                    tick()
+                    if (streaming && bytes.size in 1..LIVE_MAX_JPEG_BYTES) {
+                        runCatching { send(bytes) }.onFailure { stopStream(); failed() }
+                    }
+                }
+            }, { error ->
+                if (token === generation) {
+                    token = null
+                    stream = null
+                    finish()
+                    if (error) failed()
+                }
+            })
+        }.getOrNull()
+        if (token !== generation) return false
+        if (opened == null) {
+            stopStream()
+            return false
+        }
+        stream = opened
+        changed(true)
+        return true
+    }
+
+    fun tick() {
+        if (streaming && (now() >= deadline || !allowed() || !supported())) stopStream()
+    }
+
+    fun stopStream() {
+        if (!streaming) return
+        token = null
+        val previous = stream
+        stream = null
+        try {
+            previous?.stop()
+        } finally {
+            finish()
+        }
+    }
 
     suspend fun photo(): Boolean = shoot() == true
 
@@ -69,6 +136,7 @@ internal class LiveVisionController(
     }
 
     fun stop() {
+        stopStream()
         val request = camera ?: return
         request.cancel()
         finish()

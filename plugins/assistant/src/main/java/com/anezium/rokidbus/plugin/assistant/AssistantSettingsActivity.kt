@@ -45,7 +45,13 @@ class AssistantSettingsActivity : Activity() {
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
     private lateinit var topSlot: LinearLayout
-    private val liveCard by lazy { AssistantPhoneUi.LiveCard(this) { AssistantPluginService.liveCommand(it) } }
+    private val liveCard by lazy {
+        AssistantPhoneUi.LiveCard(this) { action ->
+            if (!AssistantPluginService.liveCommand(action) && action == "live-vision") {
+                Toast.makeText(this, "Vision unavailable", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     private lateinit var liveRow: AssistantPhoneUi.Row
     private var lastThread: AssistantThread? = null
     private var liveWatch: Job? = null

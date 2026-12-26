@@ -32,7 +32,7 @@ class AssistantLiveSettingsActivity : Activity() {
             }
         }
         vision = AssistantPhoneUi.SwitchRow(this, "Vision") {
-            if (it) "On request · One photo at a time" else "Off · No camera access in Live"
+            if (it) "On request · Photos and live video when supported" else "Off · No camera access in Live"
         }.onChange {
             store.liveVisionPolicy = if (it) LiveVisionPolicy.ON_REQUEST else LiveVisionPolicy.OFF
             if (!it) AssistantPluginService.liveCommand("live-blind")
@@ -47,7 +47,9 @@ class AssistantLiveSettingsActivity : Activity() {
             addView(AssistantPhoneUi.group(context, vision.view), NexusUi.block())
             addView(NexusUi.activityDisplaySettingsRow(context, "assistant"), NexusUi.block())
             addView(AssistantPhoneUi.hint(context,
-                "Ask Live to look at something, or press Photo. Assistant does not save these images. Mute pauses voice only. Engine, model and voice changes apply next session."),
+                "Ask for one photo or tap Vision to watch for a minute. Older hubs show Photo instead. " +
+                    "Vision off stops watching. Mute pauses voice only. Assistant does not save these images. " +
+                    "Engine, model and voice changes apply next session."),
                 NexusUi.block())
         })
         render()

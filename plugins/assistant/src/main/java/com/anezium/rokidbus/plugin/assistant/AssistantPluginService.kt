@@ -26,6 +26,10 @@ import com.anezium.rokidbus.client.plugin.NexusPageClosed
 import com.anezium.rokidbus.client.plugin.NexusPageRequest
 import com.anezium.rokidbus.client.plugin.NexusPageResult
 import com.anezium.rokidbus.client.plugin.NexusPin
+import com.anezium.rokidbus.client.plugin.NexusVisionStopReason
+import com.anezium.rokidbus.client.plugin.NexusVisionStreamCallbacks
+import com.anezium.rokidbus.client.plugin.nexusVisionStreamSession
+import com.anezium.rokidbus.shared.VisionStreamContract
 import com.anezium.rokidbus.client.plugin.NexusPluginService
 import com.anezium.rokidbus.client.plugin.NexusSdkResult
 import com.anezium.rokidbus.client.plugin.NexusSnapshotCallbacks
@@ -605,6 +609,27 @@ class AssistantPluginService : NexusPluginService() {
         override fun cameraAllowed() = enabled && authStore.liveVisionPolicy == LiveVisionPolicy.ON_REQUEST &&
             nexusClient?.hasCapability(PluginCapability.CAMERA) == true
 
+        override fun supportsStream() = nexusClient?.supportsVisionStream() == true
+
+        override fun openStream(frame: (ByteArray) -> Unit, ended: (Boolean) -> Unit): LiveStream? {
+            val client = nexusClient ?: return null
+            val forward = frame
+            val stream = client.nexusVisionStreamSession(object : NexusVisionStreamCallbacks {
+                override fun onFrame(frame: VisionStreamContract.Frame, jpeg: ByteArray) {
+                    serviceScope.launch { if (live === controller) forward(jpeg) }
+                }
+
+                override fun onStopped(reason: NexusVisionStopReason) {
+                    serviceScope.launch {
+                        if (live === controller) ended(reason != NexusVisionStopReason.STOPPED &&
+                            reason != NexusVisionStopReason.EXPIRED)
+                    }
+                }
+            })
+            if (stream.start() != NexusSdkResult.SENT) return null
+            return LiveStream { stream.stop() }
+        }
+
         override suspend fun capture(): ByteArray? {
             if (snapshotSession != null || !privacy.beforeCapture()) return null
             val photo = captureSnapshotJpeg() as? TakePhotoCaptureResult.Captured ?: return null
@@ -641,7 +666,7 @@ class AssistantPluginService : NexusPluginService() {
                 memory = authStore.combinedAssistantContextForPrompt(),
                 availableToolNames = tools.names, workspaceEnabled = SEARCH_WORKSPACE_TOOL_NAME in tools.names,
             )
-            val config = LiveConfig(key, model, liveInstructions(prompt, thread?.messages.orEmpty()),
+            val config = LiveConfig(key, model, liveInstructions(prompt, thread?.messages.orEmpty(), "start_vision" in tools.names),
                 fullDuplex, tools.declarations(engine), voice = authStore.liveVoice(engine))
             return LiveSetup(config, tools, tools::valid) { user, answer, image ->
                 if (keep && authStore.keepConversation()) serviceScope.launch(liveWrites) {

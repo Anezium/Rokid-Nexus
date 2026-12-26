@@ -46,17 +46,20 @@ On the glasses the notice band shows your words as they are recognised, then the
 written reply, spoken or not, with your question kept on one line under it.
 OpenAI sends recognised text once you pause; Gemini sends it while you speak. The
 band leaves after its reading time, or once a spoken reply ends. Tap or Back
-sends it away until your next turn. It covers the MIC and CAM pin, so its title
-says which of the two is on.
+sends it away until your next turn. Its title shows when the microphone or
+camera is on. The glasses hub keeps CAM visible during continuous capture.
 
 Open the Live activity in the launcher to read the conversation, mute voice,
-take a photo or end the session. Earbuds allow interruption while speaking.
+control the camera or end the session. Earbuds allow interruption while speaking.
 On glasses speakers the microphone feed pauses during playback and briefly
 afterwards. Unverified audio routes get text replies. Muting pauses voice only.
-With Vision on in settings, Live takes one photo when you ask it to look at
-something or press *Photo*, ready for your current or next question. CAM shows
-only while that photo is being taken. With Vision off, Live has no camera
-access. Removing the glasses for
+With Vision on, ask for a single glance to take one photo. On supported hubs,
+press *Vision* or ask Live to watch continuously for up to a minute. Live sends
+an in-memory preview about every two seconds, with a CAM countdown. Press
+*Vision off* or ask it to stop watching. Removing the glasses, ending Live or
+disabling Vision immediately stops capture. Older hubs show *Photo* for a single
+shot. A failed stream never triggers repeated photos. With Vision off, Live has
+no camera access. Removing the glasses for
 ten seconds, five minutes without speech, losing the link or microphone, or a
 failed connection ends Live.
 
