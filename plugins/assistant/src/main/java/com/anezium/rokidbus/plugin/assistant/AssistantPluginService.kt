@@ -170,7 +170,8 @@ class AssistantPluginService : NexusPluginService() {
 
     @Volatile private var tapEscalation: TapEscalation? = null
 
-    private fun canGoLive() = authStore.voiceMode == VoiceMode.TAP && !authStore.liveKey().isNullOrBlank()
+    private fun canGoLive() = authStore.voiceMode == VoiceMode.TAP && liveLinked(currentLinkState) &&
+        !authStore.liveKey().isNullOrBlank()
 
     private val assistantToolRegistry by lazy {
         AssistantToolRegistry(
@@ -198,6 +199,7 @@ class AssistantPluginService : NexusPluginService() {
                 Log.i(TAG, "tool step: $label")
                 uiController.showTransient(label)
             },
+            observeTool = { tapEscalation?.observeTool(it) },
             dynamicDefinitions = { turnSkillTools },
         )
     }
@@ -489,13 +491,13 @@ class AssistantPluginService : NexusPluginService() {
         liveConnected.value = nexusClient?.isApproved == true && liveLinked(currentLinkState)
     }
 
-    private fun startLive(): Boolean {
+    private fun startLive(fromTapTurn: Boolean = false): Boolean {
         if (live != null) return true
         val engine = authStore.liveEngine
         val key = authStore.liveKey(engine)
         if (key.isNullOrBlank() || !liveLinked(currentLinkState) || nexusClient?.isApproved != true) {
             val reason = if (key.isNullOrBlank()) "Add a ${engine.title} key in Live settings" else "Connect your glasses for Live"
-            nexusClient?.showNotice(NexusNotice(title = "Live unavailable", body = reason))
+            if (!fromTapTurn) nexusClient?.showNotice(NexusNotice(title = "Live unavailable", body = reason))
             return false
         }
         if (confirmationFlow.commitInFlight || confirmationGate.isPresented || pendingNoteEntry) return false
@@ -521,7 +523,8 @@ class AssistantPluginService : NexusPluginService() {
         host.controller = controller
         live = controller
         controller.start(currentLinkState)
-        return live === controller
+        // Once Tap has been torn down, Live owns any startup error.
+        return fromTapTurn || live === controller
     }
 
     private inner class LiveSessionHost(
@@ -1246,7 +1249,7 @@ class AssistantPluginService : NexusPluginService() {
             }
             if (transcript.isEmpty()) {
                 uiController.showError("Didn't catch that")
-                return@launchPipeline false
+                return@launchPipeline TapTurnResult()
             }
             streamAssistantAnswer(transcript)
         }
@@ -1263,18 +1266,24 @@ class AssistantPluginService : NexusPluginService() {
         }
     }
 
-    private fun launchPipeline(block: suspend () -> Boolean) {
+    private fun launchPipeline(block: suspend () -> TapTurnResult) {
         goLiveId = null
         pipelineJob?.cancel()
         uiController.retireConfirmation()
         val launched = serviceScope.launch(start = CoroutineStart.LAZY) {
             try {
-                if (block() && pipelineJob === currentCoroutineContext()[Job] && canGoLive() &&
-                    !captureActive && !uiController.isTyping && isNexusSessionOpen
-                ) {
-                    pipelineJob = null
-                    startLive()
-                }
+                val result = block()
+                if (pipelineJob !== currentCoroutineContext()[Job]) return@launch
+                result.finish(
+                    start = {
+                        if (canGoLive() && !captureActive && !uiController.isTyping && isNexusSessionOpen) {
+                            pipelineJob = null
+                            startLive(fromTapTurn = true)
+                        } else false
+                    },
+                    answer = { showAnswer(it) },
+                    error = ::showError,
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
@@ -1328,7 +1337,7 @@ class AssistantPluginService : NexusPluginService() {
         }
     }
 
-    private suspend fun streamAssistantAnswer(transcript: String): Boolean {
+    private suspend fun streamAssistantAnswer(transcript: String): TapTurnResult {
         val noticeBandMode = uiController.isNoticeBandMode
         val providerId = selectedProviderId()
         uiController.showTransient("Thinking…")
@@ -1420,7 +1429,7 @@ class AssistantPluginService : NexusPluginService() {
             conversationId = conversationContext.threadId,
             requestId = requestId,
         )
-        val escalation = TapEscalation()
+        val escalation = TapEscalation(workspaceEvidence = workspaceContext?.carriesEvidence == true)
         tapEscalation = escalation
         fun tapAnswer(text: String) = escalation.answer(text, skillMemory.hudChoices() != null, canGoLive = ::canGoLive)
         var startAfterTurn = false
@@ -1459,7 +1468,7 @@ class AssistantPluginService : NexusPluginService() {
                             confirmationFlow.stagedFor(requestId) == null &&
                             workspaceEffectsAllowed()
                         ) {
-                            showAnswer(answer.toString())
+                            showAnswer(answer.toString(), streaming = true)
                             lastHudUpdateMs = now
                         }
                     }
@@ -1554,7 +1563,11 @@ class AssistantPluginService : NexusPluginService() {
                 photoJpegForCompletedTurn = null
             }
         }
-        return startAfterTurn && workspaceEffectsAllowed()
+        if (startAfterTurn && !workspaceEffectsAllowed()) {
+            showError(WORKSPACE_CHANGED_MESSAGE)
+            return TapTurnResult()
+        }
+        return TapTurnResult(startAfterTurn, finalAnswer)
     }
 
     /** What became of a send, kept beside the draft so a later turn never has to guess. */
@@ -1826,12 +1839,13 @@ class AssistantPluginService : NexusPluginService() {
         }
     }
 
-    private fun showAnswer(text: String, choices: List<NexusNoticeAction> = emptyList()) {
+    private fun showAnswer(text: String, choices: List<NexusNoticeAction> = emptyList(), streaming: Boolean = false) {
         val plain = stripHudMarkdown(stripCitationMarkup(text))
         if (inkAnswerOwnsPresentation(inkShownRequestId, currentRequestId)) return
         uiController.showAnswer(
             body = plain,
             legacyCardLines = wrapHudText(plain),
+            streaming = streaming,
             choices = choices,
         )
     }

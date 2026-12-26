@@ -168,21 +168,43 @@ internal const val START_LIVE = "start_live"
 
 internal val endLiveTool = VoiceSessionTool(
     END_LIVE,
-    "Only when explicitly asked to end the Live voice session (stop live, end live, arr?te le live, " +
+    "Only when explicitly asked to end the Live voice session (stop live, end live, arrête le live, " +
         "that's all, hang up). Say a brief goodbye afterwards.",
 ) { AssistantToolResult.Json("""{"ok":true,"ending":true}""") }
 
-internal class TapEscalation {
+internal data class TapTurnResult(val escalate: Boolean = false, val finalAnswer: String? = null) {
+    fun finish(start: () -> Boolean, answer: (String) -> Unit, error: (String) -> Unit) {
+        if (!escalate || start()) return
+        if (finalAnswer.isNullOrBlank() || finalAnswer == SWITCHING_TO_LIVE) error("Live unavailable")
+        else answer(finalAnswer)
+    }
+}
+
+private const val SWITCHING_TO_LIVE = "Switching to Live."
+
+internal class TapEscalation(workspaceEvidence: Boolean = false) {
+    @Volatile private var needsConsent = workspaceEvidence
+
+    fun observeTool(name: String) {
+        if (name != START_LIVE) needsConsent = true
+    }
+
     @Volatile private var requested = false
 
-    fun canStart(hasConfirmation: Boolean, hasChoices: Boolean) = requested && !hasConfirmation && !hasChoices
+    fun canStart(hasConfirmation: Boolean, hasChoices: Boolean) = requested && !needsConsent && !hasConfirmation && !hasChoices
 
     // A tool-only reply still needs a nonempty answer for conversation history.
     fun answer(text: String, hasChoices: Boolean, canGoLive: () -> Boolean): String =
-        if (text.isBlank() && canStart(false, hasChoices) && canGoLive()) "Switching to Live." else text
+        when {
+            text.isNotBlank() || !requested || hasChoices -> text
+            needsConsent -> "Tap Go Live to start continuous voice."
+            canGoLive() -> SWITCHING_TO_LIVE
+            else -> "Live unavailable"
+        }
 
     fun request(): AssistantToolResult {
         requested = true
+        if (needsConsent) return AssistantToolResult.Error("wearer_confirmation_required")
         return AssistantToolResult.Json("""{"ok":true}""")
     }
 }
@@ -203,7 +225,7 @@ internal class VoiceSessionTool(
     private val run: () -> AssistantToolResult,
 ) : AssistantToolDefinition {
     override val parametersSchema = TAKE_PHOTO_PARAMETERS_SCHEMA
-    override val sideEffecting = true
+    override val sideEffecting = name != END_LIVE
     override val progressLabel: String? = null
     override fun isAvailable(context: AssistantToolAvailabilityContext) = context.session.active && enabled()
 

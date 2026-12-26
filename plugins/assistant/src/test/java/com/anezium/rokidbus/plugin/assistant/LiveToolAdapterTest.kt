@@ -10,6 +10,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LiveToolAdapterTest {
+    @Test fun failedStartRestoresTheAnswerOrReplacesTheSwitchingStatus() {
+        val answers = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        for (text in listOf("It is noon.", "Switching to Live.", null)) {
+            TapTurnResult(true, text).finish({ false }, answers::add, errors::add)
+        }
+        assertEquals(listOf("It is noon."), answers)
+        assertEquals(listOf("Live unavailable", "Live unavailable"), errors)
+    }
+
+    @Test fun workspaceAndOtherToolsRequireWearerConsentInEitherOrder() = runTest {
+        for (source in listOf("workspace", "before", "after")) {
+            val turn = TapEscalation(workspaceEvidence = source == "workspace")
+            val registry = AssistantToolRegistry(listOf(startLiveTool({ true }) { turn }, endLiveTool),
+                observeTool = turn::observeTool)
+            val phase = registry.newExecutionPhase(AssistantProviderFeatures(true, true))
+            val other = AssistantToolCall("other", END_LIVE, "{}")
+            if (source == "before") phase.execute(other)
+            phase.execute(AssistantToolCall("start", START_LIVE, "{}"))
+            if (source == "after") phase.execute(other)
+            assertFalse(turn.canStart(false, false))
+            assertTrue(turn.answer("", false) { true }.contains("Tap Go Live"))
+            assertEquals("Answer", turn.answer("Answer", false) { true })
+        }
+    }
+
     @Test fun tapEscalationIsBoundToOneEnabledTurnWithoutChoicesOrConfirmation() = runTest {
         var enabled = false
         var turn = TapEscalation()
@@ -28,7 +54,7 @@ class LiveToolAdapterTest {
         assertEquals("Switching to Live.", turn.answer("", false) { true })
         assertEquals("Sure.", turn.answer("Sure.", false) { true })
         assertEquals("", turn.answer("", true) { true })
-        assertEquals("", turn.answer("", false) { false })
+        assertEquals("Live unavailable", turn.answer("", false) { false })
         assertFalse(turn.canStart(true, false))
         assertFalse(turn.canStart(false, true))
         val live = LiveToolAdapter(AssistantToolRegistry(listOf(endLiveTool)), AssistantSkillMemory())

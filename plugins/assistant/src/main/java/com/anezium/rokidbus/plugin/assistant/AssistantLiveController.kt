@@ -84,6 +84,7 @@ internal class AssistantLiveController(
     private var toolsStarted = 0L
     private var resetTools = false
     private var completedTurn = false
+    private var goodbyeAudioPlayed = false
     private var endAfterReply: Job? = null
     private var speechGeneration = 0L
     // Realtime input transcription is asynchronous and may trail response.done.
@@ -223,6 +224,7 @@ internal class AssistantLiveController(
         speechGeneration++
         endAfterReply?.cancel()
         endAfterReply = null
+        goodbyeAudioPlayed = false
     }
 
     private fun armGoodbye(timeoutMs: Long = 6_000) {
@@ -241,6 +243,7 @@ internal class AssistantLiveController(
 
     fun routeChanged() {
         if (running) {
+            if (output.focusLost && endAfterReply != null) return stop()
             if (output.focusLost && state != LiveState.MUTED) {
                 if (state == LiveState.CONNECTING) stop("Audio focus lost") else command("live-mute")
                 return
@@ -350,7 +353,10 @@ internal class AssistantLiveController(
                 interrupt()
             }
             is LiveEvent.Audio -> if (state != LiveState.MUTED && unworn == null) {
-                if (endAfterReply != null && !receivingAudio) armGoodbye(30_000)
+                if (endAfterReply != null) {
+                    goodbyeAudioPlayed = true
+                    armGoodbye(30_000)
+                }
                 receivingAudio = true
                 if (output.play(event.pcm)) {
                     playingItem = event.item
@@ -523,8 +529,15 @@ internal class AssistantLiveController(
         resetTools = true
         completedTurn = true
         if (endAfterReply != null) {
-            if (!output.draining) return stop()
-            armGoodbye()
+            when {
+                output.draining -> armGoodbye(30_000)
+                !goodbyeAudioPlayed && text.isNotEmpty() -> {
+                    armGoodbye(3_500)
+                    if (state == LiveState.SPEAKING) change(LiveState.LISTENING)
+                    return
+                }
+                else -> return stop()
+            }
         }
         if (state == LiveState.SPEAKING && !output.draining) playbackEnded() else host.publish(status)
     }

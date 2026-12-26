@@ -27,6 +27,35 @@ import org.junit.rules.TemporaryFolder
 class AssistantLiveControllerTest {
     private fun Session.endByVoice() = emit(LiveEvent.Calls(listOf(AssistantToolCall("end", END_LIVE, "{}"))))
 
+    @Test fun bargeInAllowsAnotherEndAndFocusLossStopsIt() = runTest {
+        val s = start()
+        s.endByVoice()
+        runCurrent()
+        s.emit(LiveEvent.Interrupted)
+        runCurrent()
+        s.emit(LiveEvent.Calls(listOf(AssistantToolCall("again", END_LIVE, "{}"))))
+        runCurrent()
+        assertTrue(s.results.last().second.getBoolean("ending"))
+        assertEquals(2, s.results.size)
+        s.focusLost = true
+        s.live.routeChanged()
+        assertEquals(1, s.ended)
+    }
+
+    @Test fun goodbyeExtendsAudioAlreadyInProgress() = runTest {
+        val s = start()
+        s.emit(LiveEvent.Audio(ByteArray(40)))
+        runCurrent()
+        s.endByVoice()
+        runCurrent()
+        s.emit(LiveEvent.Audio(ByteArray(40)))
+        advanceTimeBy(6_001)
+        assertEquals(0, s.ended)
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        assertEquals(1, s.ended)
+    }
+
     @Test fun goodbyeStopsOnlyAfterPlaybackDrains() = runTest {
         val s = start()
         s.route = LiveRoute.EARBUDS_FULL_DUPLEX
@@ -54,8 +83,11 @@ class AssistantLiveControllerTest {
             s.emit(LiveEvent.Transcript(false, "Goodbye"))
             s.emit(LiveEvent.Done)
             runCurrent()
-            assertEquals(if (draining) 0 else 1, s.ended)
-            advanceTimeBy(6_001)
+            val timeout = if (draining) 30_000L else 3_500L
+            advanceTimeBy(timeout - 1)
+            assertEquals(0, s.ended)
+            assertEquals("Goodbye", s.band?.body)
+            advanceTimeBy(2)
             assertEquals(1, s.ended)
             assertNull(s.lastError)
         }
@@ -228,6 +260,7 @@ class AssistantLiveControllerTest {
         assertTrue(s.skills.cancels.isEmpty())
         assertEquals(1, s.skills.invocations.size)
         frame("""{"type":"response.done","response":{"status":"failed","status_details":{"error":{"code":"insufficient_quota"}}}}""")
+        assertFalse(s.notices.last().transient)
         assertTrue(s.notices.last().body.orEmpty().contains("quota"))
         s.live.stop()
     }
@@ -348,6 +381,7 @@ class AssistantLiveControllerTest {
         }
         s.emit(LiveEvent.Calls(listOf(AssistantToolCall("c", "sk_transit__stops", "{}"))))
         runCurrent()
+        assertTrue(s.notices.single().transient)
         val chip = s.notices.single().actions.single()
         assertEquals("North", chip.label)
         s.draining = true
@@ -567,6 +601,7 @@ class AssistantLiveControllerTest {
         s.route = LiveRoute.EARBUDS_FULL_DUPLEX
         s.emit(LiveEvent.Transcript(true, "what time"))
         runCurrent()
+        assertTrue(s.band!!.transient)
         assertEquals("You · MIC", s.band?.title)
         assertEquals("what time", s.band?.body)
         assertTrue(s.band!!.interactive)
