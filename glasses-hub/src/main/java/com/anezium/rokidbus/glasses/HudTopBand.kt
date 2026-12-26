@@ -16,6 +16,13 @@ import java.util.concurrent.CopyOnWriteArrayList
 internal object HudTopBand {
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
+    var launcherShown = false
+        set(value) {
+            if (field == value) return
+            field = value
+            listeners.forEach { it() }
+        }
+
     var noticeShown = false
         set(value) {
             if (field == value) return
@@ -35,7 +42,7 @@ internal object HudTopBand {
         return { listeners -= listener }
     }
 
-    fun pinYields(corner: PinSurfacePosition): Boolean = (noticeShown || flareShown) && corner.isTop
+    fun pinYields(corner: PinSurfacePosition): Boolean = (launcherShown || noticeShown || flareShown) && corner.isTop
 
     /**
      * A flare is itself drawn in the band's place, so it gives way to a notice whatever its

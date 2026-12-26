@@ -833,7 +833,10 @@ internal object ActivityController {
     }
 
     fun onLauncherVisibilityChanged() {
-        runOnMain(::contextChanged)
+        runOnMain {
+            HudTopBand.launcherShown = sessionOpen || LauncherOverlayRenderer.isShown()
+            contextChanged()
+        }
     }
 
     fun setAlwaysExpanded(context: Context, enabled: Boolean) {
@@ -1097,7 +1100,7 @@ internal object ActivityController {
         runOnMain {
             if (sessionOpen == open) return@runOnMain
             sessionOpen = open
-            contextChanged()
+            onLauncherVisibilityChanged()
         }
     }
 

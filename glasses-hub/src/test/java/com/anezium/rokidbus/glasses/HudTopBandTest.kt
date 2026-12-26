@@ -28,6 +28,25 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [32], qualifiers = "w320dp-h427dp-hdpi")
 @LooperMode(LooperMode.Mode.PAUSED)
 class HudTopBandTest {
+    @Test
+    fun launcherReservesOnlyTopPinsUntilClosed() {
+        val changes = mutableListOf<Boolean>()
+        val unsubscribe = HudTopBand.observe { changes += HudTopBand.pinYields(PinSurfacePosition.TOP_RIGHT) }
+        try {
+            HudTopBand.launcherShown = true
+            assertTrue(HudTopBand.pinYields(PinSurfacePosition.TOP_LEFT))
+            assertFalse(HudTopBand.pinYields(PinSurfacePosition.BOTTOM_LEFT))
+            assertFalse(HudTopBand.pinYields(PinSurfacePosition.BOTTOM_RIGHT))
+            assertFalse(HudTopBand.islandYields(PinSurfacePosition.TOP_RIGHT, flaring = false, guided = true))
+            HudTopBand.launcherShown = false
+            assertFalse(HudTopBand.pinYields(PinSurfacePosition.TOP_LEFT))
+            assertTrue(changes == listOf(true, false))
+        } finally {
+            unsubscribe()
+            HudTopBand.launcherShown = false
+        }
+    }
+
     private lateinit var service: OverlayService
     private var oldMotion = true
 
