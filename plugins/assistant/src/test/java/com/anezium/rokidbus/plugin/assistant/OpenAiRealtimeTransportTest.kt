@@ -106,6 +106,21 @@ class OpenAiRealtimeTransportTest {
         assertEquals(LiveEvent.Failed, setup.events.single())
     }
 
+    @Test fun inputTranscriptionStreamsBeforeItCompletes() {
+        val socket = FakeLiveSocket()
+        socket.start(OpenAiRealtimeTransport(socket))
+        val type = "conversation.item.input_audio_transcription"
+        socket.listener.received("""{"type":"$type.delta","item_id":"i","content_index":0,"delta":" what"}""")
+        val partial = socket.events.last() as LiveEvent.Transcript
+        assertTrue(partial.user && !partial.replace)
+        assertEquals(" what", partial.text)
+        assertEquals("i", partial.itemId)
+        socket.listener.received("""{"type":"$type.completed","item_id":"i","transcript":"What?"}""")
+        val final = socket.events.last() as LiveEvent.Transcript
+        assertTrue(final.user && final.replace)
+        assertEquals("What?", final.text)
+    }
+
     @Test fun quotaAndSpendLimitErrorsEmitFatalBillingMessage() {
         val setup = FakeLiveSocket()
         setup.start(OpenAiRealtimeTransport(setup))

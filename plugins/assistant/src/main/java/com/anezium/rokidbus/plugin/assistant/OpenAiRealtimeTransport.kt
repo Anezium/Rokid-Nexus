@@ -170,6 +170,9 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
                 if (!interrupted) emit(LiveEvent.Transcript(false, frame.getString("delta")))
             "response.audio_transcript.done", "response.output_audio_transcript.done" ->
                 if (!interrupted) emit(LiveEvent.Transcript(false, frame.getString("transcript"), replace = true))
+            "conversation.item.input_audio_transcription.delta" ->
+                emit(LiveEvent.Transcript(true, frame.optString("delta"),
+                    itemId = frame.optString("item_id").ifBlank { null }))
             "conversation.item.input_audio_transcription.completed" ->
                 emit(LiveEvent.Transcript(true, frame.getString("transcript"), replace = true,
                     itemId = frame.optString("item_id").ifBlank { null }))

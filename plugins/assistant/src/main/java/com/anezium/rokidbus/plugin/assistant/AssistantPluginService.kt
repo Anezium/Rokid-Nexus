@@ -574,9 +574,13 @@ class AssistantPluginService : NexusPluginService() {
         override fun pin(model: NexusPin?) = privacy.camera(model)
         override fun microphoneCue(active: Boolean) = privacy.microphone(active)
 
-        override fun notice(model: NexusNotice) {
-            nexusClient?.showNotice(model)
-        }
+        override fun notice(model: NexusNotice) =
+            nexusClient?.showNotice(model) ?: NexusSdkResult.NOT_REGISTERED
+
+        override fun updateNotice(update: NexusNoticeUpdate) =
+            nexusClient?.updateNotice(update) ?: NexusSdkResult.NOT_REGISTERED
+
+        override fun hideNotice() = nexusClient?.hideNotice() ?: NexusSdkResult.NOT_REGISTERED
 
         override fun publish(status: LiveStatus) {
             liveStatus.value = status
@@ -863,13 +867,17 @@ class AssistantPluginService : NexusPluginService() {
 
     override fun onNexusNoticeClosed(reason: NexusNoticeCloseReason) {
         if (live != null) {
-            live?.noticeClosed()
+            live?.noticeClosed(reason)
             return
         }
         goLiveId = null
         if (reason == NexusNoticeCloseReason.USER) stopAnswerSpeech()
         if (agentTaskManagerLazy.isInitialized()) agentTaskManager.onNoticeClosed(reason)
         uiController.onNoticeClosed(reason)
+    }
+
+    override fun onNexusNoticeInput(event: NexusInputEvent) {
+        live?.noticeTapped()
     }
 
     /**

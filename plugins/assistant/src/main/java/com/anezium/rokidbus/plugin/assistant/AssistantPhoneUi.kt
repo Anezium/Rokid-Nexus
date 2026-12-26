@@ -201,6 +201,90 @@ internal object AssistantPhoneUi {
             accessibilityDelegate = roleDelegate(android.widget.Button::class.java)
         }
 
+    /** A row that names a thing and its state, with the one thing to do about it on the right. */
+    fun launchRow(context: Context, title: String, sub: String, action: String?, onClick: () -> Unit): Row =
+        row(context, title, sub).apply {
+            if (action != null) {
+                trailing(NexusUi.pillButton(context, action).apply {
+                    letterSpacing = 0.02f
+                    setOnClickListener { onClick() }
+                })
+            }
+        }
+
+    /** One of the equal buttons across the bottom of a card. */
+    fun tileButton(context: Context, onClick: () -> Unit): TextView =
+        NexusUi.textButton(context, "").apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            minHeight = context.px(48)
+            minimumHeight = context.px(48)
+            setPadding(context.px(6), 0, context.px(6), 0)
+            background = NexusUi.pressedBordered(context, WELL, 10)
+            setOnClickListener { onClick() }
+        }
+
+    /**
+     * The running Live session. One card is kept and re-rendered, so a state that changes under
+     * the wearer's finger never takes away the button they are pressing.
+     */
+    class LiveCard(context: Context, private val command: (String) -> Unit) {
+        private val dot = dot(context)
+        private val state = NexusUi.rowTitle(context, "").apply {
+            typeface = medium
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        private val detail = NexusUi.cardBody(context, "")
+        private var voiceAction = ""
+        private var visionAction = ""
+        private val voice = tileButton(context) { command(voiceAction) }
+        private val vision = tileButton(context) { command(visionAction) }
+        private val stop = tileButton(context) { command("live-end") }.apply {
+            text = "Stop Live"
+            setTextColor(NexusUi.DANGER)
+        }
+        val view: LinearLayout = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = NexusUi.bordered(context, NexusUi.CARD, HUD_LINE, 14)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            addView(
+                LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(dot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(10) })
+                    addView(state, weighted())
+                },
+                NexusUi.block(),
+            )
+            addView(detail, NexusUi.block().apply { topMargin = dp(2) })
+            addView(
+                LinearLayout(context).apply {
+                    showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+                    dividerDrawable = gapDrawable(context, 8)
+                    listOf(voice, vision, stop).forEach { addView(it, weighted()) }
+                },
+                NexusUi.block().apply { topMargin = dp(14) },
+            )
+        }
+
+        fun render(status: LiveStatus) {
+            val muted = status.state == LiveState.MUTED
+            val connecting = status.state == LiveState.CONNECTING
+            NexusUi.setDotColor(dot, if (muted || connecting) NexusUi.AMBER else NexusUi.GREEN)
+            state.showIfChanged("Live · ${status.state.title}")
+            detail.showIfChanged(liveDetail(status))
+            voiceAction = if (muted) "live-unmute" else "live-mute"
+            voice.text = if (muted) "Unmute" else "Mute"
+            voice.visibility = if (connecting) View.GONE else View.VISIBLE
+            visionAction = if (status.seconds > 0) "live-blind" else "live-see"
+            vision.text = if (status.seconds > 0) "Vision off" else "Vision"
+            vision.visibility = if (connecting || !status.visionEnabled) View.GONE else View.VISIBLE
+        }
+
+        private fun TextView.showIfChanged(value: String) {
+            if (text.toString() != value) text = value
+        }
+    }
+
     /** An on/off row whose second line says what the current position does. */
     class SwitchRow(context: Context, title: String, private val describe: (Boolean) -> String) {
         private val control: Switch = NexusUi.switch(context).apply {
@@ -641,6 +725,16 @@ internal object AssistantPhoneUi {
 
     private fun Context.px(value: Int): Int = NexusUi.dp(this, value)
 }
+
+/** Where the running session is heard and what it can see; the route is only known once audio is open. */
+internal fun liveDetail(status: LiveStatus): String = listOfNotNull(
+    when (status.state) {
+        LiveState.CONNECTING -> "Setting up the conversation"
+        LiveState.MUTED -> "Microphone paused"
+        else -> if (status.route == LiveRoute.NO_PRIVATE_OUTPUT) "Replies in text" else "Replies on ${status.route.title.lowercase()}"
+    },
+    "Vision on".takeIf { status.seconds > 0 },
+).joinToString(" · ")
 
 /** "just now", "5 min ago", "3 h ago", "2 days ago". */
 internal fun relativeAge(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {

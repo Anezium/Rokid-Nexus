@@ -2,8 +2,11 @@ package com.anezium.rokidbus.plugin.assistant
 
 import com.anezium.rokidbus.client.plugin.NexusActivity
 import com.anezium.rokidbus.client.plugin.NexusNotice
+import com.anezium.rokidbus.client.plugin.NexusNoticeCloseReason
+import com.anezium.rokidbus.client.plugin.NexusNoticeUpdate
 import com.anezium.rokidbus.client.plugin.NexusPage
 import com.anezium.rokidbus.client.plugin.NexusPin
+import com.anezium.rokidbus.client.plugin.NexusSdkResult
 import com.anezium.rokidbus.shared.ActivitySurfaceContract
 import com.anezium.rokidbus.shared.PinSurfaceContract
 import com.anezium.rokidbus.shared.LinkStateBits
@@ -36,7 +39,9 @@ internal interface LiveHost {
     fun microphone(): Boolean
     fun activity(model: NexusActivity, significant: Boolean): Boolean
     fun pin(model: NexusPin?): Boolean
-    fun notice(model: NexusNotice)
+    fun notice(model: NexusNotice): NexusSdkResult
+    fun updateNotice(update: NexusNoticeUpdate): NexusSdkResult
+    fun hideNotice(): NexusSdkResult
     fun publish(status: LiveStatus)
     fun ended(error: String?)
     fun cameraAllowed(): Boolean
@@ -74,6 +79,8 @@ internal class AssistantLiveController(
     private var unworn: Long? = null
     private var user = ""
     private var inputItem: String? = null
+    // The item [user] holds only a partial transcription of.
+    private var partialItem: String? = null
     private var toolRounds = 0
     private var toolsStarted = 0L
     private var resetTools = false
@@ -81,7 +88,6 @@ internal class AssistantLiveController(
     // Realtime input transcription is asynchronous and may trail response.done.
     private val pendingAnswers = linkedMapOf<String, Pair<String, Boolean>>()
     private var answer = ""
-    private var needsText = false
     private var hadImage = false
     private var pendingChoice: String? = null
     private val activeCalls = mutableMapOf<String, Job>()
@@ -96,12 +102,18 @@ internal class AssistantLiveController(
     private val running get() = state in setOf(LiveState.CONNECTING, LiveState.LISTENING, LiveState.SPEAKING, LiveState.MUTED)
     val status get() = LiveStatus(if (output.transientLoss) LiveState.MUTED else state,
         output.route, seconds, host.cameraAllowed())
+    private val listening get() = acquired && running && status.state != LiveState.MUTED && unworn == null
+    private val band = LiveNoticeBand(scope, now, host::notice, host::updateNotice, host::hideNotice,
+        cue = { listOfNotNull("MIC".takeIf { listening }, "CAM".takeIf { seconds > 0 }).joinToString(" · ") },
+        speaking = { running && (output.draining || state == LiveState.SPEAKING) },
+    )
     private val vision = LiveVisionController(scope, now,
         { running && acquired && connected && unworn == null && host.cameraAllowed() }, host::seconds, host::pin, host::capture,
         { hadImage = true; transport.image(it) },
         { left ->
             val toggle = (seconds == 0) != (left == 0)
             seconds = left
+            band.refreshCue()
             if (running) render(if (toggle) if (left > 0) "Vision on" else "Vision off" else null)
         },
     )
@@ -145,7 +157,10 @@ internal class AssistantLiveController(
         }
     }
 
-    private fun updateCue() = host.microphoneCue(acquired && running && status.state != LiveState.MUTED && unworn == null)
+    private fun updateCue() {
+        host.microphoneCue(listening)
+        band.refreshCue()
+    }
 
     fun cameraShown(at: Long) = vision.cameraShown(at)
 
@@ -153,6 +168,7 @@ internal class AssistantLiveController(
         when (code) {
             ActivitySurfaceContract.ERROR_ACTIVITY_DISABLED -> stop("Live activities disabled")
             PinSurfaceContract.ERROR_PIN_RATE_LIMITED, PinSurfaceContract.ERROR_INVALID_PIN -> vision.stop()
+            NoticeSurfaceContract.ERROR_NOTICE_RATE_LIMITED -> band.rejected()
         }
     }
 
@@ -219,7 +235,6 @@ internal class AssistantLiveController(
             if (connected) updateDuplex()
             if (state == LiveState.SPEAKING && (output.route == LiveRoute.NO_PRIVATE_OUTPUT ||
                     !receivingAudio && !output.draining)) {
-                if (receivingAudio) needsText = true
                 playbackEnded()
                 return
             }
@@ -236,6 +251,7 @@ internal class AssistantLiveController(
                 if (receivingAudio) transport.interrupt()
                 nextKeepAlive = now() + 45_000
                 output.pauseAudio()
+                band.hide()
                 change(LiveState.MUTED)
                 pendingChoice = null
                 interrupt()
@@ -264,10 +280,18 @@ internal class AssistantLiveController(
         lastSpeech = now()
         beginInput()
         user = selected.first
+        partialItem = null
+        band.choiceMade()
+        band.question(user)
         transport.choice(selected.second)
     }
 
-    fun noticeClosed() { pendingChoice = null }
+    fun noticeClosed(reason: NexusNoticeCloseReason) {
+        pendingChoice = null
+        band.closed(reason)
+    }
+
+    fun noticeTapped() = band.tapped()
 
     private fun receive(event: LiveEvent) {
         if (!running) return
@@ -280,19 +304,20 @@ internal class AssistantLiveController(
             LiveEvent.Failed -> stop("Live connection failed. Check key and model.")
             is LiveEvent.Fatal -> stop(event.message)
             LiveEvent.SessionEnding -> stop("Live session limit reached. Start Live again to continue.")
-            is LiveEvent.ReplyFailed -> host.notice(NexusNotice(title = "Live", body = event.message))
+            is LiveEvent.ReplyFailed -> if (!band.message(event.message)) render(event.message)
             LiveEvent.SpeechStarted -> {
                 beginInput()
                 if (output.draining) {
                     playingItem?.let { transport.truncate(it, output.playedMs) }
                     output.flush()
+                    band.interrupted()
                     playbackEnded()
                 }
             }
             LiveEvent.AudioBoundary -> {
                 // A function call can end an OpenAI audio item without ending the user turn.
                 receivingAudio = false
-                output.finishResponse { if (running) needsText = true }
+                output.finishResponse(null)
                 if (!output.draining) playbackEnded()
             }
             is LiveEvent.Truncate -> transport.truncate(event.item, output.playedMs)
@@ -305,7 +330,7 @@ internal class AssistantLiveController(
                 if (output.play(event.pcm)) {
                     playingItem = event.item
                     change(LiveState.SPEAKING)
-                } else needsText = true
+                }
             }
             is LiveEvent.InputItem -> {
                 beginInput()
@@ -313,10 +338,13 @@ internal class AssistantLiveController(
             }
             is LiveEvent.Transcript -> {
                 if (event.user) {
+                    // A partial is no use to a turn that is already over; its completion follows.
+                    if (!event.replace && event.itemId in pendingAnswers) return
                     val late = event.itemId?.let(pendingAnswers::remove)
                     if (late != null) {
                         if (event.text.isNotBlank()) {
                             hud.completeInput(event.itemId, event.text)
+                            band.lateQuestion(event.text, late.first)
                             setup?.record?.invoke(event.text, late.first, late.second)
                             host.publish(status)
                         }
@@ -324,8 +352,14 @@ internal class AssistantLiveController(
                     }
                     if (event.itemId != null && inputItem != null && event.itemId != inputItem) return
                     if (event.text.isNotBlank()) beginInput()
-                    user = (if (event.replace) event.text else user + event.text).take(8192)
-                } else answer = (if (event.replace) event.text else answer + event.text).take(NoticeSurfaceContract.MAX_BODY_CHARS)
+                    val heard = if (event.replace || event.itemId != null && event.itemId != partialItem) "" else user
+                    partialItem = event.itemId.takeUnless { event.replace }
+                    user = (heard + event.text).take(8192)
+                    if (state != LiveState.MUTED) band.question(user)
+                } else {
+                    answer = (if (event.replace) event.text else answer + event.text).take(NoticeSurfaceContract.MAX_BODY_CHARS)
+                    if (state != LiveState.MUTED) band.answer(answer, complete = false)
+                }
             }
             is LiveEvent.Calls -> execute(event.calls)
             is LiveEvent.Cancel -> {
@@ -374,7 +408,7 @@ internal class AssistantLiveController(
                         val result = prepared.tools.execute(call, dispatched = { dispatchedActions += call.callId }) { event ->
                             if (event.choices != null) {
                                 pendingChoice = event.choices.token
-                                host.notice(hud.choices(event.choices))
+                                band.choice(hud.choices(event.choices))
                             } else if (call.name != "start_vision" && call.name != "stop_vision") render(event.summary)
                         }
                         ensureActive()
@@ -414,13 +448,14 @@ internal class AssistantLiveController(
         resetTools = true
         completedTurn = false
         inputItem = null
+        partialItem = null
+        band.interrupted()
         output.flush()
         playingItem = null
         receivingAudio = false
         answer = ""
         user = ""
         hadImage = false
-        needsText = false
         if (state == LiveState.SPEAKING) change(LiveState.LISTENING)
     }
 
@@ -428,7 +463,7 @@ internal class AssistantLiveController(
         val text = answer.trim()
         if (text.isNotEmpty()) {
             val id = inputItem
-            if (user.isBlank() && id != null) {
+            if (id != null && (user.isBlank() || partialItem == id)) {
                 if (pendingAnswers.size == 6) pendingAnswers.remove(pendingAnswers.keys.first())
                 pendingAnswers[id] = text to hadImage
                 hud.reserveInput(id)
@@ -439,12 +474,11 @@ internal class AssistantLiveController(
             }
             hud.add(false, text)
         }
-        val fallback = text.takeIf { it.isNotEmpty() && pendingChoice == null }
-        val show = fallback != null && (needsText || output.route == LiveRoute.NO_PRIVATE_OUTPUT ||
-            text.length > 180 || '\n' in text)
-        if (show) host.notice(NexusNotice(title = "Live", body = text))
-        output.finishResponse(if (fallback == null || show) null else ({
-            if (running && pendingChoice == null) host.notice(NexusNotice(title = "Live", body = fallback))
+        val shown = text.isNotEmpty() && state != LiveState.MUTED
+        if (shown) band.answer(text, complete = true)
+        // Speech lost before it was heard: the written reply gets its reading time again.
+        output.finishResponse(if (!shown) null else ({
+            if (running && state != LiveState.MUTED) band.repeat(text)
         }))
         receivingAudio = false
         answer = ""
@@ -452,9 +486,9 @@ internal class AssistantLiveController(
             user = ""
             hadImage = false
         }
-        needsText = false
         toolRounds = 0
         inputItem = null
+        partialItem = null
         resetTools = true
         completedTurn = true
         if (state == LiveState.SPEAKING && !output.draining) playbackEnded() else host.publish(status)
@@ -467,7 +501,9 @@ internal class AssistantLiveController(
         render()
     }
 
-    private fun render(flare: String? = null) {
+    private fun render(event: String? = null) {
+        // A band on screen says it in its footer; the island under it has no reason to flare too.
+        val flare = event?.takeUnless(band::status)
         if (flare != null) {
             flareJob?.cancel()
             showingFlare = flare.filterNot(Char::isISOControl).trim().take(40).ifBlank { "Live" }
@@ -488,6 +524,7 @@ internal class AssistantLiveController(
 
     fun stop(error: String? = null) {
         if (!running) return
+        band.hide()
         state = LiveState.ENDING
         updateCue()
         vision.stop()

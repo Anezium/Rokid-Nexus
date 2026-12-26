@@ -42,6 +42,13 @@ history is enabled, and results from tools it calls. API charges may apply.
 Completed turns follow the same conversation-history preference. Assistant
 does not save audio or Live images.
 
+On the glasses the notice band shows your words as they are recognised, then the
+written reply, spoken or not, with your question kept on one line under it.
+OpenAI sends recognised text once you pause; Gemini sends it while you speak. The
+band leaves after its reading time, or once a spoken reply ends. Tap or Back
+sends it away until your next turn. It covers the MIC and CAM pin, so its title
+says which of the two is on.
+
 Open the Live activity in the launcher to read the conversation, mute voice,
 control Vision or end the session. Earbuds allow interruption while speaking.
 On glasses speakers the microphone feed pauses during playback and briefly
@@ -56,7 +63,8 @@ Live uses the existing local productivity, calendar, Workspace search and
 approved plugin tools. Operations requiring Assistant's dedicated confirmation
 screen, including sending a Relay message, remain available through Tap.
 
-**On the phone.** The Assistant page opens on the last answer, the saved
+**On the phone.** The Assistant page opens on *Live conversation* when Live has a
+key (*Start Live*, or its controls while it runs), the last exchange, the saved
 conversations and the background tasks, then one row per group of settings: *AI
 provider*, *Answers & voice*, *Live voice*, *Background agent*, *Memory & files*, *Notes &
 calendar*. A finished background task opens as a page, with its sources and

@@ -2,7 +2,10 @@ package com.anezium.rokidbus.plugin.assistant
 
 import com.anezium.rokidbus.client.plugin.NexusActivity
 import com.anezium.rokidbus.client.plugin.NexusNotice
+import com.anezium.rokidbus.client.plugin.NexusNoticeCloseReason
+import com.anezium.rokidbus.client.plugin.NexusNoticeUpdate
 import com.anezium.rokidbus.client.plugin.NexusPin
+import com.anezium.rokidbus.client.plugin.NexusSdkResult
 import com.anezium.rokidbus.shared.LinkStateBits
 import com.anezium.rokidbus.shared.PageBody
 import com.anezium.rokidbus.shared.skills.SkillChoice
@@ -31,6 +34,10 @@ class AssistantLiveControllerTest {
         val workspaceTurn = FakeWorkspaceTurn()
         val cards = mutableListOf<Pair<NexusActivity, Boolean>>()
         val notices = mutableListOf<NexusNotice>()
+        val noticeUpdates = mutableListOf<NexusNoticeUpdate>()
+        var hides = 0
+        /** The band as the glasses hold it: the last show with its patches applied. */
+        var band: NexusNotice? = null
         var cue: NexusPin? = null
         var sent = 0
         var images = 0
@@ -61,7 +68,21 @@ class AssistantLiveControllerTest {
         override fun flush() { flushes++ }
         override fun activity(model: NexusActivity, significant: Boolean) = cards.add(model to significant)
         override fun pin(model: NexusPin?): Boolean { cue = model; return true }
-        override fun notice(model: NexusNotice) { notices += model }
+        override fun notice(model: NexusNotice): NexusSdkResult {
+            notices += model
+            band = model
+            return NexusSdkResult.SENT
+        }
+        override fun updateNotice(update: NexusNoticeUpdate): NexusSdkResult {
+            noticeUpdates += update
+            band = band?.let { AssistantNoticePacer.applyUpdate(it, update) }
+            return NexusSdkResult.SENT
+        }
+        override fun hideNotice(): NexusSdkResult {
+            hides++
+            band = null
+            return NexusSdkResult.SENT
+        }
         override fun publish(status: LiveStatus) = Unit
         override fun ended(error: String?) {
             ended++
@@ -179,7 +200,8 @@ class AssistantLiveControllerTest {
         s.emit(LiveEvent.Transcript(false, "answer"))
         s.emit(LiveEvent.Done)
         runCurrent()
-        assertEquals("answer", s.notices.single().body)
+        advanceTimeBy(300)
+        assertEquals("answer", s.band?.body)
         val page = s.live.page(10)
         assertTrue(page.revision > 10)
         for (controls in listOf(s.live.page(pageId = ASSISTANT_MAIN_PAGE), s.live.page(goLive = true))) {
@@ -447,8 +469,10 @@ class AssistantLiveControllerTest {
         s.emit(LiveEvent.Transcript(false, reply))
         s.emit(LiveEvent.Done)
         runCurrent()
-        assertEquals(reply, s.notices.single().body)
-        assertNull(s.notices.single().ttlMs)
+        advanceTimeBy(300)
+        assertEquals(reply, s.band?.body)
+        assertEquals(45_000L, s.band?.ttlMs)
+        assertEquals(1, s.notices.size)
         s.live.stop()
     }
 
@@ -459,15 +483,210 @@ class AssistantLiveControllerTest {
         s.emit(LiveEvent.Transcript(false, "short answer"))
         s.emit(LiveEvent.Done)
         runCurrent()
-        assertTrue(s.notices.isEmpty())
+        advanceTimeBy(300)
+        assertEquals("short answer", s.band?.body)
+        s.live.noticeClosed(NexusNoticeCloseReason.TIMEOUT)
+        s.band = null
         s.onLost!!.invoke()
-        assertEquals("short answer", s.notices.single().body)
+        settle()
+        assertEquals("short answer", s.band?.body)
         s.playedMs = 99
         s.emit(LiveEvent.Truncate("item"))
         s.emit(LiveEvent.Interrupted)
         runCurrent()
         assertEquals(99L, s.truncated)
         s.live.stop()
+    }
+
+    private fun TestScope.settle() {
+        advanceTimeBy(300)
+        runCurrent()
+    }
+
+    @Test fun bandGoesFromTheWearersWordsToTheReplyWithoutEnteringAgain() = runTest {
+        val s = start()
+        s.route = LiveRoute.EARBUDS_FULL_DUPLEX
+        s.emit(LiveEvent.Transcript(true, "what time"))
+        runCurrent()
+        assertEquals("You · MIC", s.band?.title)
+        assertEquals("what time", s.band?.body)
+        assertTrue(s.band!!.interactive)
+        // Twenty fragments in 200 ms are one patch.
+        repeat(20) {
+            s.emit(LiveEvent.Transcript(true, " is it"))
+            advanceTimeBy(10)
+        }
+        settle()
+        assertEquals(1, s.noticeUpdates.size)
+        assertTrue(s.band!!.body!!.endsWith("is it"))
+        s.emit(LiveEvent.Audio(ByteArray(2)))
+        s.emit(LiveEvent.Transcript(false, "It is "))
+        settle()
+        assertEquals(LiveState.SPEAKING, s.live.state)
+        assertEquals("Assistant · MIC", s.band?.title)
+        assertEquals("It is", s.band?.body)
+        assertTrue(s.band!!.footer!!.length <= 40 && s.band!!.footer!!.endsWith("is it”"))
+        s.emit(LiveEvent.Transcript(false, "noon."))
+        s.emit(LiveEvent.Done)
+        settle()
+        assertEquals("It is noon.", s.band?.body)
+        assertEquals(8_000L, s.band?.ttlMs)
+        assertEquals("one entrance for the turn", 1, s.notices.size)
+        assertEquals(0, s.hides)
+        assertFalse(s.cards.any { it.second })
+        s.emit(LiveEvent.Transcript(true, "thanks"))
+        settle()
+        assertEquals("a new turn restarts the band's lifetime", 2, s.notices.size)
+        assertEquals("thanks", s.band?.body)
+        assertTrue(s.band?.footer.isNullOrEmpty())
+        s.live.stop()
+        assertNull(s.band)
+    }
+
+    @Test fun muteBargeInTapAndCloseClearTheBandUntilTheNextTurn() = runTest {
+        val s = start()
+        s.emit(LiveEvent.Transcript(false, "a long"))
+        s.emit(LiveEvent.Interrupted)
+        settle()
+        assertNull(s.band)
+        s.emit(LiveEvent.Transcript(true, "hello"))
+        settle()
+        assertTrue(s.live.command("live-mute"))
+        settle()
+        assertNull(s.band)
+        s.emit(LiveEvent.Transcript(false, "too late"))
+        settle()
+        assertNull(s.band)
+        assertTrue(s.live.command("live-unmute"))
+        s.emit(LiveEvent.Transcript(true, "again"))
+        settle()
+        s.live.noticeTapped()
+        s.emit(LiveEvent.Transcript(false, "reply"))
+        s.emit(LiveEvent.Done)
+        settle()
+        assertNull("a tapped band stays away for the turn", s.band)
+        s.emit(LiveEvent.Transcript(true, "next"))
+        settle()
+        assertEquals("next", s.band?.body)
+        // Another plugin takes the slot: only the finished reply asks for it back.
+        s.live.noticeClosed(NexusNoticeCloseReason.REPLACED)
+        s.band = null
+        s.emit(LiveEvent.Transcript(false, "part"))
+        settle()
+        assertNull(s.band)
+        s.emit(LiveEvent.Done)
+        settle()
+        assertEquals("part", s.band?.body)
+        s.live.stop()
+    }
+
+    @Test fun aPendingChoiceKeepsTheBandThroughSpeechRepliesAndErrors() = runTest {
+        val s = start()
+        s.skills.handler = { request ->
+            skillResult(request, SkillStatus.NEEDS_INPUT, input = SkillInputRequest("ambiguous", "Which stop?",
+                listOf(SkillChoice("North", null, "r_NORTHNORTHNORTHNORTHNO"))))
+        }
+        s.emit(LiveEvent.Transcript(true, "next bus"))
+        s.emit(LiveEvent.Transcript(true, " please"))
+        s.emit(LiveEvent.Calls(listOf(AssistantToolCall("c", "sk_transit__stops", "{}"))))
+        runCurrent()
+        val choice = s.band!!
+        assertEquals("North", choice.actions.single().label)
+        assertEquals("MIC", choice.footer)
+        s.emit(LiveEvent.Transcript(false, "Which one?"))
+        s.emit(LiveEvent.Done)
+        s.emit(LiveEvent.ReplyFailed("failed"))
+        s.emit(LiveEvent.Interrupted)
+        s.emit(LiveEvent.Transcript(true, "the north one"))
+        settle()
+        assertEquals(choice, s.band)
+        s.live.choose(choice.actions.single().id)
+        settle()
+        assertEquals("North", s.band?.body)
+        assertTrue(s.band!!.actions.isEmpty())
+        s.live.stop()
+    }
+
+    @Test fun aSpokenReplyHoldsTheBandToItsLastWord() = runTest {
+        val s = start()
+        s.route = LiveRoute.EARBUDS_FULL_DUPLEX
+        s.emit(LiveEvent.Audio(ByteArray(2)))
+        s.emit(LiveEvent.Transcript(false, "short"))
+        s.draining = true
+        s.emit(LiveEvent.Done)
+        advanceTimeBy(12_100)
+        runCurrent()
+        assertEquals(LiveNoticeBand.SPOKEN_GRACE_MS, s.noticeUpdates.last().ttlMs)
+        s.draining = false
+        s.live.routeChanged()
+        advanceTimeBy(3_000)
+        val settled = s.noticeUpdates.size
+        advanceTimeBy(10_000)
+        assertEquals(settled, s.noticeUpdates.size)
+        s.live.stop()
+    }
+
+    @Test fun anErrorSurvivesTheEndOfItsTurnAndVisionShowsInTheTitle() = runTest {
+        val s = start()
+        s.emit(LiveEvent.Transcript(true, "look"))
+        settle()
+        assertTrue(s.live.command("live-see"))
+        settle()
+        assertEquals("You · MIC · CAM", s.band?.title)
+        assertEquals("Vision on", s.band?.footer)
+        assertFalse("the band says it, the island does not flare", s.cards.any { it.second })
+        s.live.command("live-blind")
+        settle()
+        assertEquals("You · MIC", s.band?.title)
+        s.emit(LiveEvent.ReplyFailed("Please try again."))
+        s.emit(LiveEvent.Interrupted)
+        settle()
+        assertEquals("Please try again.", s.band?.body)
+        s.live.stop()
+    }
+
+    @Test fun partialRealtimeTranscriptionIsNeverRecordedAsTheQuestion() = runTest {
+        val s = start()
+        s.emit(LiveEvent.InputItem("a"))
+        s.emit(LiveEvent.Transcript(true, "what is", itemId = "a"))
+        s.emit(LiveEvent.Transcript(true, " the", itemId = "a"))
+        settle()
+        assertEquals("what is the", s.band?.body)
+        s.emit(LiveEvent.Transcript(false, "Noon."))
+        s.emit(LiveEvent.Done)
+        s.emit(LiveEvent.Transcript(true, " time", itemId = "a"))
+        settle()
+        assertTrue(s.history.threads().isEmpty())
+        s.emit(LiveEvent.Transcript(true, "What is the time?", replace = true, itemId = "a"))
+        settle()
+        assertEquals(listOf("What is the time?", "Noon."), s.history.threads().single().messages.map { it.text })
+        assertEquals("“What is the time?”", s.band?.footer)
+        // A new item starts from nothing, even when the one before never got a reply.
+        s.emit(LiveEvent.InputItem("b"))
+        s.emit(LiveEvent.Transcript(true, "one", itemId = "b"))
+        s.emit(LiveEvent.InputItem("c"))
+        s.emit(LiveEvent.Transcript(true, "two", itemId = "c"))
+        settle()
+        assertEquals("two", s.band?.body)
+        s.live.stop()
+    }
+
+    @Test fun longSpeechKeepsItsTail() {
+        assertEquals("short", liveTail(" short ", 40))
+        val tail = liveTail("alpha bravo charlie delta", 15)
+        assertEquals("… delta", liveTail("alpha bravo charlie delta", 12))
+        assertTrue(tail.length <= 15 && tail.startsWith("… "))
+        assertEquals(12, liveTail("ก".repeat(50), 12).length)
+    }
+
+    @Test fun phoneCardSaysWhereRepliesGo() {
+        fun detail(state: LiveState, route: LiveRoute, seconds: Int = 0) = liveDetail(LiveStatus(state, route, seconds, true))
+        assertEquals("Setting up the conversation", detail(LiveState.CONNECTING, LiveRoute.NO_PRIVATE_OUTPUT))
+        assertEquals("Replies on earbuds · Vision on", detail(LiveState.LISTENING, LiveRoute.EARBUDS_FULL_DUPLEX, 1))
+        assertEquals("Replies in text", detail(LiveState.LISTENING, LiveRoute.NO_PRIVATE_OUTPUT))
+        assertEquals("Microphone paused", detail(LiveState.MUTED, LiveRoute.GLASSES_HALF_DUPLEX))
+        assertEquals("Gemini Live, ready", liveLaunchDetail("Gemini Live", true))
+        assertEquals("Gemini Live, connect your glasses to start", liveLaunchDetail("Gemini Live", false))
     }
 
     @Test fun connectingOpenAcknowledgesAndDisabledActivityStopsImmediately() = runTest {
