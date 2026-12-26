@@ -15,6 +15,7 @@ import com.anezium.rokidbus.plugin.media.MediaSkillOutcome
 import com.anezium.rokidbus.plugin.media.MediaSkillSession
 import com.anezium.rokidbus.plugin.media.MediaSkills
 import com.anezium.rokidbus.shared.skills.SkillErrorCodes
+import com.anezium.rokidbus.media.session.MediaPlaybackPhase
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -78,7 +79,7 @@ class MediaSkillsHudBoundaryTest {
             // Like the Android access: only the exact reference, still among the live players.
             if (destroyedBeforePause || available.none { it.reference == reference }) return MediaTransportOutcome.STALE
             paused += reference
-            return MediaTransportOutcome.CONFIRMED
+            return MediaTransportOutcome.Confirmed(MediaPlaybackPhase.PLAYING)
         }
     }
 

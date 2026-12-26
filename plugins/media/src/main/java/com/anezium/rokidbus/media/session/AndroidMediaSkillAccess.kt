@@ -43,11 +43,13 @@ internal class AndroidMediaSkillAccess(context: Context) : MediaSkillAccess {
         return controllers.mapIndexed { index, controller ->
             val ref = refs[index]
             val metadata = if (includeMetadata) controller.metadata else null
-            MediaSkillSession(ref, player(controller.packageName), state(controller.playbackState),
+            val playback = controller.playbackState
+            MediaSkillSession(ref, player(controller.packageName), state(playback),
                 metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
                     ?.takeIf(String::isNotBlank) ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
                 metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf(String::isNotBlank)
-                    ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST))
+                    ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST),
+                canPlay = canPlay(playback?.state, playback?.actions ?: 0L))
         }
     }
 
@@ -63,20 +65,22 @@ internal class AndroidMediaSkillAccess(context: Context) : MediaSkillAccess {
             MediaSkills.RESUME -> PlaybackState.STATE_PLAYING
             else -> null
         }
+        var observedState: Int? = null
         var originalQueueId: Long? = null
         var originalTrack: Track? = null
         val callback = object : MediaController.Callback() {
-            private fun confirm() {
-                result.compareAndSet(null, MediaTransportOutcome.CONFIRMED)
+            private fun confirm(state: Int?) {
+                result.compareAndSet(null, MediaTransportOutcome.Confirmed(MediaPlayback.phaseOf(state)))
                 done.countDown()
             }
 
             override fun onPlaybackStateChanged(state: PlaybackState?) {
                 if (dispatch.get() != Dispatch.SENT || state == null) return
-                if (state.state == targetState) confirm()
+                observedState = state.state
+                if (state.state == targetState) confirm(state.state)
                 else if (targetState == null && originalQueueId != null &&
                     state.activeQueueItemId != MediaSession.QueueItem.UNKNOWN_ID.toLong() &&
-                    state.activeQueueItemId != originalQueueId) confirm()
+                    state.activeQueueItemId != originalQueueId) confirm(state.state)
                 else if (operation == MediaSkills.PAUSE && state.state == PlaybackState.STATE_STOPPED) {
                     result.compareAndSet(null, MediaTransportOutcome.ACCEPTED)
                     done.countDown()
@@ -84,7 +88,9 @@ internal class AndroidMediaSkillAccess(context: Context) : MediaSkillAccess {
             }
 
             override fun onMetadataChanged(metadata: MediaMetadata?) {
-                if (dispatch.get() == Dispatch.SENT && originalTrack?.changedTo(track(metadata)) == true) confirm()
+                if (dispatch.get() == Dispatch.SENT && originalTrack?.changedTo(track(metadata)) == true) {
+                    confirm(observedState)
+                }
             }
 
             override fun onSessionDestroyed() {
@@ -96,28 +102,33 @@ internal class AndroidMediaSkillAccess(context: Context) : MediaSkillAccess {
         val start = Runnable {
             try {
                 when {
-                    cancelled() || remainingMs() <= DEADLINE_MARGIN_MS -> result.set(MediaTransportOutcome.DEADLINE)
+                    cancelled() -> result.set(MediaTransportOutcome.CANCELLED)
+                    remainingMs() <= DEADLINE_MARGIN_MS -> result.set(MediaTransportOutcome.DEADLINE)
                     !hasAccess() -> result.set(MediaTransportOutcome.SETUP_REQUIRED)
                     else -> {
-                        controller = controllers().find { it.sessionToken == token }
-                        val target = controller
+                        val target = controllers().find { it.sessionToken == token }
                         if (target == null) result.set(MediaTransportOutcome.STALE)
                         else {
-                            target.registerCallback(callback, main)
                             val current = target.playbackState
-                            if (targetState == null) {
-                                originalQueueId = current?.activeQueueItemId?.takeUnless { it == MediaSession.QueueItem.UNKNOWN_ID.toLong() }
-                                originalTrack = track(target.metadata)
-                            }
                             when {
-                                targetState != null && current?.state == targetState -> result.set(MediaTransportOutcome.ALREADY_AT_TARGET)
+                                atTarget(operation, current?.state) -> result.set(MediaTransportOutcome.ALREADY_AT_TARGET)
                                 current == null || !supports(operation, current.actions) ->
                                     result.set(MediaTransportOutcome.UNSUPPORTED)
                                 !hasAccess() -> result.set(MediaTransportOutcome.SETUP_REQUIRED)
                                 controllers().none { it.sessionToken == token } -> result.set(MediaTransportOutcome.STALE)
-                                cancelled() || remainingMs() <= DEADLINE_MARGIN_MS -> result.set(MediaTransportOutcome.DEADLINE)
+                                cancelled() -> result.set(MediaTransportOutcome.CANCELLED)
+                                remainingMs() <= DEADLINE_MARGIN_MS -> result.set(MediaTransportOutcome.DEADLINE)
                                 else -> {
-                                    if (dispatch.compareAndSet(Dispatch.READY, Dispatch.SENDING)) {
+                                    target.registerCallback(callback, main)
+                                    controller = target
+                                    if (targetState == null) {
+                                        observedState = current.state
+                                        originalQueueId = current.activeQueueItemId.takeUnless { it == MediaSession.QueueItem.UNKNOWN_ID.toLong() }
+                                        originalTrack = track(target.metadata)
+                                    }
+                                    if (cancelled()) result.set(MediaTransportOutcome.CANCELLED)
+                                    else if (remainingMs() <= DEADLINE_MARGIN_MS) result.set(MediaTransportOutcome.DEADLINE)
+                                    else if (dispatch.compareAndSet(Dispatch.READY, Dispatch.SENDING)) {
                                         when (operation) {
                                             MediaSkills.PAUSE -> target.transportControls.pause()
                                             MediaSkills.RESUME -> target.transportControls.play()
@@ -132,9 +143,11 @@ internal class AndroidMediaSkillAccess(context: Context) : MediaSkillAccess {
                         }
                     }
                 }
+            } catch (_: SecurityException) {
+                result.set(MediaTransportOutcome.SETUP_REQUIRED)
             } catch (_: Exception) {
                 result.set(if (dispatch.get().sent)
-                    MediaTransportOutcome.UNKNOWN else MediaTransportOutcome.SETUP_REQUIRED)
+                    MediaTransportOutcome.UNKNOWN else MediaTransportOutcome.UNAVAILABLE)
             }
             if (result.get() != null) done.countDown()
         }
@@ -157,7 +170,7 @@ internal class AndroidMediaSkillAccess(context: Context) : MediaSkillAccess {
         return result.get() ?: when (dispatch.get()) {
             Dispatch.SENT -> MediaTransportOutcome.ACCEPTED
             Dispatch.SENDING -> MediaTransportOutcome.UNKNOWN
-            else -> MediaTransportOutcome.DEADLINE
+            else -> if (cancelled()) MediaTransportOutcome.CANCELLED else MediaTransportOutcome.DEADLINE
         }
     }
 
@@ -182,6 +195,16 @@ internal class AndroidMediaSkillAccess(context: Context) : MediaSkillAccess {
     }
 
     companion object {
+        fun canPlay(state: Int?, actions: Long): Boolean =
+            (state == PlaybackState.STATE_PAUSED || state == PlaybackState.STATE_STOPPED) &&
+                supports(MediaSkills.RESUME, actions)
+
+        fun atTarget(operation: String, state: Int?): Boolean = when (operation) {
+            MediaSkills.RESUME -> MediaPlayback.phaseOf(state) == MediaPlaybackPhase.PLAYING
+            MediaSkills.PAUSE -> state == PlaybackState.STATE_PAUSED
+            else -> false
+        }
+
         fun supports(operation: String, actions: Long): Boolean {
             val mask = when (operation) {
                 MediaSkills.PAUSE -> PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE

@@ -73,7 +73,7 @@
       "id": "resume",
       "version": 1,
       "label": "Resume playback",
-      "description": "Play the selected session or the unique paused or stopped player. Completed means playing was observed. Asks which player when ambiguous. Accepted means sent without confirmation.",
+      "description": "Resume a selected session or choose among active and playable sessions. Completed means playing was observed. Asks which player when ambiguous. Accepted means sent without confirmation.",
       "examples": ["Resume playback"],
       "effect": "action", "cancellable": false, "deduplicates": true,
       "requires": [], "prerequisites": ["notification_access"],
@@ -87,9 +87,19 @@
         "properties": {
           "session": {"type": "string", "nexusRef": "media_session"},
           "state": {"type": "string", "enum": ["playing"]},
-          "already_playing": {"type": "boolean"}
+          "already_playing": {"type": "boolean"},
+          "focus": {
+            "type": "object",
+            "properties": {
+              "kind": {"type": "string", "enum": ["media_session_focus"]},
+              "state": {"type": "string", "enum": ["playing"]},
+              "session": {"type": "string", "nexusRef": "media_session"},
+              "player": {"type": "string", "maxLength": 80}
+            },
+            "required": ["kind", "state", "session", "player"]
+          }
         },
-        "required": ["session", "state", "already_playing"]
+        "required": ["session", "state", "already_playing", "focus"]
       }
     },
     {
@@ -108,9 +118,19 @@
       "output": {
         "type": "object",
         "properties": {
-          "session": {"type": "string", "nexusRef": "media_session"}
+          "session": {"type": "string", "nexusRef": "media_session"},
+          "focus": {
+            "type": "object",
+            "properties": {
+              "kind": {"type": "string", "enum": ["media_session_focus"]},
+              "state": {"type": "string", "enum": ["playing", "paused", "stopped"]},
+              "session": {"type": "string", "nexusRef": "media_session"},
+              "player": {"type": "string", "maxLength": 80}
+            },
+            "required": ["kind", "state", "session", "player"]
+          }
         },
-        "required": ["session"]
+        "required": ["session", "focus"]
       }
     },
     {
@@ -129,9 +149,19 @@
       "output": {
         "type": "object",
         "properties": {
-          "session": {"type": "string", "nexusRef": "media_session"}
+          "session": {"type": "string", "nexusRef": "media_session"},
+          "focus": {
+            "type": "object",
+            "properties": {
+              "kind": {"type": "string", "enum": ["media_session_focus"]},
+              "state": {"type": "string", "enum": ["playing", "paused", "stopped"]},
+              "session": {"type": "string", "nexusRef": "media_session"},
+              "player": {"type": "string", "maxLength": 80}
+            },
+            "required": ["kind", "state", "session", "player"]
+          }
         },
-        "required": ["session"]
+        "required": ["session", "focus"]
       }
     }
   ]

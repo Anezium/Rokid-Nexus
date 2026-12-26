@@ -13,9 +13,21 @@ internal data class MediaSkillSession(
     val state: String,
     val title: String? = null,
     val artist: String? = null,
+    val canPlay: Boolean = state == "paused",
 )
 
-internal enum class MediaTransportOutcome { CONFIRMED, ALREADY_AT_TARGET, ACCEPTED, STALE, SETUP_REQUIRED, UNSUPPORTED, DEADLINE, UNKNOWN }
+internal sealed interface MediaTransportOutcome {
+    data class Confirmed(val phase: MediaPlaybackPhase) : MediaTransportOutcome
+    data object ALREADY_AT_TARGET : MediaTransportOutcome
+    data object ACCEPTED : MediaTransportOutcome
+    data object STALE : MediaTransportOutcome
+    data object SETUP_REQUIRED : MediaTransportOutcome
+    data object UNSUPPORTED : MediaTransportOutcome
+    data object DEADLINE : MediaTransportOutcome
+    data object UNKNOWN : MediaTransportOutcome
+    data object CANCELLED : MediaTransportOutcome
+    data object UNAVAILABLE : MediaTransportOutcome
+}
 
 internal interface MediaSkillAccess {
     fun hasAccess(): Boolean
@@ -35,7 +47,8 @@ internal sealed interface MediaSkillOutcome {
 internal class MediaSkills(private val access: MediaSkillAccess) {
     fun run(operation: String, arguments: JSONObject, remainingMs: () -> Long, cancelled: () -> Boolean): MediaSkillOutcome {
         if (operation !in setOf(NOW_PLAYING, PAUSE, RESUME, NEXT, PREVIOUS)) return MediaSkillOutcome.Failed(SkillErrorCodes.UNSUPPORTED_OPERATION)
-        if (cancelled() || remainingMs() <= 0) return MediaSkillOutcome.Failed(SkillErrorCodes.DEADLINE_EXCEEDED)
+        if (cancelled()) return MediaSkillOutcome.Failed(SkillErrorCodes.CANCELLED)
+        if (remainingMs() <= 0) return MediaSkillOutcome.Failed(SkillErrorCodes.DEADLINE_EXCEEDED)
         val sessions = try {
             if (!access.hasAccess()) return MediaSkillOutcome.Failed(SkillErrorCodes.SETUP_REQUIRED)
             access.sessions(includeMetadata = operation == NOW_PLAYING)
@@ -52,7 +65,7 @@ internal class MediaSkills(private val access: MediaSkillAccess) {
             val playing = sessions.filter { it.state == "playing" }
             val candidates = when (operation) {
                 NOW_PLAYING -> playing
-                RESUME -> sessions.filter { it.state == "paused" || it.state == "stopped" }.ifEmpty { playing }
+                RESUME -> sessions.filter { it.state == "playing" || it.canPlay }
                 else -> playing.ifEmpty { sessions }
             }
             if (candidates.size > SkillLimits.MAX_CHOICES) return MediaSkillOutcome.Failed(SkillErrorCodes.UNAVAILABLE)
@@ -75,15 +88,21 @@ internal class MediaSkills(private val access: MediaSkillAccess) {
                 .put("state", selected.state).putOpt("title", selected.title?.take(240))
                 .putOpt("artist", selected.artist?.take(160)).put("focus", focus(selected)),
         )
-        if (cancelled() || remainingMs() <= 0) return MediaSkillOutcome.Failed(SkillErrorCodes.DEADLINE_EXCEEDED)
+        if (cancelled()) return MediaSkillOutcome.Failed(SkillErrorCodes.CANCELLED)
+        if (remainingMs() <= 0) return MediaSkillOutcome.Failed(SkillErrorCodes.DEADLINE_EXCEEDED)
         return when (val outcome = access.transport(operation, selected.reference, remainingMs, cancelled)) {
-            MediaTransportOutcome.CONFIRMED, MediaTransportOutcome.ALREADY_AT_TARGET -> {
+            is MediaTransportOutcome.Confirmed, MediaTransportOutcome.ALREADY_AT_TARGET -> {
                 val data = JSONObject().put("session", selected.reference)
                 val already = outcome == MediaTransportOutcome.ALREADY_AT_TARGET
                 when (operation) {
                     PAUSE -> data.put("state", "paused").put("already_paused", already)
                         .put("focus", focus(selected.copy(state = "paused")))
                     RESUME -> data.put("state", "playing").put("already_playing", already)
+                        .put("focus", focus(selected.copy(state = "playing")))
+                    else -> {
+                        val phase = (outcome as? MediaTransportOutcome.Confirmed)?.phase
+                        data.put("focus", focus(selected.copy(state = phase?.let(::stateOf) ?: selected.state)))
+                    }
                 }
                 MediaSkillOutcome.Completed(data)
             }
@@ -92,6 +111,8 @@ internal class MediaSkills(private val access: MediaSkillAccess) {
             MediaTransportOutcome.SETUP_REQUIRED -> MediaSkillOutcome.Failed(SkillErrorCodes.SETUP_REQUIRED)
             MediaTransportOutcome.UNSUPPORTED -> MediaSkillOutcome.Failed(SkillErrorCodes.UNSUPPORTED_OPERATION)
             MediaTransportOutcome.DEADLINE -> MediaSkillOutcome.Failed(SkillErrorCodes.DEADLINE_EXCEEDED)
+            MediaTransportOutcome.CANCELLED -> MediaSkillOutcome.Failed(SkillErrorCodes.CANCELLED)
+            MediaTransportOutcome.UNAVAILABLE -> MediaSkillOutcome.Failed(SkillErrorCodes.UNAVAILABLE)
             MediaTransportOutcome.UNKNOWN -> MediaSkillOutcome.Unknown
         }
     }

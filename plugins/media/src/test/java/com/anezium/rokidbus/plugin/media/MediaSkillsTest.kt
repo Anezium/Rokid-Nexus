@@ -9,6 +9,7 @@ import com.anezium.rokidbus.shared.skills.SkillErrorCodes
 import com.anezium.rokidbus.shared.skills.SkillSchemaValidator
 import com.anezium.rokidbus.shared.skills.SkillValidation
 import com.anezium.rokidbus.shared.skills.SkillLimits
+import com.anezium.rokidbus.media.session.MediaPlaybackPhase
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -19,7 +20,7 @@ class MediaSkillsTest {
         var enabled = true
         var available = listOf(MediaSkillSession("session-1", "Player A", "playing", "Private title", "Private artist"))
         var metadataRead = false
-        var transportResult = MediaTransportOutcome.CONFIRMED
+        var transportResult: MediaTransportOutcome = MediaTransportOutcome.Confirmed(MediaPlaybackPhase.PLAYING)
         var readFailure: Exception? = null
         val commands = mutableListOf<String>()
         val targets = mutableListOf<String>()
@@ -122,7 +123,7 @@ class MediaSkillsTest {
     @Test fun `an expired or cancelled call cannot dispatch`() {
         assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.DEADLINE_EXCEEDED),
             skills.run(MediaSkills.PAUSE, JSONObject(), { 0 }, { false }))
-        assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.DEADLINE_EXCEEDED),
+        assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.CANCELLED),
             skills.run(MediaSkills.PAUSE, JSONObject(), { 10_000 }, { true }))
         assertTrue(access.targets.isEmpty())
     }
@@ -159,14 +160,64 @@ class MediaSkillsTest {
         assertTrue(run(MediaSkills.PAUSE) is MediaSkillOutcome.Choice)
     }
 
-    @Test fun `resume prefers a paused or stopped player and reports already playing`() {
-        access.available += MediaSkillSession("idle", "Player B", "stopped")
-        assertFalse(data("resume").getBoolean("already_playing"))
+    @Test fun `existing approvals and transport retry semantics remain stable`() {
+        val catalog = (SkillCatalogParser.parse(File("src/main/res/raw/nexus_skills.json").readBytes())
+            as SkillCatalogParseResult.Valid).catalog
+        assertEquals("f27bee1dcd52ce7d8e63a7a6d063a5c4c30c59095219b56af90889bd2791fd99", catalog.operation("get_now_playing")!!.digest)
+        assertEquals("6fac1683a5d89b697c619818c94ea8e3427f5279f654abba8dfd7f103513ca79", catalog.operation("pause")!!.digest)
+        assertTrue(catalog.operation("resume")!!.deduplicates)
+        assertFalse(catalog.operation("next")!!.deduplicates)
+        assertFalse(catalog.operation("previous")!!.deduplicates)
+    }
+
+    @Test fun `resume excludes zombies but explicit references still reach validation`() {
+        val idle = MediaSkillSession("idle", "Player B", "stopped")
+        access.available += idle
         access.transportResult = MediaTransportOutcome.ALREADY_AT_TARGET
-        assertTrue(data("resume", JSONObject().put("session", "session-1")).getBoolean("already_playing"))
-        assertEquals(listOf("idle", "session-1"), access.targets)
-        access.available += MediaSkillSession("paused", "Player C", "paused")
-        assertEquals(2, (run("resume") as MediaSkillOutcome.Choice).choices.size)
+        assertTrue(data("resume").getBoolean("already_playing"))
+        assertEquals(listOf("session-1"), access.targets)
+        access.transportResult = MediaTransportOutcome.UNSUPPORTED
+        assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.UNSUPPORTED_OPERATION),
+            run("resume", JSONObject().put("session", "idle")))
+        access.available = listOf(idle)
+        assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.UNAVAILABLE), run("resume"))
+        assertEquals(listOf("session-1", "idle"), access.targets)
+    }
+
+    @Test fun `resume asks before starting another player and transports refresh focus`() {
+        for (state in listOf("paused", "stopped")) {
+            val idle = MediaSkillSession("idle", "Player B", state, canPlay = true)
+            access.available = access.available.take(1) + idle
+            assertEquals(2, (run("resume") as MediaSkillOutcome.Choice).choices.size)
+        }
+        assertTrue(access.targets.isEmpty())
+        access.available = access.available.takeLast(1)
+        for (op in listOf("resume", "next", "previous")) {
+            val phase = if (op == "resume") MediaPlaybackPhase.PLAYING else MediaPlaybackPhase.PAUSED
+            access.transportResult = MediaTransportOutcome.Confirmed(phase)
+            val focus = data(op).getJSONObject("focus")
+            assertEquals("media_session_focus", focus.getString("kind"))
+            assertEquals("idle", focus.getString("session"))
+            assertEquals("Player B", focus.getString("player"))
+            assertEquals(MediaSkills.stateOf(phase), focus.getString("state"))
+        }
+    }
+
+    @Test fun `Android resume eligibility uses both playback state and advertised actions`() {
+        for (state in listOf(null, PlaybackState.STATE_NONE, PlaybackState.STATE_ERROR)) {
+            assertFalse(AndroidMediaSkillAccess.canPlay(state, PlaybackState.ACTION_PLAY))
+        }
+        for (state in listOf(PlaybackState.STATE_PAUSED, PlaybackState.STATE_STOPPED)) {
+            assertFalse(AndroidMediaSkillAccess.canPlay(state, PlaybackState.ACTION_PAUSE))
+            assertTrue(AndroidMediaSkillAccess.canPlay(state, PlaybackState.ACTION_PLAY_PAUSE))
+        }
+        for (state in listOf(PlaybackState.STATE_BUFFERING, PlaybackState.STATE_CONNECTING)) {
+            assertTrue(AndroidMediaSkillAccess.atTarget("resume", state))
+        }
+        access.transportResult = MediaTransportOutcome.UNAVAILABLE
+        assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.UNAVAILABLE), run("resume"))
+        access.transportResult = MediaTransportOutcome.CANCELLED
+        assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.CANCELLED), run("resume"))
     }
 
     @Test fun `skips prefer playing and require a choice for multiple idle players`() {
@@ -187,7 +238,7 @@ class MediaSkillsTest {
             val before = access.commands.size
             assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.STALE_REFERENCE), run(op, JSONObject().put("session", "lost")))
             for (cancel in listOf(false, true)) {
-                assertEquals(MediaSkillOutcome.Failed(SkillErrorCodes.DEADLINE_EXCEEDED),
+                assertEquals(MediaSkillOutcome.Failed(if (cancel) SkillErrorCodes.CANCELLED else SkillErrorCodes.DEADLINE_EXCEEDED),
                     skills.run(op, JSONObject(), { if (cancel) 5000 else 0 }, { cancel }))
             }
             assertEquals(before, access.commands.size)
