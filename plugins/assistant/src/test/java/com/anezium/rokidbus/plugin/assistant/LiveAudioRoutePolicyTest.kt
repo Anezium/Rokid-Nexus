@@ -18,12 +18,13 @@ class LiveAudioRoutePolicyTest {
     @Test fun rejectSharedRoutesEvenWhenTheyAdvertiseAHeadsetProfile() {
         for (type in listOf(AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)) {
             for (name in listOf("Car Kit", "Beats Pill", "Soundcore Motion+", "Bose Ultra Speaker", "Hands-free", "Smart TV", "Soundbar",
+                "JBL Flip 6", "JBL Charge", "JBL Xtreme", "JBL Boombox", "JBL Go", "JBL Clip", "JBL Pulse", "JBL PartyBox",
                 "Sonos", "Nest", "Echo Buds speaker", "Home", "Built-in earpiece")) {
                 assertEquals(name, LiveRoute.NO_PRIVATE_OUTPUT, LiveAudioRoutePolicy.classify(type, name))
             }
             assertEquals(LiveRoute.GLASSES_HALF_DUPLEX, LiveAudioRoutePolicy.classify(type, "Rokid Max"))
         }
-        for (name in listOf("WH-1000XM5", "Sony WF-1000XM4", "LinkBuds", "Bose QC45", "Bose Ultra", "AirPods",
+        for (name in listOf("WH-1000XM5", "WH-CH720N", "JBL Tune 510BT", "JBL Live", "JBL Tour", "Sony WF-1000XM4", "LinkBuds", "Bose QC45", "Bose Ultra", "AirPods",
             "Galaxy Buds", "Beats", "Momentum", "Jabra Elite", "Nothing Ear", "Shokz", "Soundcore", "Audio-Technica")) {
             assertEquals(name, LiveRoute.EARBUDS_FULL_DUPLEX,
                 LiveAudioRoutePolicy.classify(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, name))

@@ -25,7 +25,7 @@ class AssistantLiveControllerTest {
     private val linked = LinkStateBits.CXR_CONTROL_UP or LinkStateBits.SPP_DATA_UP
     private val worn = linked or LinkStateBits.GLASSES_WORN
 
-    private inner class Session(scope: TestScope) : LiveHost, LiveSessionTransport, LiveOutput {
+    private inner class Session(scope: TestScope, transport: LiveSessionTransport? = null, output: LiveOutput? = null) : LiveHost, LiveSessionTransport, LiveOutput {
         val history = AssistantThreadStore(folder.newFolder())
         val skills = FakeSkillTransport()
         val cards = mutableListOf<Pair<NexusActivity, Boolean>>()
@@ -45,8 +45,9 @@ class AssistantLiveControllerTest {
         override fun pauseInput() { pauses++ }
         override fun mutedKeepAlive() { keepAlives++ }
         lateinit var emit: (LiveEvent) -> Unit
-        val live = AssistantLiveController(scope, this, this, this) { scope.testScheduler.currentTime }
+        val live = AssistantLiveController(scope, this, transport ?: this, output ?: this) { scope.testScheduler.currentTime }
         override var route = LiveRoute.NO_PRIVATE_OUTPUT
+        override var draining = false
         override var playedMs = 0L
         var truncated = 0L
         var onLost: (() -> Unit)? = null
@@ -93,6 +94,59 @@ class AssistantLiveControllerTest {
         assertEquals(LiveState.CONNECTING, it.live.state)
         it.live.microphoneStarted()
         assertEquals(LiveState.LISTENING, it.live.state)
+    }
+
+    @Test fun realtimeDrainingSpeechTruncatesOnlyPlaybackAndKeepsControlsAndTools() = runTest {
+        lateinit var s: Session
+        val playback = LiveAudioBridgeTest.Playback { s.live.routeChanged() }
+        playback.verified = true
+        val socket = FakeLiveSocket()
+        s = Session(this, OpenAiRealtimeTransport(socket), playback.bridge)
+        s.live.start(worn)
+        playback.bridge.pump()
+        runCurrent()
+        s.live.microphoneStarted()
+        socket.listener.opened()
+        fun frame(json: String) {
+            socket.listener.received(json)
+            runCurrent()
+        }
+        frame("""{"type":"session.updated"}""")
+        val updates = socket.sent.size
+        fun reply(id: String) {
+            frame("""{"type":"response.created"}""")
+            frame("""{"type":"response.output_audio.delta","item_id":"$id","delta":"${ByteArray(960).base64Live()}"}""")
+            playback.bridge.pump()
+            frame("""{"type":"response.done"}""")
+            assertEquals(LiveState.SPEAKING, s.live.state)
+        }
+        reply("first")
+        playback.head = 480
+        playback.bridge.pump()
+        assertEquals(LiveState.LISTENING, s.live.state)
+        reply("second")
+        playback.head += 240
+        assertTrue(s.live.command("live-see"))
+        s.skills.handler = { null }
+        frame("""{"type":"response.created"}""")
+        frame("""{"type":"response.function_call_arguments.done","name":"sk_transit__stops","call_id":"c","arguments":"{}"}""")
+        frame("""{"type":"response.done"}""")
+        assertEquals(LiveState.SPEAKING, s.live.state)
+        frame("""{"type":"input_audio_buffer.speech_started"}""")
+        val cut = socket.sent.last()
+        assertEquals("conversation.item.truncate", cut.getString("type"))
+        assertEquals("second", cut.getString("item_id"))
+        assertEquals(10L, cut.getLong("audio_end_ms"))
+        assertEquals(1, playback.flushes)
+        assertEquals(LiveState.LISTENING, s.live.state)
+        assertEquals(0, playback.released)
+        assertEquals(updates, socket.sent.count { it.optString("type") == "session.update" })
+        assertTrue(s.skills.cancels.isEmpty())
+        assertEquals(1, s.skills.invocations.size)
+        assertTrue(s.live.status.seconds > 0)
+        frame("""{"type":"response.done","response":{"status":"failed","status_details":{"error":{"code":"insufficient_quota"}}}}""")
+        assertTrue(s.notices.last().body.orEmpty().contains("quota"))
+        s.live.stop()
     }
 
     @Test fun liveActivityCameraFallbackAndConversation() = runTest {
@@ -187,8 +241,10 @@ class AssistantLiveControllerTest {
         runCurrent()
         val chip = s.notices.single().actions.single()
         assertEquals("North", chip.label)
+        s.draining = true
         s.emit(LiveEvent.SpeechStarted)
         runCurrent()
+        assertEquals(1, s.flushes)
         s.live.choose("live-choice:stale:0")
         assertTrue(s.choice.isEmpty())
         s.live.choose(chip.id)

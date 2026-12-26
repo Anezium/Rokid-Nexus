@@ -65,6 +65,9 @@ internal class AssistantLiveController(
     private var lastSpeech = now()
     private var nextKeepAlive = 0L
     private var receivingAudio = false
+    // Playback outlives the provider response, including responses that end in a tool call.
+    private var playingItem: String? = null
+    private var duplex: Boolean? = null
     private var unworn: Long? = null
     private var user = ""
     private var inputItem: String? = null
@@ -85,7 +88,8 @@ internal class AssistantLiveController(
     var state = LiveState.IDLE
         private set
     private val running get() = state in setOf(LiveState.CONNECTING, LiveState.LISTENING, LiveState.SPEAKING, LiveState.MUTED)
-    val status get() = LiveStatus(state, output.route, seconds, host.cameraAllowed())
+    val status get() = LiveStatus(if (output.transientLoss) LiveState.MUTED else state,
+        output.route, seconds, host.cameraAllowed())
     private val vision = LiveVisionController(scope, now,
         { running && acquired && connected && unworn == null && host.cameraAllowed() }, host::seconds, host::pin, host::capture,
         { hadImage = true; transport.image(it) },
@@ -135,7 +139,7 @@ internal class AssistantLiveController(
         }
     }
 
-    private fun updateCue() = host.microphoneCue(acquired && running && state != LiveState.MUTED && unworn == null)
+    private fun updateCue() = host.microphoneCue(acquired && running && status.state != LiveState.MUTED && unworn == null)
 
     fun hubError(code: String) {
         when (code) {
@@ -156,7 +160,7 @@ internal class AssistantLiveController(
 
     private fun ready() {
         if (connected && acquired && state == LiveState.CONNECTING) {
-            transport.duplex(output.route == LiveRoute.EARBUDS_FULL_DUPLEX)
+            updateDuplex()
             change(LiveState.LISTENING)
         }
     }
@@ -174,8 +178,22 @@ internal class AssistantLiveController(
             unworn = now()
             vision.stop()
             output.flush()
+            playbackEnded()
         }
         updateCue()
+    }
+
+    private fun updateDuplex() {
+        val full = output.route == LiveRoute.EARBUDS_FULL_DUPLEX
+        if (full != duplex) {
+            duplex = full
+            transport.duplex(full)
+        }
+    }
+
+    private fun playbackEnded() {
+        playingItem = null
+        if (state == LiveState.SPEAKING) change(LiveState.LISTENING)
     }
 
     fun routeChanged() {
@@ -184,10 +202,12 @@ internal class AssistantLiveController(
                 if (state == LiveState.CONNECTING) stop("Audio focus lost") else command("live-mute")
                 return
             }
-            if (connected) transport.duplex(output.route == LiveRoute.EARBUDS_FULL_DUPLEX)
-            if (state == LiveState.SPEAKING && output.route == LiveRoute.NO_PRIVATE_OUTPUT) {
-                needsText = true
-                change(LiveState.LISTENING)
+            updateCue()
+            if (connected) updateDuplex()
+            if (state == LiveState.SPEAKING && (output.route == LiveRoute.NO_PRIVATE_OUTPUT ||
+                    !receivingAudio && !output.draining)) {
+                if (receivingAudio) needsText = true
+                playbackEnded()
                 return
             }
             render()
@@ -240,12 +260,20 @@ internal class AssistantLiveController(
             }
             LiveEvent.Failed -> stop("Live connection failed. Check key and model.")
             LiveEvent.SessionEnding -> stop("Live session limit reached. Start Live again to continue.")
-            LiveEvent.SpeechStarted -> lastSpeech = now()
+            is LiveEvent.ReplyFailed -> host.notice(NexusNotice(title = "Live", body = event.message))
+            LiveEvent.SpeechStarted -> {
+                lastSpeech = now()
+                if (output.draining) {
+                    playingItem?.let { transport.truncate(it, output.playedMs) }
+                    output.flush()
+                    playbackEnded()
+                }
+            }
             LiveEvent.AudioBoundary -> {
                 // A function call can end an OpenAI audio item without ending the user turn.
                 receivingAudio = false
                 output.finishResponse { if (running) needsText = true }
-                if (state == LiveState.SPEAKING) change(LiveState.LISTENING)
+                if (!output.draining) playbackEnded()
             }
             is LiveEvent.Truncate -> transport.truncate(event.item, output.playedMs)
             LiveEvent.Interrupted -> {
@@ -254,7 +282,10 @@ internal class AssistantLiveController(
             }
             is LiveEvent.Audio -> if (state != LiveState.MUTED && unworn == null) {
                 receivingAudio = true
-                if (output.play(event.pcm)) change(LiveState.SPEAKING) else needsText = true
+                if (output.play(event.pcm)) {
+                    playingItem = event.item
+                    change(LiveState.SPEAKING)
+                } else needsText = true
             }
             is LiveEvent.InputItem -> inputItem = event.id
             is LiveEvent.Transcript -> {
@@ -338,6 +369,7 @@ internal class AssistantLiveController(
         pendingChoice = null
         inputItem = null
         output.flush()
+        playingItem = null
         receivingAudio = false
         answer = ""
         user = ""
@@ -376,7 +408,7 @@ internal class AssistantLiveController(
         toolRounds = 0
         inputItem = null
         if (activeCalls.isEmpty()) setup?.tools?.nextTurn()
-        if (state == LiveState.SPEAKING) change(LiveState.LISTENING) else host.publish(status)
+        if (state == LiveState.SPEAKING && !output.draining) playbackEnded() else host.publish(status)
     }
 
     private fun change(next: LiveState) {

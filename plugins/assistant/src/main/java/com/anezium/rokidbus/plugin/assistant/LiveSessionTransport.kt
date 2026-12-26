@@ -35,7 +35,8 @@ internal sealed interface LiveEvent {
     data object Interrupted : LiveEvent
     data object Done : LiveEvent
     data object Failed : LiveEvent
-    class Audio(val pcm: ByteArray) : LiveEvent
+    class ReplyFailed(val message: String) : LiveEvent
+    class Audio(val pcm: ByteArray, val item: String? = null) : LiveEvent
     class InputItem(val id: String) : LiveEvent
     class Transcript(
         val user: Boolean,
@@ -152,9 +153,9 @@ internal abstract class JsonLiveTransport(private val client: LiveWebSocketClien
         if (connection?.send(frame.toString()) == false) emit(LiveEvent.Failed)
     }
 
-    protected fun play(data: String) {
+    protected fun play(data: String, item: String? = null) {
         val bytes = Base64.getDecoder().decode(data)
-        if (bytes.isNotEmpty() && bytes.size % 2 == 0) emit(LiveEvent.Audio(bytes))
+        if (bytes.isNotEmpty() && bytes.size % 2 == 0) emit(LiveEvent.Audio(bytes, item))
     }
 
     @Synchronized

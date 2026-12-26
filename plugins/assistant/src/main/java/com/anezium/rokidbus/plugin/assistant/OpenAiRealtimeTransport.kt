@@ -159,7 +159,7 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
             "input_audio_buffer.committed" -> emit(LiveEvent.InputItem(frame.getString("item_id")))
             "response.audio.delta", "response.output_audio.delta" -> if (!interrupted) {
                 synchronized(responses) { frame.optString("item_id").takeIf { it.isNotBlank() }?.let { audioItem = it } }
-                play(frame.getString("delta"))
+                play(frame.getString("delta"), audioItem)
             }
             "response.audio_transcript.delta", "response.output_audio_transcript.delta" ->
                 if (!interrupted) emit(LiveEvent.Transcript(false, frame.getString("delta")))
@@ -190,7 +190,16 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
                     drainQueue()
                     result
                 }
-                if (status == "failed") response?.optJSONObject("status_details")?.optJSONObject("error")?.let(::serverError)
+                if (status == "failed") {
+                    val error = response?.optJSONObject("status_details")?.optJSONObject("error")
+                    val message = when (error?.optString("code")) {
+                        "insufficient_quota" -> "OpenAI quota exhausted. Check your API billing."
+                        "rate_limit_exceeded" -> "OpenAI rate limit reached. Try again shortly."
+                        else -> "OpenAI couldn't finish this reply. Please try again."
+                    }
+                    emit(LiveEvent.ReplyFailed(message))
+                    error?.let(::serverError)
+                }
                 if (event is LiveEvent.Calls) emit(LiveEvent.AudioBoundary)
                 event?.let(::emit)
             }

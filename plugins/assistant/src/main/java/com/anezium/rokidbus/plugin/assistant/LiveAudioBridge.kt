@@ -20,12 +20,12 @@ internal enum class LiveRoute(val title: String) {
 
 internal object LiveAudioRoutePolicy {
     private val shared = Regex(
-        """speaker|sound[ -]?bar|beats pill|soundcore (?:motion|boom|flare)|soundlink|smart[ -]?tv|car[ -]?kit|car(?:play| audio| stereo)|\bcar\b|hands[ -]?free|\btv\b|television|home|echo|nest|sonos|built[ -]?in|earpiece|automotive|tesla|bmw|toyota|ford sync|mercedes|honda|audi\b""",
+        """\bjbl[ -]?(?:flip|charge|xtreme|boombox|go|clip|pulse|partybox)|speaker|sound[ -]?bar|beats pill|soundcore (?:motion|boom|flare)|soundlink|smart[ -]?tv|car[ -]?kit|car(?:play| audio| stereo)|\bcar\b|hands[ -]?free|\btv\b|television|home|echo|nest|sonos|built[ -]?in|earpiece|automotive|tesla|bmw|toyota|ford sync|mercedes|honda|audi\b""",
         RegexOption.IGNORE_CASE,
     )
     private val glasses = Regex("rokid|glasses|yoda", RegexOption.IGNORE_CASE)
     private val personal = Regex(
-        """buds|airpods|headphone|earphone|headset|ear[ -]?buds?|in[ -]?ear|\b(?:wh|wf)[- ]?\d|linkbuds|quietcomfort|\bqc\d*|bose.*ultra|beats|sennheiser|momentum|jabra|elite|nothing ear|shokz|soundcore|audio[- ]?technica|\bath[- ]""",
+        """\bwh-|\bjbl[ -]?(?:tune|live|tour)|buds|airpods|headphone|earphone|headset|ear[ -]?buds?|in[ -]?ear|\b(?:wh|wf)[- ]?\d|linkbuds|quietcomfort|\bqc\d*|bose.*ultra|beats|sennheiser|momentum|jabra|elite|nothing ear|shokz|soundcore|audio[- ]?technica|\bath[- ]""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -62,6 +62,8 @@ internal class LiveEchoGate {
 internal interface LiveOutput {
     val route: LiveRoute
     val playedMs: Long get() = 0L
+    val draining: Boolean get() = false
+    val transientLoss: Boolean get() = false
     val focusLost: Boolean get() = false
     fun resumeAudio(): Boolean = true
     fun pauseAudio() = Unit
@@ -73,7 +75,7 @@ internal interface LiveOutput {
 }
 
 internal interface LivePlayback {
-    fun focus(lost: () -> Unit): Boolean
+    fun focus(change: (Int) -> Unit): Boolean
     fun abandon()
     fun open(rerouted: () -> Unit): Stream?
     fun post(callback: () -> Unit)
@@ -83,6 +85,10 @@ internal interface LivePlayback {
         val verified: Boolean
         val head: Long
         fun write(bytes: ByteArray, offset: Int, size: Int): Int
+        val paddingFrames: Int get() = 0
+        fun flush()
+        fun pause(paused: Boolean)
+        fun volume(value: Float)
         fun release()
     }
 }
@@ -96,10 +102,10 @@ private class AndroidLivePlayback(context: Context) : LivePlayback {
 
     override fun post(callback: () -> Unit) { handler.post(callback) }
 
-    override fun focus(lost: () -> Unit): Boolean {
+    override fun focus(change: (Int) -> Unit): Boolean {
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-            .setAudioAttributes(attributes).setWillPauseWhenDucked(true)
-            .setOnAudioFocusChangeListener({ if (it < 0) lost() }, handler).build()
+            .setAudioAttributes(attributes)
+            .setOnAudioFocusChangeListener({ change(it) }, handler).build()
         if (manager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
         request = focus
         return true
@@ -129,6 +135,7 @@ private class AndroidLivePlayback(context: Context) : LivePlayback {
         try {
             check(track.setPreferredDevice(device))
             track.addOnRoutingChangedListener(routing, handler)
+            if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(1)
             track.play()
         } catch (error: RuntimeException) {
             track.release()
@@ -142,6 +149,16 @@ private class AndroidLivePlayback(context: Context) : LivePlayback {
             override val head get() = track.playbackHeadPosition.toLong() and 0xffffffffL
             override fun write(bytes: ByteArray, offset: Int, size: Int) =
                 track.write(bytes, offset, size, AudioTrack.WRITE_NON_BLOCKING)
+            // Android 11 has no start threshold control. Finish even a tiny utterance
+            // with enough silence to start the track after an underrun.
+            override val paddingFrames = if (Build.VERSION.SDK_INT < 31) track.bufferSizeInFrames else 0
+            override fun flush() {
+                track.pause()
+                track.flush()
+                track.play()
+            }
+            override fun pause(paused: Boolean) = if (paused) track.pause() else track.play()
+            override fun volume(value: Float) { check(track.setVolume(value) == AudioTrack.SUCCESS) }
             override fun release() {
                 try {
                     track.removeOnRoutingChangedListener(routing)
@@ -167,7 +184,7 @@ internal class LiveAudioBridge(
 
     private val gate = LiveEchoGate()
     private val queue = ArrayDeque<ByteArray>()
-    private val draining = ArrayDeque<Pair<Long, () -> Unit>>()
+    private val fallbacks = ArrayDeque<Pair<Long, () -> Unit>>()
     private var offset = 0
     private var queuedBytes = 0
     private var overflow = false
@@ -176,6 +193,13 @@ internal class LiveAudioBridge(
     private var deadline = 0L
     private var acceptedFrames = 0L
     private var responseStart = 0L
+    private var responseFinished = true
+    private var padding = 0
+    private var volume = 1f
+    @Volatile override var transientLoss = false
+        private set
+    override val draining: Boolean
+        @Synchronized get() = acceptedFrames > head
     private var head = 0L
     private var focused = false
     @Volatile private var closed = false
@@ -196,25 +220,49 @@ internal class LiveAudioBridge(
 
     @Synchronized
     override fun resumeAudio(): Boolean {
-        if (closed || focused) return focused
-        focused = runCatching { playback.focus(::lostFocus) }.getOrDefault(false)
+        if (closed || focused) return focused && !transientLoss
+        focused = runCatching { playback.focus(::focusChanged) }.getOrDefault(false)
         focusLost = !focused
         retryAt = 0
         return focused
     }
 
     @Synchronized
-    private fun lostFocus() {
+    private fun focusChanged(change: Int) {
         if (!focused || closed) return
-        focusLost = true
-        pauseAudio()
-        playback.post(changed)
+        if (change == AudioManager.AUDIOFOCUS_LOSS) {
+            focusLost = true
+            pauseAudio()
+            playback.post(changed)
+            return
+        }
+        val paused = transientLoss
+        try {
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> volume = 0.25f
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> transientLoss = true
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    transientLoss = false
+                    volume = 1f
+                }
+                else -> return
+            }
+            stream?.volume(volume)
+            if (paused != transientLoss) {
+                if (!transientLoss && !verified()) lostRoute() else stream?.pause(transientLoss)
+            }
+        } catch (_: RuntimeException) {
+            lostRoute()
+        }
+        if (paused != transientLoss) playback.post(changed)
     }
 
     @Synchronized
     override fun pauseAudio() {
         if (focused) runCatching { playback.abandon() }
         focused = false
+        transientLoss = false
+        volume = 1f
         reset()
     }
 
@@ -228,10 +276,11 @@ internal class LiveAudioBridge(
     /** One non-blocking writer iteration. Tests drive this with a virtual clock. */
     @Synchronized
     internal fun pump(): Long {
-        if (!focused || closed || now() < retryAt) return 50
+        if (!focused || transientLoss || closed || now() < retryAt) return 50
         try {
             if (stream == null) {
                 stream = playback.open(::rerouted)
+                if (volume != 1f) stream?.volume(volume)
                 deadline = now() + 2500
                 if (stream == null) {
                     retryAt = now() + 1000
@@ -247,8 +296,10 @@ internal class LiveAudioBridge(
                 route = current.route
                 playback.post(changed)
             }
+            val playing = draining
             head = current.head
-            while (draining.isNotEmpty() && draining.first().first <= head) draining.removeFirst()
+            if (playing && !draining && responseFinished) playback.post(changed)
+            while (fallbacks.isNotEmpty() && fallbacks.first().first <= head) fallbacks.removeFirst()
             val packet = queue.firstOrNull() ?: return 20
             val count = current.write(packet, offset, minOf(960, packet.size - offset))
             check(count >= 0)
@@ -267,7 +318,7 @@ internal class LiveAudioBridge(
     }
 
     @Synchronized
-    override fun microphoneAllowed() = focused && gate.allow(route, acceptedFrames > head, now())
+    override fun microphoneAllowed() = focused && !transientLoss && gate.allow(route, acceptedFrames > head, now())
 
     override val playedMs: Long
         @Synchronized get() {
@@ -287,6 +338,12 @@ internal class LiveAudioBridge(
             overflow = true
             return false
         }
+        if (responseFinished) {
+            responseStart = acceptedFrames + padding
+            acceptedFrames = responseStart
+            padding = 0
+            responseFinished = false
+        }
         queue.addLast(bytes)
         queuedBytes += bytes.size
         acceptedFrames += bytes.size / 2
@@ -295,27 +352,40 @@ internal class LiveAudioBridge(
 
     @Synchronized
     override fun finishResponse(onLost: (() -> Unit)?) {
-        if (onLost != null && acceptedFrames > maxOf(responseStart, head)) draining.addLast(acceptedFrames to onLost)
-        responseStart = acceptedFrames
         overflow = false
+        if (responseFinished) return
+        responseFinished = true
+        if (!draining) return
+        if (onLost != null) fallbacks.addLast(acceptedFrames to onLost)
+        padding = stream?.paddingFrames ?: 0
+        if (padding > 0) {
+            queue.addLast(ByteArray(padding * 2))
+            queuedBytes += padding * 2
+        }
     }
 
     private fun lostRoute() {
-        val lost = draining.filter { it.first > head }
+        val lost = fallbacks.filter { it.first > head }
         reset()
         retryAt = now() + 500
         lost.forEach { playback.post(it.second) }
     }
 
-    private fun reset() {
+    private fun clearBuffers() {
         queue.clear()
-        draining.clear()
+        fallbacks.clear()
         offset = 0
         queuedBytes = 0
         acceptedFrames = 0
         responseStart = 0
         head = 0
         overflow = false
+        responseFinished = true
+        padding = 0
+    }
+
+    private fun reset() {
+        clearBuffers()
         val old = stream
         stream = null
         runCatching { old?.release() }
@@ -327,7 +397,17 @@ internal class LiveAudioBridge(
     }
 
     @Synchronized
-    override fun flush() = reset()
+    override fun flush() {
+        val current = stream
+        if (current == null || !verified()) return reset()
+        try {
+            current.flush()
+            if (transientLoss) current.pause(true)
+            clearBuffers()
+        } catch (_: RuntimeException) {
+            reset()
+        }
+    }
 
     @Synchronized
     override fun close() {
