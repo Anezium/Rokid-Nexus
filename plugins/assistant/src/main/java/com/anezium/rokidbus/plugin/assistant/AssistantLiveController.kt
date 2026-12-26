@@ -5,6 +5,7 @@ import com.anezium.rokidbus.client.plugin.NexusNotice
 import com.anezium.rokidbus.client.plugin.NexusPage
 import com.anezium.rokidbus.client.plugin.NexusPin
 import com.anezium.rokidbus.shared.LinkStateBits
+import com.anezium.rokidbus.shared.NoticeSurfaceContract
 import com.anezium.rokidbus.shared.skills.SkillLimits
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -98,6 +99,7 @@ internal class AssistantLiveController(
         if (!running) return
         render()
         if (!running) return
+        if (!output.resumeAudio()) return stop("Audio focus unavailable")
         if (!host.microphone()) return stop("Glasses microphone unavailable")
         scope.launch {
             val started = now()
@@ -158,8 +160,16 @@ internal class AssistantLiveController(
 
     fun routeChanged() {
         if (running) {
+            if (output.focusLost && state != LiveState.MUTED) {
+                if (state == LiveState.CONNECTING) stop("Audio focus lost") else command("live-mute")
+                return
+            }
             if (connected) transport.duplex(output.route == LiveRoute.EARBUDS_FULL_DUPLEX)
-            if (state == LiveState.SPEAKING) needsText = true
+            if (state == LiveState.SPEAKING && output.route == LiveRoute.NO_PRIVATE_OUTPUT) {
+                needsText = true
+                change(LiveState.LISTENING)
+                return
+            }
             render()
         }
     }
@@ -171,10 +181,11 @@ internal class AssistantLiveController(
             "live-mute" -> if (state == LiveState.LISTENING || state == LiveState.SPEAKING) {
                 if (receivingAudio) transport.interrupt() else transport.pauseInput()
                 nextKeepAlive = now() + 45_000
+                output.pauseAudio()
                 change(LiveState.MUTED)
                 interrupt()
             } else return false
-            "live-unmute" -> if (state == LiveState.MUTED) change(LiveState.LISTENING) else return false
+            "live-unmute" -> if (state == LiveState.MUTED && output.resumeAudio()) change(LiveState.LISTENING) else return false
             "live-see" -> if (unworn != null || !vision.start()) {
                 render("Vision unavailable")
                 return false
@@ -216,8 +227,7 @@ internal class AssistantLiveController(
             }
             is LiveEvent.Audio -> if (state != LiveState.MUTED && unworn == null) {
                 receivingAudio = true
-                change(LiveState.SPEAKING)
-                if (!output.play(event.pcm)) needsText = true
+                if (output.play(event.pcm)) change(LiveState.SPEAKING) else needsText = true
             }
             is LiveEvent.InputItem -> inputItem = event.id
             is LiveEvent.Transcript -> {
@@ -234,7 +244,7 @@ internal class AssistantLiveController(
                     if (event.itemId != null && inputItem != null && event.itemId != inputItem) return
                     if (event.text.isNotBlank()) lastSpeech = now()
                     user = (if (event.replace) event.text else user + event.text).take(8192)
-                } else answer = (if (event.replace) event.text else answer + event.text).take(8192)
+                } else answer = (if (event.replace) event.text else answer + event.text).take(NoticeSurfaceContract.MAX_BODY_CHARS)
             }
             is LiveEvent.Calls -> execute(event.calls)
             is LiveEvent.Cancel -> cancelReads(event.ids)
@@ -321,10 +331,14 @@ internal class AssistantLiveController(
                 setup?.record?.invoke(user.trim(), text, hadImage)
             }
             hud.add(false, text)
-            if (pendingChoice == null && (needsText || output.route == LiveRoute.NO_PRIVATE_OUTPUT ||
-                    text.length > 180 || '\n' in text)
-            ) host.notice(NexusNotice(title = "Live", body = text.take(600), ttlMs = 12_000))
         }
+        val fallback = text.takeIf { it.isNotEmpty() && pendingChoice == null }
+        val show = fallback != null && (needsText || output.route == LiveRoute.NO_PRIVATE_OUTPUT ||
+            text.length > 180 || '\n' in text)
+        if (show) host.notice(NexusNotice(title = "Live", body = text))
+        output.finishResponse(if (fallback == null || show) null else ({
+            if (running && pendingChoice == null) host.notice(NexusNotice(title = "Live", body = fallback))
+        }))
         receivingAudio = false
         answer = ""
         user = ""

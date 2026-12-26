@@ -44,9 +44,14 @@ class AssistantLiveControllerTest {
         override fun mutedKeepAlive() { keepAlives++ }
         lateinit var emit: (LiveEvent) -> Unit
         val live = AssistantLiveController(scope, this, this, this) { scope.testScheduler.currentTime }
-        override val route = LiveRoute.NO_PRIVATE_OUTPUT
+        override var route = LiveRoute.NO_PRIVATE_OUTPUT
+        override var playedMs = 0L
+        var truncated = 0L
+        var onLost: (() -> Unit)? = null
+        override fun truncate(item: String, playedMs: Long) { truncated = playedMs }
+        override fun finishResponse(onLost: (() -> Unit)?) { this.onLost = onLost }
         override fun microphone() = true
-        override fun play(bytes: ByteArray) = false
+        override fun play(bytes: ByteArray) = route != LiveRoute.NO_PRIVATE_OUTPUT
         override fun microphoneAllowed() = true
         override fun flush() { flushes++ }
         override fun activity(model: NexusActivity, significant: Boolean) = cards.add(model to significant)
@@ -150,6 +155,7 @@ class AssistantLiveControllerTest {
 
     @Test fun muteBargeInAndDisconnect() = runTest {
         val s = start()
+        s.route = LiveRoute.EARBUDS_FULL_DUPLEX
         s.emit(LiveEvent.Audio(ByteArray(2)))
         runCurrent()
         assertEquals(LiveState.SPEAKING, s.live.state)
@@ -283,6 +289,38 @@ class AssistantLiveControllerTest {
         advanceTimeBy(91_000)
         assertEquals(1, s.pauses)
         assertEquals(2, s.keepAlives)
+        s.live.stop()
+    }
+
+    @Test fun textOnlyDoesNotSpeakAndUsesReadingTime() = runTest {
+        val s = start()
+        s.emit(LiveEvent.Audio(ByteArray(2)))
+        runCurrent()
+        assertEquals(LiveState.LISTENING, s.live.state)
+        val reply = "abc".repeat(900)
+        s.emit(LiveEvent.Transcript(false, reply))
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        assertEquals(reply, s.notices.single().body)
+        assertNull(s.notices.single().ttlMs)
+        s.live.stop()
+    }
+
+    @Test fun drainingLossAndBargeInUsePlaybackProgress() = runTest {
+        val s = start()
+        s.route = LiveRoute.GLASSES_HALF_DUPLEX
+        s.emit(LiveEvent.Audio(ByteArray(2)))
+        s.emit(LiveEvent.Transcript(false, "short answer"))
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        assertTrue(s.notices.isEmpty())
+        s.onLost!!.invoke()
+        assertEquals("short answer", s.notices.single().body)
+        s.playedMs = 99
+        s.emit(LiveEvent.Truncate("item"))
+        s.emit(LiveEvent.Interrupted)
+        runCurrent()
+        assertEquals(99L, s.truncated)
         s.live.stop()
     }
 }
