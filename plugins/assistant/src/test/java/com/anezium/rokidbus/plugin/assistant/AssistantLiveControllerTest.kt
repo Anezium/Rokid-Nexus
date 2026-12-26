@@ -37,6 +37,7 @@ class AssistantLiveControllerTest {
         var flushes = 0
         var closes = 0
         var ended = 0
+        var lastError: String? = null
         var choice = ""
         val results = mutableListOf<Pair<AssistantToolCall, JSONObject>>()
         var pauses = 0
@@ -62,7 +63,10 @@ class AssistantLiveControllerTest {
         override fun pin(model: NexusPin?): Boolean { cue = model; return true }
         override fun notice(model: NexusNotice) { notices += model }
         override fun publish(status: LiveStatus) = Unit
-        override fun ended(error: String?) { ended++ }
+        override fun ended(error: String?) {
+            ended++
+            lastError = error
+        }
         override fun cameraAllowed() = true
         override fun seconds() = 60
         override suspend fun capture() = byteArrayOf(1)
@@ -518,5 +522,52 @@ class AssistantLiveControllerTest {
         assertEquals("completed", s.results.last().second.getString("status"))
         assertEquals(2, s.skills.invocations.size)
         s.live.stop()
+    }
+
+    @Test fun staysActiveWhenWearDetectionNeverReportsWornAndStopsAfterObservedRemoval() = runTest {
+        val s = Session(this)
+        s.live.start(linked)
+        runCurrent()
+        s.live.microphoneStarted()
+        s.emit(LiveEvent.Ready)
+        runCurrent()
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertEquals(0, s.ended)
+        s.live.microphoneFrame(ByteArray(4))
+        assertEquals(1, s.sent)
+        assertTrue(s.live.command("live-see"))
+        s.live.link(worn)
+        s.live.link(linked)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(1, s.ended)
+    }
+
+    @Test fun persistsReplyWithoutInputTranscriptionAndPreservesUserAcrossActiveToolDone() = runTest {
+        val s = start()
+        s.skills.handler = { null }
+        s.emit(LiveEvent.Transcript(true, "take a note"))
+        s.emit(LiveEvent.Calls(listOf(AssistantToolCall("c1", "sk_transit__stops", "{}"))))
+        runCurrent()
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        s.skills.gateway.onResult(skillResult(s.skills.invocations.single()))
+        runCurrent()
+        s.emit(LiveEvent.Transcript(false, "Saved your note."))
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        s.emit(LiveEvent.Transcript(false, "Direct reply without user transcript."))
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        val messages = s.history.threads().single().messages
+        assertEquals(
+            listOf("take a note", "Saved your note.", "(Live voice)", "Direct reply without user transcript."),
+            messages.map { it.text },
+        )
+        s.emit(LiveEvent.Fatal("OpenAI quota or spend limit reached. Check your API billing."))
+        runCurrent()
+        assertEquals(1, s.ended)
+        assertEquals("OpenAI quota or spend limit reached. Check your API billing.", s.lastError)
     }
 }

@@ -46,7 +46,7 @@ internal class LiveVisionController(
         if (!allowed() || single) return false
         if (seconds > 0) return true
         val limit = liveDuration(duration())
-        if (!indicate(limit)) return false
+        if (!indicate()) return false
         if (wearer) cutoff = false
         deadline = now() + limit * 1000L
         seconds = limit
@@ -57,7 +57,7 @@ internal class LiveVisionController(
                 val left = ((deadline - now() + 999) / 1000).toInt()
                 if (left <= 0) cutoff = true
                 val refresh = now() - (lastPinAt ?: 0) >= 1_000L
-                if (left <= 0 || !allowed() || (refresh && !indicate(left))) {
+                if (left <= 0 || !allowed() || (refresh && !indicate())) {
                     stop()
                     break
                 }
@@ -66,13 +66,19 @@ internal class LiveVisionController(
             }
         }
         camera = scope.launch {
+            var misses = 0
             while (now() < deadline && allowed()) {
                 val started = now()
-                if (!frame()) {
-                    stop()
-                    break
+                if (frame()) {
+                    misses = 0
+                    delay((4000 - (now() - started)).coerceAtLeast(200))
+                } else {
+                    if (!allowed() || now() >= deadline || !pinFresh() || ++misses >= MAX_CONTINUOUS_MISSES) {
+                        stop()
+                        break
+                    }
+                    delay(1_000)
                 }
-                delay((4000 - (now() - started)).coerceAtLeast(200))
             }
         }
         return true
@@ -82,17 +88,22 @@ internal class LiveVisionController(
         lastPinAt = at
     }
 
-    private fun indicate(left: Int, ttl: Long = 5_000L): Boolean {
+    private fun pinFresh(): Boolean {
+        val shownAt = lastPinAt ?: return false
+        return now() - shownAt < (if (single) 9_000L else 5_000L)
+    }
+
+    private fun indicate(ttl: Long = 5_000L): Boolean {
         // The hub rejects a second show inside 500 ms, even after an explicit hide.
         val time = now()
         if (lastPinAt?.let { time - it < LivePrivacyCue.MIN_SHOW_INTERVAL_MS } == true) return false
-        if (!pin(NexusPin("CAM", listOf("Live vision · ${liveCountdown(left)}"), ttlMs = ttl))) return false
+        if (!pin(NexusPin("CAM", ttlMs = ttl))) return false
         lastPinAt = maxOf(time, lastPinAt ?: time)
         return true
     }
 
     suspend fun photo(): Boolean {
-        if (!allowed() || seconds > 0 || single || !indicate(8, 9_000L)) return false
+        if (!allowed() || seconds > 0 || single || !indicate(9_000L)) return false
         single = true
         deadline = now() + 8_000L
         return coroutineScope {
@@ -113,9 +124,10 @@ internal class LiveVisionController(
     }
 
     private suspend fun frame(): Boolean {
-        if (now() - (lastPinAt ?: return false) >= (if (single) 9_000L else 5_000L)) return false
+        if (!pinFresh()) return false
+        val timeoutMs = if (single) 8_000L else CONTINUOUS_CAPTURE_TIMEOUT_MS
         val jpeg = try {
-            withTimeoutOrNull(8000) { capture() }
+            withTimeoutOrNull(timeoutMs) { capture() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -123,7 +135,7 @@ internal class LiveVisionController(
         }
         currentCoroutineContext().ensureActive()
         if (jpeg == null || jpeg.size !in 1..LIVE_MAX_JPEG_BYTES || now() >= deadline || !allowed()) return false
-        if (now() - (lastPinAt ?: return false) >= (if (single) 9_000L else 5_000L)) return false
+        if (!pinFresh()) return false
         send(jpeg)
         return true
     }
@@ -138,6 +150,11 @@ internal class LiveVisionController(
         seconds = 0
         pin(null)
         changed(0)
+    }
+
+    private companion object {
+        const val CONTINUOUS_CAPTURE_TIMEOUT_MS = 12_000L
+        const val MAX_CONTINUOUS_MISSES = 3
     }
 }
 

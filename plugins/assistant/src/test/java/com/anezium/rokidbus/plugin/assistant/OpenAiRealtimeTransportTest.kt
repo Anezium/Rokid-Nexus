@@ -105,4 +105,19 @@ class OpenAiRealtimeTransportTest {
         setup.listener.received("""{"error":{"code":"invalid_request_error"}}""")
         assertEquals(LiveEvent.Failed, setup.events.single())
     }
+
+    @Test fun quotaAndSpendLimitErrorsEmitFatalBillingMessage() {
+        val setup = FakeLiveSocket()
+        setup.start(OpenAiRealtimeTransport(setup))
+        setup.listener.received("""{"type":"error","error":{"type":"insufficient_quota","code":"organization_spend_limit_exceeded"}}""")
+        val first = setup.events.single() as LiveEvent.Fatal
+        assertTrue(first.message.contains("quota", ignoreCase = true))
+
+        val mid = FakeLiveSocket()
+        mid.start(OpenAiRealtimeTransport(mid))
+        mid.listener.received("""{"type":"session.updated"}""")
+        mid.listener.received("""{"type":"error","error":{"type":"insufficient_quota","code":"insufficient_quota"}}""")
+        val second = mid.events.last() as LiveEvent.Fatal
+        assertTrue(second.message.contains("billing", ignoreCase = true))
+    }
 }

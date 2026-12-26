@@ -99,4 +99,18 @@ class GeminiLiveTransportTest {
         socket.listener.received("""{"goAway":{"timeLeft":"5s"}}""")
         assertEquals(LiveEvent.SessionEnding, socket.events.last())
     }
+
+    @Test fun emptyTurnCompleteAfterToolCallDoesNotFinishTurnBeforeModelReply() {
+        val socket = FakeLiveSocket()
+        val transport = GeminiLiveTransport(socket)
+        socket.start(transport)
+        socket.listener.received("""{"setupComplete":{}}""")
+        socket.listener.received("""{"serverContent":{"inputTranscription":{"text":"Save a note"}}}""")
+        socket.listener.received("""{"toolCall":{"functionCalls":[{"id":"c1","name":"take_note","args":{"text":"hello"}}]}}""")
+        socket.listener.received("""{"serverContent":{"turnComplete":true}}""")
+        assertFalse(socket.events.contains(LiveEvent.Done))
+        socket.listener.received("""{"serverContent":{"outputTranscription":{"text":"Note saved."}}}""")
+        socket.listener.received("""{"serverContent":{"turnComplete":true}}""")
+        assertEquals(LiveEvent.Done, socket.events.last())
+    }
 }

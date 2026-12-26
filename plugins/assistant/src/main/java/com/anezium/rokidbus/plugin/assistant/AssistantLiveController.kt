@@ -68,6 +68,9 @@ internal class AssistantLiveController(
     // Playback outlives the provider response, including responses that end in a tool call.
     private var playingItem: String? = null
     private var duplex: Boolean? = null
+    // Only enforce the unworn cutoff after the hub has actually reported the glasses as worn;
+    // Hi Rokid omits wear events when wear detection is disabled or before the first state edge.
+    private var seenWorn = false
     private var unworn: Long? = null
     private var user = ""
     private var inputItem: String? = null
@@ -178,8 +181,10 @@ internal class AssistantLiveController(
     fun link(bits: Int) {
         if (!running) return
         if (!liveLinked(bits)) return stop("Glasses disconnected")
-        if (bits and LinkStateBits.GLASSES_WORN != 0) unworn = null
-        else if (unworn == null) {
+        if (bits and LinkStateBits.GLASSES_WORN != 0) {
+            seenWorn = true
+            unworn = null
+        } else if (seenWorn && unworn == null) {
             unworn = now()
             vision.stop()
             output.flush()
@@ -270,6 +275,7 @@ internal class AssistantLiveController(
                 ready()
             }
             LiveEvent.Failed -> stop("Live connection failed. Check key and model.")
+            is LiveEvent.Fatal -> stop(event.message)
             LiveEvent.SessionEnding -> stop("Live session limit reached. Start Live again to continue.")
             is LiveEvent.ReplyFailed -> host.notice(NexusNotice(title = "Live", body = event.message))
             LiveEvent.SpeechStarted -> {
@@ -423,9 +429,10 @@ internal class AssistantLiveController(
                 if (pendingAnswers.size == 6) pendingAnswers.remove(pendingAnswers.keys.first())
                 pendingAnswers[id] = text to hadImage
                 hud.reserveInput(id)
-            } else if (user.isNotBlank()) {
-                hud.add(true, user)
-                setup?.record?.invoke(user.trim(), text, hadImage)
+            } else {
+                val spoken = user.trim()
+                if (spoken.isNotBlank()) hud.add(true, spoken)
+                setup?.record?.invoke(spoken.ifBlank { "(Live voice)" }, text, hadImage)
             }
             hud.add(false, text)
         }
@@ -438,8 +445,10 @@ internal class AssistantLiveController(
         }))
         receivingAudio = false
         answer = ""
-        user = ""
-        hadImage = false
+        if (text.isNotEmpty() || activeCalls.isEmpty()) {
+            user = ""
+            hadImage = false
+        }
         needsText = false
         toolRounds = 0
         inputItem = null

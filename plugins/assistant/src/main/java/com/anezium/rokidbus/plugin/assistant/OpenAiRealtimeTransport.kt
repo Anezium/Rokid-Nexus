@@ -90,9 +90,14 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
         send(liveJson("type" to "conversation.item.truncate", "item_id" to item,
             "content_index" to 0, "audio_end_ms" to playedMs.coerceAtLeast(0)))
 
+    private fun isQuotaError(error: JSONObject): Boolean =
+        error.optString("type") == "insufficient_quota" ||
+            error.optString("code") in setOf("insufficient_quota", "organization_spend_limit_exceeded", "billing_hard_limit_reached")
+
     override fun serverError(error: JSONObject) {
         val code = error.optString("code")
         when {
+            isQuotaError(error) -> emit(LiveEvent.Fatal(QUOTA_MESSAGE))
             code == "response_cancel_not_active" -> synchronized(responses) {
                 if (interrupted) {
                     responding = false
@@ -192,9 +197,9 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
                 }
                 if (status == "failed") {
                     val error = response?.optJSONObject("status_details")?.optJSONObject("error")
-                    val message = when (error?.optString("code")) {
-                        "insufficient_quota" -> "OpenAI quota exhausted. Check your API billing."
-                        "rate_limit_exceeded" -> "OpenAI rate limit reached. Try again shortly."
+                    val message = when {
+                        error != null && isQuotaError(error) -> QUOTA_MESSAGE
+                        error?.optString("code") == "rate_limit_exceeded" -> "OpenAI rate limit reached. Try again shortly."
                         else -> "OpenAI couldn't finish this reply. Please try again."
                     }
                     emit(LiveEvent.ReplyFailed(message))
@@ -211,5 +216,9 @@ internal class OpenAiRealtimeTransport(client: LiveWebSocketClient = OkHttpLiveC
             item(liveJson("type" to "function_call_output", "call_id" to call.callId, "output" to output.toString()))
         }
         requestResponse()
+    }
+
+    private companion object {
+        const val QUOTA_MESSAGE = "OpenAI quota or spend limit reached. Check your API billing."
     }
 }

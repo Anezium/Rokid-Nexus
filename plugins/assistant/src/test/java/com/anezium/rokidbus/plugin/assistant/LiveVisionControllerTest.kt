@@ -21,6 +21,7 @@ class LiveVisionControllerTest {
         val camera = LiveVisionController(this, { testScheduler.currentTime }, { granted }, { 30 },
             { pin = it; true }, {
                 assertEquals("CAM", pin?.title)
+                assertTrue(pin?.lines.orEmpty().isEmpty())
                 assertEquals(5000L, pin?.ttlMs)
                 captures++
                 delay(5100)
@@ -140,6 +141,30 @@ class LiveVisionControllerTest {
             { delay(8100); byteArrayOf(1) }, { error("late frame") }, {})
         assertFalse(camera.photo())
         assertEquals(8000L, testScheduler.currentTime)
+        assertNull(pin)
+    }
+
+    @Test fun continuousVisionToleratesSlowFramesAndStopsAfterThreeConsecutiveMisses() = runTest {
+        var pin: NexusPin? = null
+        var attempt = 0
+        var sent = 0
+        val camera = LiveVisionController(this, { testScheduler.currentTime }, { true }, { 60 }, { pin = it; true }, {
+            when (++attempt) {
+                1 -> { delay(10_000); byteArrayOf(1) }
+                2 -> null
+                3 -> byteArrayOf(2)
+                else -> null
+            }
+        }, { sent++ }, {})
+        assertTrue(camera.start())
+        advanceTimeBy(16_000)
+        runCurrent()
+        assertEquals(2, sent)
+        assertTrue(camera.seconds > 0)
+        assertEquals("CAM", pin?.title)
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(0, camera.seconds)
         assertNull(pin)
     }
 }

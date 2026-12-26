@@ -35,6 +35,7 @@ internal sealed interface LiveEvent {
     data object Interrupted : LiveEvent
     data object Done : LiveEvent
     data object Failed : LiveEvent
+    class Fatal(val message: String) : LiveEvent
     class ReplyFailed(val message: String) : LiveEvent
     class Audio(val pcm: ByteArray, val item: String? = null) : LiveEvent
     class InputItem(val id: String) : LiveEvent

@@ -78,9 +78,15 @@ class AssistantSettingsActivity : Activity() {
         super.onStart()
         visible = true
         liveWatch = scope.launch {
+            var hadLive = AssistantPluginService.liveStatus.value != null
             combine(AssistantPluginService.liveConnected, AssistantPluginService.liveStatus) { connected, status ->
                 connected to status?.copy(seconds = if (status.seconds > 0) 1 else 0)
-            }.distinctUntilChanged().collect { renderTop(lastThread) }
+            }.distinctUntilChanged().collect { (_, status) ->
+                val ended = hadLive && status == null
+                hadLive = status != null
+                renderTop(lastThread)
+                if (ended) loadHistory()
+            }
         }
         workspaceController?.attach(workspaceOwner)
         removeTaskListener = agentTaskStore.addListener { runOnUiThread(::loadHistory) }
@@ -266,7 +272,12 @@ class AssistantSettingsActivity : Activity() {
                 }
                 button("Stop Live", "live-end")
             }
-            topSlot.addView(AssistantPhoneUi.hudCard(this, "Live · ${status.route.title}", status.state.title,
+            val heading = if (status.state == LiveState.CONNECTING || status.state == LiveState.MUTED) {
+                "Live"
+            } else {
+                "Live · ${status.route.title}"
+            }
+            topSlot.addView(AssistantPhoneUi.hudCard(this, heading, status.state.title,
                 controls), NexusUi.block())
             return
         }

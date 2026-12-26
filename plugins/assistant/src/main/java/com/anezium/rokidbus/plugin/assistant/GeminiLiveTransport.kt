@@ -6,8 +6,10 @@ import java.util.UUID
 
 internal class GeminiLiveTransport(client: LiveWebSocketClient = OkHttpLiveClient) : JsonLiveTransport(client) {
     @Volatile private var suppressOutput = false
-    // Reader-thread state. Gemini can finish the interrupted turn after new input transcription.
+    // Reader-thread state. Gemini can finish an interrupted turn after new input transcription
+    // and emits an empty turnComplete after toolCall before replying to toolResponse.
     private var awaitingInterruptedEnd = false
+    private var awaitingToolTurnComplete = false
 
     override fun url(config: LiveConfig) = "wss://generativelanguage.googleapis.com/ws/" +
         "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -54,11 +56,15 @@ internal class GeminiLiveTransport(client: LiveWebSocketClient = OkHttpLiveClien
             if (interrupted || complete) suppressOutput = false
             if (interrupted) {
                 awaitingInterruptedEnd = true
+                awaitingToolTurnComplete = false
                 emit(LiveEvent.Interrupted)
             }
             content.optJSONObject("inputTranscription")?.let { emit(LiveEvent.Transcript(true, it.optString("text"))) }
             if (!interrupted && !suppressed) {
-                if (content.has("modelTurn") || content.has("outputTranscription")) awaitingInterruptedEnd = false
+                if (content.has("modelTurn") || content.has("outputTranscription")) {
+                    awaitingInterruptedEnd = false
+                    awaitingToolTurnComplete = false
+                }
                 content.optJSONObject("outputTranscription")?.let {
                     emit(LiveEvent.Transcript(false, it.optString("text")))
                 }
@@ -70,12 +76,14 @@ internal class GeminiLiveTransport(client: LiveWebSocketClient = OkHttpLiveClien
                 }
             }
             if (complete) {
-                if (!awaitingInterruptedEnd && !suppressed) emit(LiveEvent.Done)
+                if (!awaitingInterruptedEnd && !awaitingToolTurnComplete && !suppressed) emit(LiveEvent.Done)
                 awaitingInterruptedEnd = false
+                awaitingToolTurnComplete = false
             }
         }
         frame.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { calls ->
             require(calls.length() in 1..32)
+            awaitingToolTurnComplete = true
             emit(LiveEvent.Calls(List(calls.length()) { i ->
                 val call = calls.getJSONObject(i)
                 AssistantToolCall(
