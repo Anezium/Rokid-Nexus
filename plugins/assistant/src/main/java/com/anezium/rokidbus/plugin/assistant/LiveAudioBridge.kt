@@ -46,6 +46,7 @@ internal class LiveEchoGate {
 
 internal interface LiveOutput {
     val route: LiveRoute
+    val playedMs: Long get() = 0L
     fun play(bytes: ByteArray): Boolean
     fun flush()
     fun close()

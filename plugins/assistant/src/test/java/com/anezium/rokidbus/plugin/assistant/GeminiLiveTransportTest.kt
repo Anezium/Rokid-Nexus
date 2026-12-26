@@ -56,4 +56,29 @@ class GeminiLiveTransportTest {
         socket.listener.received("broken")
         assertEquals(LiveEvent.Failed, socket.events.last())
     }
+
+    @Test fun pauseSilenceSuppressionCancellationAndExpiry() {
+        val socket = FakeLiveSocket()
+        val transport = GeminiLiveTransport(socket)
+        socket.start(transport)
+        assertTrue(socket.sent.first().getJSONObject("setup").getJSONObject("contextWindowCompression").has("slidingWindow"))
+        transport.pauseInput()
+        assertTrue(socket.sent.last().getJSONObject("realtimeInput").getBoolean("audioStreamEnd"))
+        transport.mutedKeepAlive()
+        val silence = socket.sent.last().getJSONObject("realtimeInput").getJSONObject("audio")
+        assertArrayEquals(ByteArray(640), java.util.Base64.getDecoder().decode(silence.getString("data")))
+        transport.interrupt()
+        assertEquals(3, socket.sent.size)
+        val audio = """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"AQI="}}]}}}"""
+        socket.listener.received(audio)
+        assertTrue(socket.events.isEmpty())
+        socket.listener.received("""{"serverContent":{"turnComplete":true}}""")
+        socket.listener.received(audio)
+        assertTrue(socket.events.single() is LiveEvent.Audio)
+        socket.listener.received("""{"toolCallCancellation":{"ids":["b"]}}""")
+        assertEquals(setOf("b"), (socket.events.last() as LiveEvent.Cancel).ids)
+        socket.listener.received("""{"sessionResumptionUpdate":{"resumable":true}}""")
+        socket.listener.received("""{"goAway":{"timeLeft":"5s"}}""")
+        assertEquals(LiveEvent.SessionEnding, socket.events.last())
+    }
 }

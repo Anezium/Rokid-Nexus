@@ -28,6 +28,9 @@ internal class LiveConfig(
 
 internal sealed interface LiveEvent {
     data object Ready : LiveEvent
+    data object SpeechStarted : LiveEvent
+    data object SessionEnding : LiveEvent
+    class Truncate(val item: String) : LiveEvent
     data object Interrupted : LiveEvent
     data object Done : LiveEvent
     data object Failed : LiveEvent
@@ -50,6 +53,9 @@ internal interface LiveSessionTransport {
     fun choice(text: String)
     fun results(outputs: List<Pair<AssistantToolCall, JSONObject>>)
     fun duplex(full: Boolean) = Unit
+    fun pauseInput() = Unit
+    fun mutedKeepAlive() = Unit
+    fun truncate(item: String, playedMs: Long) = Unit
     fun interrupt()
     fun close()
 }
@@ -98,42 +104,51 @@ internal abstract class JsonLiveTransport(private val client: LiveWebSocketClien
     private var socket: LiveSocket? = null
     private var listener: ((LiveEvent) -> Unit)? = null
 
-    @Synchronized
     override fun connect(config: LiveConfig, listener: (LiveEvent) -> Unit) {
-        this.listener = listener
+        synchronized(this) { this.listener = listener }
         val initial = setup(config)
         var opened = false
-        socket = client.open(url(config), headers(config), object : LiveWebSocketClient.Listener {
-            override fun opened() = synchronized(this@JsonLiveTransport) {
-                opened = true
-                if (socket != null) send(initial)
+        val connection = client.open(url(config), headers(config), object : LiveWebSocketClient.Listener {
+            override fun opened() {
+                val ready = synchronized(this@JsonLiveTransport) {
+                    opened = true
+                    socket != null
+                }
+                if (ready) send(initial)
             }
-            override fun received(text: String) = synchronized(this@JsonLiveTransport) {
-                if (this@JsonLiveTransport.listener == null) return@synchronized
+            override fun received(text: String) {
+                if (synchronized(this@JsonLiveTransport) { this@JsonLiveTransport.listener == null }) return
                 try {
                     require(text.length <= 2_000_000)
                     val frame = JSONObject(text)
-                    if (frame.has("error")) {
-                        // Server VAD can finish cancelling while our mute is in flight.
-                        if (frame.optJSONObject("error")?.optString("code") != "response_cancel_not_active") failed()
-                    } else receive(frame)
+                    if (frame.has("error")) serverError(frame.getJSONObject("error")) else receive(frame)
                 } catch (_: Exception) {
                     failed()
                 }
             }
             override fun failed() = emit(LiveEvent.Failed)
         })
-        if (opened) send(initial)
+        val ready = synchronized(this) {
+            if (this.listener == null) {
+                connection.close()
+                return
+            }
+            socket = connection
+            opened
+        }
+        if (ready) send(initial)
     }
 
-    @Synchronized
+    protected open fun serverError(error: JSONObject) = emit(LiveEvent.Failed)
+
     protected fun emit(event: LiveEvent) {
-        listener?.invoke(event)
+        val callback = synchronized(this) { listener }
+        callback?.invoke(event)
     }
 
-    @Synchronized
     protected fun send(frame: JSONObject) {
-        if (socket?.send(frame.toString()) == false) emit(LiveEvent.Failed)
+        val connection = synchronized(this) { socket }
+        if (connection?.send(frame.toString()) == false) emit(LiveEvent.Failed)
     }
 
     protected fun play(data: String) {

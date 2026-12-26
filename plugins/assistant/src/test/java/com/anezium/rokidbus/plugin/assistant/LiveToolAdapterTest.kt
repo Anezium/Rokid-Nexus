@@ -7,13 +7,15 @@ import org.junit.Test
 
 class LiveToolAdapterTest {
     @Test fun sanitizeNestedNullableFieldsWithoutStrippingPropertyNames() {
-        val schema = JSONObject("""{"${'$'}schema":"x","type":"object","additionalProperties":false,
+        val schema = JSONObject("""{"${'$'}schema":"x","type":"object","additionalProperties":false,"required":["type","fields"],
           "properties":{"type":{"type":["string","null"]},"fields":{"type":"array","items":{"type":"integer","foo":1}}}}""")
         LiveToolAdapter.sanitizeGemini(schema)
+        assertEquals("OBJECT", schema.getString("type"))
+        assertEquals("""["fields"]""", schema.getJSONArray("required").toString())
         assertFalse(schema.has("additionalProperties"))
         val props = schema.getJSONObject("properties")
         assertTrue(props.getJSONObject("type").getBoolean("nullable"))
-        assertEquals("string", props.getJSONObject("type").getString("type"))
+        assertEquals("STRING", props.getJSONObject("type").getString("type"))
         assertFalse(props.getJSONObject("fields").getJSONObject("items").has("foo"))
     }
 
@@ -34,6 +36,7 @@ class LiveToolAdapterTest {
         }
         val adapter = LiveToolAdapter(AssistantToolRegistry(listOf(tool)), AssistantSkillMemory())
         assertEquals("function", adapter.declarations(LiveEngine.OPENAI_REALTIME).getJSONObject(0).getString("type"))
+        assertFalse(adapter.declarations(LiveEngine.GEMINI_LIVE).getJSONObject(0).has("parameters"))
         assertFalse(adapter.declarations(LiveEngine.GEMINI_LIVE).getJSONObject(0).has("type"))
         suspend fun call(id: String) = adapter.execute(AssistantToolCall(id, "count", "{}")) {}
         assertTrue(call("a").getBoolean("ok"))

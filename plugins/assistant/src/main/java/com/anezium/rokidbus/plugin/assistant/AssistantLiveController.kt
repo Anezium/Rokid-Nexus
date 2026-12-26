@@ -53,6 +53,8 @@ internal class AssistantLiveController(
     private var connected = false
     private var acquired = false
     private var lastSpeech = now()
+    private var nextKeepAlive = 0L
+    private var receivingAudio = false
     private var unworn: Long? = null
     private var user = ""
     private var inputItem: String? = null
@@ -95,6 +97,10 @@ internal class AssistantLiveController(
             val started = now()
             while (running) {
                 delay(1000)
+                if (state == LiveState.MUTED && now() >= nextKeepAlive) {
+                    transport.mutedKeepAlive()
+                    nextKeepAlive = now() + 45_000
+                }
                 when {
                     state == LiveState.CONNECTING && now() - started >= 20_000 -> stop("Live connection timed out")
                     unworn?.let { now() - it >= 10_000 } == true || now() - lastSpeech >= 300_000 -> stop()
@@ -157,7 +163,8 @@ internal class AssistantLiveController(
         when (id) {
             "live-end" -> stop()
             "live-mute" -> if (state == LiveState.LISTENING || state == LiveState.SPEAKING) {
-                if (state == LiveState.SPEAKING) transport.interrupt()
+                if (receivingAudio) transport.interrupt() else transport.pauseInput()
+                nextKeepAlive = now() + 45_000
                 change(LiveState.MUTED)
                 interrupt()
             } else return false
@@ -194,11 +201,15 @@ internal class AssistantLiveController(
                 ready()
             }
             LiveEvent.Failed -> stop("Live connection failed. Check key and model.")
+            LiveEvent.SessionEnding -> stop("Live session limit reached. Start Live again to continue.")
+            LiveEvent.SpeechStarted -> lastSpeech = now()
+            is LiveEvent.Truncate -> transport.truncate(event.item, output.playedMs)
             LiveEvent.Interrupted -> {
                 lastSpeech = now()
                 interrupt()
             }
             is LiveEvent.Audio -> if (state != LiveState.MUTED && unworn == null) {
+                receivingAudio = true
                 change(LiveState.SPEAKING)
                 if (!output.play(event.pcm)) needsText = true
             }
@@ -261,6 +272,7 @@ internal class AssistantLiveController(
         pendingChoice = null
         inputItem = null
         output.flush()
+        receivingAudio = false
         answer = ""
         user = ""
         hadImage = false
@@ -288,6 +300,7 @@ internal class AssistantLiveController(
                     text.length > 180 || '\n' in text)
             ) host.notice(NexusNotice(title = "Live", body = text.take(600), ttlMs = 12_000))
         }
+        receivingAudio = false
         answer = ""
         user = ""
         hadImage = false

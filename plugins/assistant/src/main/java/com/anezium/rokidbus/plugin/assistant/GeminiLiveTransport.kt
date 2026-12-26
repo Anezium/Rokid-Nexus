@@ -5,6 +5,8 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal class GeminiLiveTransport(client: LiveWebSocketClient = OkHttpLiveClient) : JsonLiveTransport(client) {
+    @Volatile private var suppressOutput = false
+
     override fun url(config: LiveConfig) = "wss://generativelanguage.googleapis.com/ws/" +
         "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
     override fun headers(config: LiveConfig) = mapOf("x-goog-api-key" to config.key)
@@ -13,6 +15,7 @@ internal class GeminiLiveTransport(client: LiveWebSocketClient = OkHttpLiveClien
         "model" to "models/" + config.model.removePrefix("models/"),
         "generationConfig" to liveJson("responseModalities" to liveArray("AUDIO")),
         "systemInstruction" to liveJson("parts" to liveArray(liveJson("text" to config.instructions))),
+        "contextWindowCompression" to liveJson("slidingWindow" to liveJson()),
         "inputAudioTranscription" to liveJson(),
         "outputAudioTranscription" to liveJson(),
         "tools" to if (config.tools.length() > 0) liveArray(liveJson("functionDeclarations" to config.tools)) else null,
@@ -26,15 +29,23 @@ internal class GeminiLiveTransport(client: LiveWebSocketClient = OkHttpLiveClien
         if (jpeg.size in 1..LIVE_MAX_JPEG_BYTES) input("video", "image/jpeg", jpeg)
     }
     override fun choice(text: String) = send(liveJson("realtimeInput" to liveJson("text" to text)))
-    override fun interrupt() = send(liveJson("realtimeInput" to liveJson("audioStreamEnd" to true)))
+    override fun interrupt() { suppressOutput = true }
+    override fun mutedKeepAlive() = audio(ByteArray(640))
+    override fun pauseInput() = send(liveJson("realtimeInput" to liveJson("audioStreamEnd" to true)))
 
     override fun receive(frame: JSONObject) {
+        // Resumption handles are ephemeral. Never persist one or silently restart the microphone.
+        if (frame.has("goAway")) return emit(LiveEvent.SessionEnding)
+        if (frame.has("sessionResumptionUpdate")) return
         if (frame.has("setupComplete")) emit(LiveEvent.Ready)
         frame.optJSONObject("serverContent")?.let { content ->
             val interrupted = content.optBoolean("interrupted")
+            val suppressed = suppressOutput
+            val complete = content.optBoolean("turnComplete")
+            if (interrupted || complete) suppressOutput = false
             if (interrupted) emit(LiveEvent.Interrupted)
             content.optJSONObject("inputTranscription")?.let { emit(LiveEvent.Transcript(true, it.optString("text"))) }
-            if (!interrupted) {
+            if (!interrupted && !suppressed) {
                 content.optJSONObject("outputTranscription")?.let {
                     emit(LiveEvent.Transcript(false, it.optString("text")))
                 }
@@ -44,8 +55,8 @@ internal class GeminiLiveTransport(client: LiveWebSocketClient = OkHttpLiveClien
                         if (data.optString("mimeType").startsWith("audio/pcm")) play(data.getString("data"))
                     }
                 }
-                if (content.optBoolean("turnComplete")) emit(LiveEvent.Done)
             }
+            if (!interrupted && complete && !suppressed) emit(LiveEvent.Done)
         }
         frame.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { calls ->
             require(calls.length() in 1..32)

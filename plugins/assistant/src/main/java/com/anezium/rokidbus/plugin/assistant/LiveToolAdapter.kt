@@ -28,9 +28,10 @@ internal class LiveToolAdapter(
         turn.availableDefinitions.forEach { tool ->
             val schema = tool.parametersSchema.toJsonObject()
             if (engine == LiveEngine.GEMINI_LIVE) sanitizeGemini(schema)
+            val omit = engine == LiveEngine.GEMINI_LIVE && schema.optJSONObject("properties")?.length() == 0
             put(liveJson(
                 "type" to "function".takeIf { engine == LiveEngine.OPENAI_REALTIME },
-                "name" to tool.name, "description" to tool.description, "parameters" to schema,
+                "name" to tool.name, "description" to tool.description, "parameters" to schema.takeUnless { omit },
             ))
         }
     }
@@ -81,6 +82,7 @@ internal class LiveToolAdapter(
                 schema.put("type", values.firstOrNull { it != "null" } ?: "string")
                 if ("null" in values) schema.put("nullable", true)
             }
+            if (schema.has("type")) schema.put("type", schema.getString("type").uppercase())
             schema.optJSONArray("enum")?.let { values ->
                 val strings = List(values.length()) { values.opt(it) }.filterIsInstance<String>()
                 if (strings.isEmpty()) schema.remove("enum") else schema.put("enum", JSONArray(strings))
@@ -88,6 +90,12 @@ internal class LiveToolAdapter(
             schema.optJSONObject("items")?.let(::sanitizeGemini)
             schema.optJSONObject("properties")?.let { props ->
                 props.keys().forEach { key -> props.optJSONObject(key)?.let(::sanitizeGemini) }
+                schema.optJSONArray("required")?.let { fields ->
+                    val required = List(fields.length(), fields::getString).filterNot {
+                        props.optJSONObject(it)?.optBoolean("nullable") == true
+                    }
+                    if (required.isEmpty()) schema.remove("required") else schema.put("required", JSONArray(required))
+                }
             }
         }
     }
@@ -111,7 +119,7 @@ private class LiveCameraTool(
     override val progressLabel: String? = null
     override fun isAvailable(context: AssistantToolAvailabilityContext) = context.session.active
     override fun validate(argumentsJson: String): AssistantToolValidation {
-        val args = JSONObject(argumentsJson)
+        val args = JSONObject(argumentsJson.ifBlank { "{}" })
         return if (args.length() == 0) AssistantToolValidation.Valid(args) else AssistantToolValidation.Invalid()
     }
     override suspend fun execute(call: AssistantToolCall, arguments: JSONObject): AssistantToolResult =
