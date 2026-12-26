@@ -94,10 +94,6 @@ object PinOverlayRenderer {
         }
         currentRoot.render(pin)
         yieldToBand()
-        params?.let { layout ->
-            applyPosition(layout, pin.content.position, activeService)
-            runCatching { manager.updateViewLayout(currentRoot, layout) }
-        }
     }
 
     /** The width [pin] is drawn at, for the activity island that shares its row. */
@@ -112,6 +108,7 @@ object PinOverlayRenderer {
 
     private fun yieldToBand() {
         val corner = position ?: return
+        updatePosition()
         root?.visibility = if (HudTopBand.pinYields(corner)) View.INVISIBLE else View.VISIBLE
     }
 
@@ -128,6 +125,10 @@ object PinOverlayRenderer {
 
     private fun applyHudTopInset(value: Int) {
         hudTopInsetDp = HudTopInset.sanitize(value)
+        updatePosition()
+    }
+
+    private fun updatePosition() {
         val activeService = service ?: return
         val currentRoot = root ?: return
         val currentParams = params ?: return
@@ -141,13 +142,14 @@ object PinOverlayRenderer {
         position: PinSurfacePosition,
         context: Context,
     ) {
+        val centered = HudTopBand.centerPin(position)
         params.gravity = when (position) {
             PinSurfacePosition.TOP_LEFT -> Gravity.TOP or Gravity.START
-            PinSurfacePosition.TOP_RIGHT -> Gravity.TOP or Gravity.END
+            PinSurfacePosition.TOP_RIGHT -> Gravity.TOP or (if (centered) Gravity.CENTER_HORIZONTAL else Gravity.END)
             PinSurfacePosition.BOTTOM_LEFT -> Gravity.BOTTOM or Gravity.START
             PinSurfacePosition.BOTTOM_RIGHT -> Gravity.BOTTOM or Gravity.END
         }
-        params.x = BusTheme.dp(context, EDGE_MARGIN_DP)
+        params.x = if (centered) 0 else BusTheme.dp(context, EDGE_MARGIN_DP)
         params.y = BusTheme.dp(
             context,
             EDGE_MARGIN_DP + if (

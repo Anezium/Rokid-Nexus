@@ -42,7 +42,11 @@ internal object HudTopBand {
         return { listeners -= listener }
     }
 
-    fun pinYields(corner: PinSurfacePosition): Boolean = (launcherShown || noticeShown || flareShown) && corner.isTop
+    fun pinYields(corner: PinSurfacePosition): Boolean =
+        (noticeShown || flareShown) && corner.isTop || launcherShown && corner == PinSurfacePosition.TOP_LEFT
+
+    fun centerPin(corner: PinSurfacePosition) =
+        launcherShown && !noticeShown && !flareShown && corner == PinSurfacePosition.TOP_RIGHT
 
     /**
      * A flare is itself drawn in the band's place, so it gives way to a notice whatever its

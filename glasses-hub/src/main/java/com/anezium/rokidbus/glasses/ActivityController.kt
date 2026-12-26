@@ -789,6 +789,8 @@ internal object ActivityController {
 
     fun onServiceDestroyed() {
         runOnMain {
+            sessionOpen = false
+            HudTopBand.launcherShown = false
             surfaceUnsubscribe?.invoke()
             surfaceUnsubscribe = null
             pinUnsubscribe?.invoke()

@@ -29,22 +29,26 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class HudTopBandTest {
     @Test
-    fun launcherReservesOnlyTopPinsUntilClosed() {
-        val changes = mutableListOf<Boolean>()
-        val unsubscribe = HudTopBand.observe { changes += HudTopBand.pinYields(PinSurfacePosition.TOP_RIGHT) }
+    fun launcherCentersTopRightPinUntilClosed() {
+        pin("MIC · CAM")
+        fun layout() = pinView().layoutParams as android.view.WindowManager.LayoutParams
         try {
             HudTopBand.launcherShown = true
             assertTrue(HudTopBand.pinYields(PinSurfacePosition.TOP_LEFT))
             assertFalse(HudTopBand.pinYields(PinSurfacePosition.BOTTOM_LEFT))
             assertFalse(HudTopBand.pinYields(PinSurfacePosition.BOTTOM_RIGHT))
             assertFalse(HudTopBand.islandYields(PinSurfacePosition.TOP_RIGHT, flaring = false, guided = true))
-            HudTopBand.launcherShown = false
-            assertFalse(HudTopBand.pinYields(PinSurfacePosition.TOP_LEFT))
-            assertTrue(changes == listOf(true, false))
+            assertEquals(View.VISIBLE, pinView().visibility)
+            assertEquals(android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL, layout().gravity)
+            assertEquals(0, layout().x)
+            notice("Hello")
+            assertEquals(View.INVISIBLE, pinView().visibility)
+            notice(null)
+            assertEquals(View.VISIBLE, pinView().visibility)
         } finally {
-            unsubscribe()
             HudTopBand.launcherShown = false
         }
+        assertEquals(android.view.Gravity.TOP or android.view.Gravity.END, layout().gravity)
     }
 
     private lateinit var service: OverlayService

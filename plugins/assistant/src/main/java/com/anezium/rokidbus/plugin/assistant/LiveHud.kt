@@ -100,7 +100,9 @@ internal class LiveHud {
 
     fun page(status: LiveStatus?, floor: Long = 0, interactive: Boolean = true): NexusPage.Content {
         revision = maxOf(revision, floor) + 1
-        val caption = status?.let { "${it.state.title} · ${it.route.title}" } ?: "Live ended"
+        val caption = status?.let { live ->
+            listOfNotNull(live.state.title, "Photo…".takeIf { live.capturingPhoto }, live.route.title).joinToString(" · ")
+        } ?: "Live ended"
         if (interactive) return NexusPage.Content(
             revision, "Assistant Live", PageBody.Conversation(session, messages.toList(), caption), live = true,
         )
