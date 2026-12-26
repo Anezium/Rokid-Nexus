@@ -4447,21 +4447,23 @@ reporting; the full current AIDL appears in the main contract.
 
 Bit 19 (GLASSES_VISION_STREAM) in glasses features is negotiated through the phone
 hub. Absence disables streaming. The existing camera grant covers these exact routes.
-Every payload carries sessionId (1?64 ASCII letters, digits, underscore or hyphen).
+Every payload carries sessionId (1–64 ASCII letters, digits, underscore or hyphen).
 The phone authenticates the caller, replaces the session ID with a fresh transport ID,
 stamps pluginId on start and maps replies back only to the requesting binding.
 
-* /camera/vision/start requires integer intervalMs (1000?5000, SDK default 2000)
-  and maxDurationMs (15000?120000, default 60000). Both hubs reject out-of-range values
+* /camera/vision/start requires integer intervalMs (1000–5000, SDK default 2000)
+  and maxDurationMs (15000–120000, default 60000). Both hubs reject out-of-range values
   and independently expire the exclusive lease. /camera/vision/stop takes sessionId.
 * /camera/vision/state carries state started or stopped. Only stopped carries reason,
   one of STOPPED, EXPIRED, BUSY, LINK_DOWN, PERMISSION_DENIED, UNSUPPORTED, REVOKED,
   CAPTURE_FAILED, CAMERA_PREEMPTED or ERROR.
-* /camera/vision/frame carries binary JPEG over SPP (1?98304 bytes), mimeType
+* /camera/vision/frame carries binary JPEG over SPP (1–98304 bytes), mimeType
   image/jpeg, increasing nonnegative integer seq, upright integer width and height
-  (1?640 each) and nonnegative integer elapsedRealtimeMs on the glasses. Frames may
+  (1–640 each) and nonnegative integer elapsedRealtimeMs on the glasses. Frames may
   be dropped. No replay, persistence or snapshot fallback.
 
 The SDK sets boolean ongoingWork on local start when the service holds ongoing
-work. This allows continued capture across plugin close within the original
-deadline. The phone stamps pluginId and a distinct event ID on each local reply.
+work. The phone honors this request across plugin close only while the same
+binding retains the active local microphone lease it held at vision start.
+Ending that audio lease revokes continued capture. The original vision deadline
+still applies. The phone stamps pluginId and a distinct event ID on each local reply.

@@ -77,7 +77,7 @@ class CameraCompanionControllerTest {
     @Test fun cameraOpenPreemptsVisionEvenWithoutAnApprovedCompanion() {
         for (consumer in listOf(principal, null)) {
             val vision = VisionStreamArbitrator<Any>()
-            val lease = VisionStreamArbitrator.Lease(Any(), V.Start("vision"), false, 60000)
+            val lease = VisionStreamArbitrator.Lease(Any(), V.Start("vision"), null, 60000)
             assertNull(vision.acquire(lease, true, true, true, false))
             var opens = 0
             val controller = CameraCompanionController(FakeRuntime(), FakeScheduler(), { consumer },

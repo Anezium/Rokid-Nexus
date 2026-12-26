@@ -4,15 +4,24 @@ import com.anezium.rokidbus.shared.VisionStreamContract as V
 import com.anezium.rokidbus.shared.VisionStreamContract.Reason
 import java.util.UUID
 
+internal fun ongoingVisionAudioId(
+    requested: Boolean,
+    microphoneGranted: Boolean,
+    ownerBinder: Any,
+    activeLocalBinder: Any?,
+    audioId: String?,
+): String? = audioId?.takeIf { requested && microphoneGranted && ownerBinder == activeLocalBinder }
+
 /** A fresh wire identity prevents late frames crossing registration or request reuse. */
 internal class VisionStreamArbitrator<T : Any> {
     class Lease<T>(
-        val owner: T, val request: V.Start, val ongoing: Boolean, val deadline: Long,
+        val owner: T, val request: V.Start, val ongoingAudioId: String?, val deadline: Long,
     ) {
         val wireId = UUID.randomUUID().toString()
         var lastSeq = -1L
         fun ownedBy(binding: T) = owner === binding
-        fun closesWithSession(binding: T) = ownedBy(binding) && !ongoing
+        fun closesWithSession(binding: T, activeAudioId: String?) =
+            ownedBy(binding) && (ongoingAudioId == null || ongoingAudioId != activeAudioId)
     }
 
     @Volatile var active: Lease<T>? = null

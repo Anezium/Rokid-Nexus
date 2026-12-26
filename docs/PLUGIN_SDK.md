@@ -2893,8 +2893,10 @@ the session to call `stop()` or `close()`. SENT means submitted. Wait for
 `onStopped(reason: NexusVisionStopReason)` ends the request, including rejection,
 link loss and expiry. Never retry by polling the snapshot API.
 
-The default interval is 2000 ms (1000?5000), duration 60000 ms (15000?120000).
+The default interval is 2000 ms (1000–5000), duration 60000 ms (15000–120000).
 Frames are upright JPEGs up to 640 pixels per edge and 96 KiB. Metadata contains
 sessionId, seq, width, height and elapsedRealtimeMs on the glasses. The glasses
 enforce a CAM cue. Closing an immersion stops ordinary sessions. An SDK service
-already holding ongoing work can continue until it releases that work or the lease ends.
+holding ongoing work can continue only with an active microphone lease on the
+same binding from vision start. Releasing either hold or reaching the vision
+deadline stops the stream.

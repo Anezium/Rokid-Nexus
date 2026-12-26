@@ -7,7 +7,7 @@ import org.junit.Test
 class VisionStreamArbitratorTest {
     private val gate = VisionStreamArbitrator<Any>()
     private val owner = Any()
-    private val lease = VisionStreamArbitrator.Lease(owner, V.Start("id"), false, 60000)
+    private val lease = VisionStreamArbitrator.Lease(owner, V.Start("id"), null, 60000)
 
     @Test fun gatesOnCameraLinksNegotiationAndSnapshot() {
         assertEquals(V.Reason.PERMISSION_DENIED, gate.acquire(lease, false, true, true, false))
@@ -23,12 +23,23 @@ class VisionStreamArbitratorTest {
         assertTrue(runCatching { V.Start("id", maxDurationMs = 120001) }.isFailure)
     }
 
+    @Test fun ongoingClaimRequiresAnActiveGrantedMicrophoneOnTheSameBinder() {
+        assertNull(ongoingVisionAudioId(true, true, owner, null, null))
+        assertNull(ongoingVisionAudioId(true, true, owner, Any(), "other"))
+        assertNull(ongoingVisionAudioId(true, false, owner, owner, "audio"))
+        assertNull(ongoingVisionAudioId(false, true, owner, owner, "audio"))
+        assertEquals("audio", ongoingVisionAudioId(true, true, owner, owner, "audio"))
+    }
+
     @Test fun sessionCloseRespectsOngoingWorkButBinderDeathAlwaysRevokes() {
-        val ongoing = VisionStreamArbitrator.Lease(owner, V.Start("second"), true, 60000)
-        assertTrue(lease.closesWithSession(owner))
-        assertFalse(lease.closesWithSession(Any()))
+        val ongoing = VisionStreamArbitrator.Lease(owner, V.Start("second"), "audio", 60000)
+        assertTrue(lease.closesWithSession(owner, null))
+        assertTrue(lease.closesWithSession(owner, "audio"))
+        assertTrue(ongoing.closesWithSession(owner, null))
+        assertTrue(ongoing.closesWithSession(owner, "replacement"))
+        assertFalse(lease.closesWithSession(Any(), null))
         gate.acquire(ongoing, true, true, true, false)
-        assertNull(gate.release { it.closesWithSession(owner) })
+        assertNull(gate.release { it.closesWithSession(owner, "audio") })
         assertNull(gate.release { it.ownedBy(Any()) })
         assertSame(ongoing, gate.release { it.ownedBy(owner) })
     }

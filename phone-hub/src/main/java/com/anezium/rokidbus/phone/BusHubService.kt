@@ -2317,6 +2317,16 @@ class BusHubService : Service() {
     private fun visionFeature() =
         if (remoteVision && visionConnected()) BusCapabilityBits.GLASSES_VISION_STREAM else 0
 
+    // The SDK's ongoingWork flag is a request. Only the same binding's active local
+    // microphone lease supplies hub-verified work that can outlive an immersion.
+    private fun visionAudioId(owner: Registration, requested: Boolean = true): String? {
+        val audio = audioLeaseArbitrator.snapshot()?.takeIf {
+            it.side == AudioLeaseSide.LOCAL && it.streamStarted && it.holderPluginId == owner.principal?.descriptor?.id
+        }
+        return ongoingVisionAudioId(requested, PluginCapability.MICROPHONE in owner.grantedCapabilities,
+            owner.callbackBinder, audio?.localCallbackBinder, audio?.leaseId)
+    }
+
     private fun requestVision(owner: Registration, envelope: BusEnvelope) {
         val id = Vision.id(envelope.payload) ?: return
         if (envelope.path == BusPaths.CAMERA_VISION_STOP) {
@@ -2324,9 +2334,11 @@ class BusHubService : Service() {
             return
         }
         val request = Vision.start(envelope.payload) ?: return visionState(owner, id, VisionReason.ERROR)
-        val lease = VisionStreamArbitrator.Lease(owner, request, envelope.payload.opt("ongoingWork") == true,
-            SystemClock.elapsedRealtime() + request.maxDurationMs)
+        val lease: VisionStreamArbitrator.Lease<Registration>
         val refusal = synchronized(vision) {
+            val audioId = visionAudioId(owner, envelope.payload.opt("ongoingWork") == true)
+            lease = VisionStreamArbitrator.Lease(owner, request, audioId,
+                SystemClock.elapsedRealtime() + request.maxDurationMs)
             vision.acquire(lease, owner in registrations && PluginCapability.CAMERA in owner.grantedCapabilities,
                 visionConnected(), remoteVision, snapshotInFlight.get() ||
                     (::cameraCompanionController.isInitialized && cameraCompanionController.activeSessionId() != null))
@@ -3084,7 +3096,7 @@ class BusHubService : Service() {
     ): Boolean {
         if (path == BusPaths.PLUGIN_CLOSE) {
             registrations.filter { it.principal?.grantKey() == principal.grantKey() }.forEach { registration ->
-                stopVision(VisionReason.REVOKED) { it.closesWithSession(registration) }
+                stopVision(VisionReason.REVOKED) { it.closesWithSession(registration, visionAudioId(registration)) }
             }
         }
         if (!protectedPathAllowed(path, principal.uid, principal)) {
@@ -3729,6 +3741,7 @@ class BusHubService : Service() {
     }
 
     private fun finalizeBackgroundPluginForLease(lease: AudioLease, reason: String) {
+        stopVision(VisionReason.REVOKED) { it.ongoingAudioId == lease.leaseId }
         val pluginId = lease.holderPluginId ?: return
         if (::externalPluginController.isInitialized) {
             externalPluginController.onAudioLeaseEnded(pluginId, reason)
