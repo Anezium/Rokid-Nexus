@@ -86,26 +86,74 @@ class GeminiLiveTransportTest {
         transport.close()
     }
 
-    @Test fun revokedHandleFailedSetupAndCloseDuringReconnectAreTerminal() {
-        for (scenario in listOf("revoked", "failed", "error", "close")) {
+    @Test fun goAwayWaitsForToolResponseAndFreshHandleAndResetsTurnState() {
+        val socket = FakeLiveSocket()
+        val transport = GeminiLiveTransport(socket)
+        socket.start(transport)
+        val old = socket.listener
+        old.received(ready)
+        old.received(update)
+        old.received("""{"sessionResumptionUpdate":{"resumable":false,"newHandle":""}}""")
+        old.received("""{"toolCall":{"functionCalls":[{"id":"x","name":"read"}]}}""")
+        old.received(away)
+        transport.results(listOf(AssistantToolCall("x", "read", "{}") to liveJson()))
+        assertTrue(socket.sent.last().has("toolResponse"))
+        assertFalse(socket.closed)
+        old.received(update)
+        assertNotSame(old, socket.listener)
+        socket.listener.opened()
+        socket.listener.received(ready)
+        socket.listener.received("""{"serverContent":{"turnComplete":true}}""")
+        assertSame(LiveEvent.Done, socket.events.last())
+        transport.close()
+    }
+
+    @Test fun goAwayDeadlineAndSocketLossEndPendingSession() {
+        assertEquals(50_500L, goAwayDelayMs("55.5s"))
+        assertEquals(115_000L, goAwayDelayMs("120s"))
+        assertEquals(120_000L, goAwayDelayMs("300s"))
+        assertEquals(10_000L, goAwayDelayMs("bad"))
+        for (fail in listOf(false, true)) {
             val socket = FakeLiveSocket()
             val transport = GeminiLiveTransport(socket)
-            socket.start(transport)
-            val old = socket.listener
-            old.received(update)
-            if (scenario == "revoked") old.received("""{"sessionResumptionUpdate":{"resumable":false}}""")
-            old.received(away)
-            when (scenario) {
-                "revoked" -> assertSame(old, socket.listener)
-                "failed" -> socket.listener.failed()
-                "error" -> socket.listener.received("""{"error":{}}""")
-                "close" -> transport.close()
+            val ending = java.util.concurrent.CountDownLatch(1)
+            transport.connect(LiveConfig("", "", "", true, liveArray())) {
+                if (it == LiveEvent.SessionEnding) ending.countDown()
             }
-            socket.listener.opened()
+            socket.listener.received("""{"goAway":{"timeLeft":"1s"}}""")
+            assertEquals(1L, ending.count)
+            if (fail) socket.listener.failed()
+            assertTrue(ending.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            transport.close()
+        }
+    }
+
+    @Test fun failedReplacementRetriesOnlyOnceAndCloseCancelsRetry() {
+        for (scenario in listOf("success", "failed", "close")) {
+            val socket = FakeLiveSocket()
+            val retried = java.util.concurrent.CountDownLatch(1)
+            var attempts = 0
+            val transport = GeminiLiveTransport(LiveWebSocketClient { url, headers, listener ->
+                socket.open(url, headers, listener).also { if (++attempts == 3) retried.countDown() }
+            })
+            socket.start(transport)
             socket.listener.received(ready)
-            socket.listener.failed()
-            assertEquals(if (scenario == "close") emptyList() else listOf(LiveEvent.SessionEnding), socket.events)
-            assertEquals(1, socket.sent.size)
+            socket.listener.received(update)
+            socket.listener.received(away)
+            val failed = socket.listener
+            failed.received("""{"error":{"code":409}}""")
+            failed.failed()
+            if (scenario == "close") {
+                transport.close()
+                assertFalse(retried.await(800, java.util.concurrent.TimeUnit.MILLISECONDS))
+            } else {
+                assertTrue(retried.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                socket.listener.opened()
+                if (scenario == "failed") socket.listener.failed() else socket.listener.received(ready)
+                assertEquals(3, attempts)
+                assertSame(if (scenario == "failed") LiveEvent.SessionEnding else LiveEvent.Ready, socket.events.last())
+                transport.close()
+            }
         }
     }
 
@@ -179,6 +227,8 @@ class GeminiLiveTransportTest {
         assertEquals(setOf("b"), (socket.events.last() as LiveEvent.Cancel).ids)
         socket.listener.received("""{"sessionResumptionUpdate":{"resumable":true}}""")
         socket.listener.received("""{"goAway":{"timeLeft":"5s"}}""")
+        assertTrue(socket.events.last() is LiveEvent.Cancel)
+        socket.listener.failed()
         assertEquals(LiveEvent.SessionEnding, socket.events.last())
     }
 

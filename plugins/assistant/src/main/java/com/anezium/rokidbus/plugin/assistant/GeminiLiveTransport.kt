@@ -6,6 +6,12 @@ import java.util.Timer
 import java.util.UUID
 import kotlin.concurrent.schedule
 
+internal fun goAwayDelayMs(timeLeft: String): Long {
+    if (!Regex("""[0-9]+(?:[.][0-9]{1,9})?s""").matches(timeLeft)) return 10_000
+    val seconds = timeLeft.dropLast(1).toDoubleOrNull() ?: return 10_000
+    return ((seconds * 1_000).toLong() - 5_000).coerceIn(1_000, 120_000)
+}
+
 internal class GeminiLiveTransport(
     client: LiveWebSocketClient = OkHttpLiveClient,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
@@ -13,6 +19,8 @@ internal class GeminiLiveTransport(
     private var handle: String? = null
     private var lastResume: Long? = null
     private var resumeTimeout: Timer? = null
+    private var goAwayDeadline: Timer? = null
+    private var retried = false
     private var ready = false
     private var ended = false
     private val pending = ArrayDeque<JSONObject>()
@@ -82,7 +90,18 @@ internal class GeminiLiveTransport(
 
     @Synchronized
     override fun connectionFailed() {
-        if (resumeTimeout != null) endSession() else if (!ended) super.connectionFailed()
+        if (ended) return
+        if (goAwayDeadline != null) return endSession()
+        val timer = resumeTimeout ?: return super.connectionFailed()
+        if (retried) return endSession()
+        retried = true
+        retireSocket()
+        // The retiring connection may still own the handle at the server.
+        timer.schedule(500) {
+            synchronized(this@GeminiLiveTransport) {
+                if (resumeTimeout === timer) openReplacement()
+            }
+        }
     }
 
     @Synchronized
@@ -90,6 +109,8 @@ internal class GeminiLiveTransport(
         ended = true
         handle = null
         pending.clear()
+        goAwayDeadline?.cancel()
+        goAwayDeadline = null
         resumeTimeout?.cancel()
         resumeTimeout = null
         super.close()
@@ -100,6 +121,12 @@ internal class GeminiLiveTransport(
         if (handle == null || resumeTimeout != null || lastResume?.let { now - it < 10_000 } == true) {
             return endSession()
         }
+        goAwayDeadline?.cancel()
+        goAwayDeadline = null
+        suppressOutput = false
+        awaitingInterruptedEnd = false
+        awaitingToolTurnComplete = false
+        retried = false
         lastResume = now
         val timer = Timer(true)
         resumeTimeout = timer
@@ -108,22 +135,37 @@ internal class GeminiLiveTransport(
                 if (resumeTimeout === timer) endSession()
             }
         }
+        openReplacement()
+    }
+
+    private fun openReplacement() {
         try {
             openSocket()
         } catch (_: Exception) {
-            endSession()
+            connectionFailed()
         }
     }
 
+    // Only this transport replaces sockets. Keep the generation check atomic with frame delivery.
     @Synchronized
+    override fun dispatchFrame(id: Long, frame: JSONObject) = super.dispatchFrame(id, frame)
+
     override fun receive(frame: JSONObject) {
         if (ended) return
         frame.optJSONObject("sessionResumptionUpdate")?.let { update ->
-            if (update.optBoolean("resumable")) {
-                (update.opt("newHandle") as? String)?.takeIf { it.isNotBlank() }?.let { handle = it }
-            } else handle = null
+            handle = (update.opt("newHandle") as? String)?.takeIf { update.optBoolean("resumable") && it.isNotBlank() }
         }
-        if (frame.has("goAway")) return resume()
+        val away = frame.optJSONObject("goAway")
+        if (away != null && handle == null && goAwayDeadline == null) {
+            // Keep the socket writable until the model has consumed the tool response.
+            val timer = Timer(true)
+            goAwayDeadline = timer
+            timer.schedule(goAwayDelayMs(away.optString("timeLeft"))) {
+                synchronized(this@GeminiLiveTransport) {
+                    if (goAwayDeadline === timer) endSession()
+                }
+            }
+        }
         if (frame.has("setupComplete")) {
             resumeTimeout?.cancel()
             resumeTimeout = null
@@ -177,6 +219,7 @@ internal class GeminiLiveTransport(
         frame.optJSONObject("toolCallCancellation")?.optJSONArray("ids")?.let { ids ->
             emit(LiveEvent.Cancel(List(ids.length(), ids::getString).toSet()))
         }
+        if (handle != null && (away != null || goAwayDeadline != null)) resume()
     }
 
     override fun results(outputs: List<Pair<AssistantToolCall, JSONObject>>) {

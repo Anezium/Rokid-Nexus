@@ -18,7 +18,7 @@ internal enum class LiveEngine(val title: String, val defaultModel: String) {
 internal val LiveEngine.voices: List<String>
     get() = when (this) {
         LiveEngine.GEMINI_LIVE -> listOf("Aoede", "Puck", "Kore", "Charon", "Fenrir", "Leda", "Orus", "Zephyr")
-        LiveEngine.OPENAI_REALTIME -> listOf("coral", "sage", "alloy", "ash", "ballad", "echo", "shimmer", "verse")
+        LiveEngine.OPENAI_REALTIME -> listOf("coral", "sage", "alloy", "ash", "ballad", "echo", "shimmer", "verse", "marin", "cedar")
     }
 
 internal fun LiveEngine.validVoice(value: String?) = value?.takeIf { it in voices }
@@ -131,9 +131,8 @@ internal abstract class JsonLiveTransport(private val client: LiveWebSocketClien
     @Synchronized
     protected fun openSocket() {
         val config = configuration ?: return
-        val id = ++generation
-        socket?.close()
-        socket = null
+        retireSocket()
+        val id = generation
         val initial = setup(config)
         var opened = false
         val connection = client.open(url(config), headers(config), object : LiveWebSocketClient.Listener {
@@ -145,11 +144,10 @@ internal abstract class JsonLiveTransport(private val client: LiveWebSocketClien
             }
 
             override fun received(text: String) {
-                if (synchronized(this@JsonLiveTransport) { id != generation }) return
                 try {
                     require(text.length <= 2_000_000)
                     val frame = JSONObject(text)
-                    if (frame.has("error")) serverError(frame.getJSONObject("error")) else receive(frame)
+                    dispatchFrame(id, frame)
                 } catch (_: Exception) {
                     failed()
                 }
@@ -162,6 +160,11 @@ internal abstract class JsonLiveTransport(private val client: LiveWebSocketClien
         if (id != generation) return connection.close()
         socket = connection
         if (opened) write(connection, initial)
+    }
+
+    protected open fun dispatchFrame(id: Long, frame: JSONObject) {
+        if (synchronized(this) { id != generation }) return
+        if (frame.has("error")) serverError(frame.getJSONObject("error")) else receive(frame)
     }
 
     protected open fun connectionFailed() = emit(LiveEvent.Failed)
@@ -187,12 +190,17 @@ internal abstract class JsonLiveTransport(private val client: LiveWebSocketClien
     }
 
     @Synchronized
-    override fun close() {
+    protected fun retireSocket() {
         generation++
-        configuration = null
-        listener = null
         socket?.close()
         socket = null
+    }
+
+    @Synchronized
+    override fun close() {
+        configuration = null
+        listener = null
+        retireSocket()
     }
 }
 

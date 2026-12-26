@@ -5,12 +5,13 @@ import org.junit.Test
 
 class OpenAiRealtimeTransportTest {
     @Test fun onlyValidOpenAiVoiceIsSent() {
-        for (voice in listOf(null, " ", "Kore", "coral")) {
+        for (voice in listOf(null, " ", "Kore", "coral", "marin", "cedar")) {
             val socket = FakeLiveSocket()
             socket.start(OpenAiRealtimeTransport(socket), voice)
             val output = socket.sent.single().getJSONObject("session").getJSONObject("audio").getJSONObject("output")
-            assertEquals(voice == "coral", output.has("voice"))
-            if (voice == "coral") assertEquals(voice, output.getString("voice"))
+            val valid = voice in listOf("coral", "marin", "cedar")
+            assertEquals(valid, output.has("voice"))
+            if (valid) assertEquals(voice, output.getString("voice"))
         }
     }
 
