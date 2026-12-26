@@ -44,6 +44,7 @@ class AssistantLiveControllerTest {
 
     @Test fun goodbyeExtendsAudioAlreadyInProgress() = runTest {
         val s = start()
+        s.route = LiveRoute.EARBUDS_FULL_DUPLEX
         s.emit(LiveEvent.Audio(ByteArray(40)))
         runCurrent()
         s.endByVoice()
@@ -945,5 +946,23 @@ class AssistantLiveControllerTest {
         runCurrent()
         assertEquals(1, s.ended)
         assertEquals("OpenAI quota or spend limit reached. Check your API billing.", s.lastError)
+    }
+
+    @Test fun textOnlyGoodbyeKeepsGracePeriodEvenWhenRejectedAudioFramesArrive() = runTest {
+        val s = start()
+        s.route = LiveRoute.NO_PRIVATE_OUTPUT
+        s.emit(LiveEvent.Calls(listOf(AssistantToolCall("e1", END_LIVE, "{}"))))
+        runCurrent()
+        s.emit(LiveEvent.Audio(ByteArray(4)))
+        s.emit(LiveEvent.Transcript(false, "Goodbye!"))
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        assertEquals(0, s.ended)
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(0, s.ended)
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(1, s.ended)
     }
 }

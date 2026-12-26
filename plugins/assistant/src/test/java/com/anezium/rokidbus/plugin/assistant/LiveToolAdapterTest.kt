@@ -21,13 +21,17 @@ class LiveToolAdapterTest {
     }
 
     @Test fun workspaceAndOtherToolsRequireWearerConsentInEitherOrder() = runTest {
-        for (source in listOf("workspace", "before", "after")) {
-            val turn = TapEscalation(workspaceEvidence = source == "workspace")
+        for (source in listOf("workspace", "before", "after", "provider_progress", "hermes")) {
+            val turn = TapEscalation(
+                workspaceEvidence = source == "workspace",
+                untrustedProvider = source == "hermes",
+            )
             val registry = AssistantToolRegistry(listOf(startLiveTool({ true }) { turn }, endLiveTool),
                 observeTool = turn::observeTool)
             val phase = registry.newExecutionPhase(AssistantProviderFeatures(true, true))
             val other = AssistantToolCall("other", END_LIVE, "{}")
             if (source == "before") phase.execute(other)
+            if (source == "provider_progress") turn.observeProviderProgress()
             phase.execute(AssistantToolCall("start", START_LIVE, "{}"))
             if (source == "after") phase.execute(other)
             assertFalse(turn.canStart(false, false))

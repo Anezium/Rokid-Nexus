@@ -129,6 +129,10 @@ internal class AssistantNoticePacer(
             image = show.image,
             wakeDisplay = show.wakeDisplay,
             backdrop = show.backdrop,
+            destination = show.destination,
+            eventKey = show.eventKey,
+            conversation = show.conversation,
+            transient = show.transient,
         )
 
         internal fun mergeUpdates(first: NexusNoticeUpdate, then: NexusNoticeUpdate): NexusNoticeUpdate =

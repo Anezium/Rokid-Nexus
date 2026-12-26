@@ -182,11 +182,19 @@ internal data class TapTurnResult(val escalate: Boolean = false, val finalAnswer
 
 private const val SWITCHING_TO_LIVE = "Switching to Live."
 
-internal class TapEscalation(workspaceEvidence: Boolean = false) {
-    @Volatile private var needsConsent = workspaceEvidence
+internal class TapEscalation(
+    workspaceEvidence: Boolean = false,
+    untrustedProvider: Boolean = false,
+) {
+    @Volatile private var needsConsent = workspaceEvidence || untrustedProvider
 
     fun observeTool(name: String) {
         if (name != START_LIVE) needsConsent = true
+    }
+
+    /** Hosted provider tools (such as web search) surface only as Progress events. */
+    fun observeProviderProgress() {
+        needsConsent = true
     }
 
     @Volatile private var requested = false

@@ -1429,7 +1429,10 @@ class AssistantPluginService : NexusPluginService() {
             conversationId = conversationContext.threadId,
             requestId = requestId,
         )
-        val escalation = TapEscalation(workspaceEvidence = workspaceContext?.carriesEvidence == true)
+        val escalation = TapEscalation(
+            workspaceEvidence = workspaceContext?.carriesEvidence == true,
+            untrustedProvider = hermesTextToolBackend,
+        )
         tapEscalation = escalation
         fun tapAnswer(text: String) = escalation.answer(text, skillMemory.hudChoices() != null, canGoLive = ::canGoLive)
         var startAfterTurn = false
@@ -1455,7 +1458,10 @@ class AssistantPluginService : NexusPluginService() {
             providerRouter.providerFor(providerId).streamEvents(dispatchRequest).collect { event ->
                 when (event) {
                     is AiProviderEvent.Started -> Unit
-                    is AiProviderEvent.Progress -> uiController.showTransient(event.message)
+                    is AiProviderEvent.Progress -> {
+                        escalation.observeProviderProgress()
+                        uiController.showTransient(event.message)
+                    }
                     is AiProviderEvent.TextReset -> {
                         answer.clear()
                         lastHudUpdateMs = 0L

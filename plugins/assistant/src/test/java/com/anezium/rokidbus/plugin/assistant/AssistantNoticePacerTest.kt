@@ -128,6 +128,22 @@ class AssistantNoticePacerTest {
         assertEquals(NexusNoticeUpdate(body = "partial 49"), sent.messages.last())
     }
 
+    @Test
+    fun `merging an update into a queued transient show preserves transient`() = runTest {
+        val sent = Sent()
+        val pacer = pacer(sent)
+
+        pacer.show(NexusNotice(title = "You · MIC", body = "first", transient = true))
+        pacer.show(NexusNotice(title = "You · MIC", body = "second", transient = true))
+        pacer.update(NexusNoticeUpdate(body = "second updated"))
+        advanceTimeBy(INTERVAL)
+        runCurrent()
+
+        val delivered = sent.messages.last() as NexusNotice
+        assertEquals("second updated", delivered.body)
+        assertTrue(delivered.transient)
+    }
+
     private fun TestScope.pacer(
         sent: Sent,
         onDeferredFailure: (NexusSdkResult) -> Unit = {},

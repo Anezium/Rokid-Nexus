@@ -353,12 +353,10 @@ internal class AssistantLiveController(
                 interrupt()
             }
             is LiveEvent.Audio -> if (state != LiveState.MUTED && unworn == null) {
-                if (endAfterReply != null) {
-                    goodbyeAudioPlayed = true
-                    armGoodbye(30_000)
-                }
+                if (endAfterReply != null) armGoodbye(30_000)
                 receivingAudio = true
                 if (output.play(event.pcm)) {
+                    if (endAfterReply != null) goodbyeAudioPlayed = true
                     playingItem = event.item
                     change(LiveState.SPEAKING)
                 }
