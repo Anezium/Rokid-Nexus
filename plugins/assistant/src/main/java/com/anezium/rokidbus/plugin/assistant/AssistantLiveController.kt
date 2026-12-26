@@ -186,7 +186,7 @@ internal class AssistantLiveController(
                 interrupt()
             } else return false
             "live-unmute" -> if (state == LiveState.MUTED && output.resumeAudio()) change(LiveState.LISTENING) else return false
-            "live-see" -> if (unworn != null || !vision.start()) {
+            "live-see" -> if (unworn != null || !vision.start(wearer = true)) {
                 render("Vision unavailable")
                 return false
             }

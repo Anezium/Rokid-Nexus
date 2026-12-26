@@ -36,6 +36,9 @@ class LiveVisionControllerTest {
         assertEquals((30 downTo 0).toList(), ticks)
         assertNull(pin)
         assertEquals(60, liveDuration(0))
+        assertFalse(camera.start())
+        assertTrue(camera.start(wearer = true))
+        camera.stop()
     }
 
     @Test fun stoppingSinglePhotoCancelsPendingCapture() = runTest {
@@ -59,5 +62,34 @@ class LiveVisionControllerTest {
             { error("must not capture") }, {}, {})
         assertFalse(camera.start())
         assertFalse(camera.photo())
+    }
+
+    @Test fun jitterDoesNotEndVisionAndSlowPhotoKeepsItsCue() = runTest {
+        var clock = 0L
+        val pins = mutableListOf<NexusPin?>()
+        val camera = LiveVisionController(this, { clock }, { true }, { 30 }, { pins.add(it) },
+            { delay(7900); clock += 7900; byteArrayOf(1) }, {}, {})
+        assertTrue(camera.start())
+        clock = 440
+        advanceTimeBy(1100)
+        assertEquals(1, pins.size)
+        assertTrue(camera.seconds > 0)
+        clock = 1500
+        advanceTimeBy(1000)
+        assertEquals(2, pins.size)
+        camera.stop()
+        clock += 1000
+        assertTrue(camera.photo())
+        assertEquals(9_000L, pins.dropLast(1).last()?.ttlMs)
+        assertNull(pins.last())
+    }
+
+    @Test fun photoTimesOutAndHidesCueAfterEightSeconds() = runTest {
+        var pin: NexusPin? = null
+        val camera = LiveVisionController(this, { testScheduler.currentTime }, { true }, { 60 }, { pin = it; true },
+            { delay(8100); byteArrayOf(1) }, { error("late frame") }, {})
+        assertFalse(camera.photo())
+        assertEquals(8000L, testScheduler.currentTime)
+        assertNull(pin)
     }
 }
