@@ -1064,6 +1064,7 @@ run long enough to page.
   entries is rejected before empty entries are dropped. The array is the only
   supported way to request a hard break: the renderer breaks between entries,
   then wraps overflow at the same left edge with no marker or indent.
+- `transient` optional boolean, show-only, default false. Display the band without adding a launcher notification or history entry. Older hubs may ignore it.
 - `interactive` optional, default false.
 - `wakeDisplay` optional boolean, default false. It is honored only on
   `/notice/show` and omitted from normalized payloads when false.

@@ -1195,6 +1195,7 @@ data class NexusNotice(
     val wakeDisplay: Boolean = false,
     val lines: List<String> = emptyList(),
     val backdrop: Boolean = false,
+    val transient: Boolean = false,
 )
 
 data class NexusNoticeUpdate(
@@ -1238,6 +1239,8 @@ the rule this serves. So if you are sending a conversation *and* a way to
 answer it, send **one** action: Back already dismisses from anywhere, and a
 second chip usually buys nothing while costing the wearer everything past line
 eight.
+
+Use `transient = true` for temporary status bands that should stay out of launcher notifications and history. It defaults to false and applies to the whole notice. Show a new notice for a lasting result. Older hubs may ignore this flag.
 
 With no actions, `interactive = true` claims one confirming gesture and calls
 `onNexusNoticeInput`; the two callbacks never both fire. Setting `interactive`

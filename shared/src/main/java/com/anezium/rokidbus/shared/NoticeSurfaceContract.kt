@@ -72,6 +72,7 @@ data class NoticeSurfaceContent(
      * `threadKey` equals [eventKey]. Show-only.
      */
     val conversation: Boolean = false,
+    val transient: Boolean = false,
 ) {
     /**
      * Whether the band expects a gesture at all. Actions are an interaction by
@@ -340,6 +341,11 @@ object NoticeSurfaceContract {
             else -> return invalid("interactive must be a boolean")
         }
 
+        val transient = when (val value = payload.opt("transient")) {
+            null -> false
+            is Boolean -> value
+            else -> return invalid("transient must be a boolean")
+        }
         val wakeDisplay = when (val value = payload.opt("wakeDisplay")) {
             null -> false
             is Boolean -> value
@@ -419,6 +425,7 @@ object NoticeSurfaceContract {
                 destination = destination,
                 eventKey = eventKey,
                 conversation = conversation,
+                transient = transient,
             ),
         )
     }
@@ -437,6 +444,7 @@ object NoticeSurfaceContract {
         if (payload.has("kind") && payload.opt("kind") != KIND) {
             return patchInvalid("kind must be notice")
         }
+        if (payload.has("transient")) return patchInvalid("transient is show-only")
         if (payload.has("wakeDisplay")) {
             return patchInvalid("wakeDisplay is show-only")
         }
@@ -525,6 +533,7 @@ object NoticeSurfaceContract {
             if (content.lines.isNotEmpty()) put("lines", linesJson(content.lines))
             content.footer?.let { put("footer", it) }
             // Omitted when false so a non-interactive payload stays minimal.
+            if (content.transient) put("transient", true)
             if (content.interactive) put("interactive", true)
             // Waking is opt-in and show-only; old payloads stay byte-for-byte minimal.
             if (content.wakeDisplay) put("wakeDisplay", true)
