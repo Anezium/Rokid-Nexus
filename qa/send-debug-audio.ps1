@@ -86,12 +86,11 @@ function Invoke-AdbShellUtf8 {
     $stderr = $stderrTask.GetAwaiter().GetResult()
     $proc.WaitForExit()
 
-    if ($stdout) { Write-Output $stdout.TrimEnd() }
     if ($stderr) { Write-Warning $stderr.TrimEnd() }
     if ($proc.ExitCode -ne 0) {
         throw "adb shell sh failed (exit $($proc.ExitCode)): $stderr"
     }
-    return $stdout
+    return [string]$stdout
 }
 
 function Invoke-DebugBroadcast {
@@ -99,11 +98,12 @@ function Invoke-DebugBroadcast {
     $quoted = $BroadcastTokens | ForEach-Object { Quote-Posix $_ }
     $shellCmd = "am broadcast " + ($quoted -join " ")
     $output = Invoke-AdbShellUtf8 $shellCmd
+    if ($output) { Write-Output $output.TrimEnd() }
     if ($output -match '"ok"\s*:\s*false') {
         throw "Debug audio receiver rejected request: $($output.Trim())"
     }
-    if ($output -notmatch 'result=-1' -and $output -notmatch '"ok"\s*:\s*true') {
-        throw "Debug audio broadcast did not return ok=true (is phone-hub debug APK installed?): $($output.Trim())"
+    if ($output -notmatch 'result=-1' -or $output -notmatch '"ok"\s*:\s*true') {
+        throw "Debug audio broadcast did not return result=-1 with ok=true (is phone-hub debug APK installed?): $($output.Trim())"
     }
 }
 
