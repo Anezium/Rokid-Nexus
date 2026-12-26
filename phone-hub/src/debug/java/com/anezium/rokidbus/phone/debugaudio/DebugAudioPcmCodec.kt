@@ -20,13 +20,19 @@ internal object DebugAudioPcmCodec {
     const val MAX_SILENCE_MS = 30_000L
     const val MIN_GAIN = 0.05f
     const val MAX_GAIN = 8.0f
+    const val MIN_SAMPLE_RATE = 4_000
+    const val MAX_SAMPLE_RATE = 192_000
+    const val MAX_CHANNELS = 8
 
     private const val WAV_FORMAT_PCM = 1
     private const val WAV_FORMAT_IEEE_FLOAT = 3
     private const val WAV_FORMAT_EXTENSIBLE = 0xFFFE
-    private const val MIN_SAMPLE_RATE = 4_000
-    private const val MAX_SAMPLE_RATE = 192_000
-    private const val MAX_CHANNELS = 8
+
+    // KSDATAFORMAT_SUBTYPE_BASE tail (bytes 2..15 of standard WAV SubFormat GUID).
+    internal val WAV_EXTENSIBLE_GUID_TAIL = byteArrayOf(
+        0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+        0x80.toByte(), 0x00, 0x00, 0xAA.toByte(), 0x00, 0x38, 0x9B.toByte(), 0x71,
+    )
 
     fun frameByteCount(frameMs: Int): Int {
         require(frameMs in MIN_FRAME_MS..MAX_FRAME_MS) {
@@ -75,6 +81,9 @@ internal object DebugAudioPcmCodec {
                     bitsPerSample = readU16Le(bytes, chunkStart + 14)
                     audioFormat = if (rawFormat == WAV_FORMAT_EXTENSIBLE) {
                         require(chunkSize >= 40L) { "WAV extensible fmt chunk too short" }
+                        require(matchesExtensibleGuidTail(bytes, chunkStart + 26)) {
+                            "Unsupported WAV extensible SubFormat GUID"
+                        }
                         readU16Le(bytes, chunkStart + 24)
                     } else {
                         rawFormat
@@ -111,12 +120,20 @@ internal object DebugAudioPcmCodec {
             return bytes.copyOfRange(dataOffset, dataOffset + alignedLen)
         }
 
-        val mono = when (audioFormat) {
-            WAV_FORMAT_PCM -> decodePcmToMonoNormalized(bytes, dataOffset, dataLength, channels, bitsPerSample)
+        val sampleBytes = when (audioFormat) {
+            WAV_FORMAT_PCM -> pcmSampleBytes(bitsPerSample)
             WAV_FORMAT_IEEE_FLOAT -> {
                 require(bitsPerSample == 32) { "Unsupported IEEE float bit depth: $bitsPerSample" }
-                decodeFloat32ToMonoNormalized(bytes, dataOffset, dataLength, channels)
+                4
             }
+            else -> throw IllegalArgumentException("Unsupported WAV format code: $audioFormat")
+        }
+        val frameCount = dataLength / (sampleBytes * channels)
+        validateOutputSize(frameCount, sampleRate)
+
+        val mono = when (audioFormat) {
+            WAV_FORMAT_PCM -> decodePcmToMonoNormalized(bytes, dataOffset, dataLength, channels, bitsPerSample)
+            WAV_FORMAT_IEEE_FLOAT -> decodeFloat32ToMonoNormalized(bytes, dataOffset, dataLength, channels)
             else -> throw IllegalArgumentException("Unsupported WAV format code: $audioFormat")
         }
         return resampleMonoToPcm16Le(mono, sampleRate, gain)
@@ -138,6 +155,7 @@ internal object DebugAudioPcmCodec {
             require(alignedLen <= MAX_OUTPUT_PCM_BYTES) { "PCM exceeds $MAX_OUTPUT_PCM_BYTES bytes" }
             return if (alignedLen == bytes.size) bytes.copyOf() else bytes.copyOf(alignedLen)
         }
+        validateOutputSize(alignedLen / frameBytes, sampleRate)
         val mono = decodePcmToMonoNormalized(bytes, 0, alignedLen, channels, 16)
         return resampleMonoToPcm16Le(mono, sampleRate, gain)
     }
@@ -154,6 +172,7 @@ internal object DebugAudioPcmCodec {
         val frameBytes = channels * 4
         val alignedLen = bytes.size - (bytes.size % frameBytes)
         if (alignedLen <= 0) return ByteArray(0)
+        validateOutputSize(alignedLen / frameBytes, sampleRate)
         val mono = decodeFloat32ToMonoNormalized(bytes, 0, alignedLen, channels)
         return resampleMonoToPcm16Le(mono, sampleRate, gain)
     }
@@ -183,23 +202,47 @@ internal object DebugAudioPcmCodec {
         }
     }
 
+    private fun pcmSampleBytes(bitsPerSample: Int): Int = when (bitsPerSample) {
+        8 -> 1
+        16 -> 2
+        24 -> 3
+        32 -> 4
+        else -> throw IllegalArgumentException("Unsupported PCM bit depth: $bitsPerSample")
+    }
+
+    private fun projectedTargetSamples(sourceFrames: Int, sourceSampleRate: Int): Long =
+        if (sourceSampleRate == TARGET_SAMPLE_RATE) {
+            sourceFrames.toLong()
+        } else {
+            ((sourceFrames.toLong() * TARGET_SAMPLE_RATE.toLong()) + (sourceSampleRate / 2L)) / sourceSampleRate.toLong()
+        }
+
+    private fun validateOutputSize(sourceFrames: Int, sourceSampleRate: Int) {
+        val targetBytesLong = projectedTargetSamples(sourceFrames, sourceSampleRate) * BYTES_PER_SAMPLE.toLong()
+        require(targetBytesLong in 0L..MAX_OUTPUT_PCM_BYTES.toLong()) {
+            "Resampled PCM ($targetBytesLong bytes) exceeds limit $MAX_OUTPUT_PCM_BYTES"
+        }
+    }
+
+    private fun matchesExtensibleGuidTail(bytes: ByteArray, offset: Int): Boolean {
+        if (offset + WAV_EXTENSIBLE_GUID_TAIL.size > bytes.size) return false
+        for (i in WAV_EXTENSIBLE_GUID_TAIL.indices) {
+            if (bytes[offset + i] != WAV_EXTENSIBLE_GUID_TAIL[i]) return false
+        }
+        return true
+    }
+
     private fun decodePcmToMonoNormalized(
         bytes: ByteArray,
         offset: Int,
         length: Int,
         channels: Int,
         bitsPerSample: Int,
-    ): DoubleArray {
-        val sampleBytes = when (bitsPerSample) {
-            8 -> 1
-            16 -> 2
-            24 -> 3
-            32 -> 4
-            else -> throw IllegalArgumentException("Unsupported PCM bit depth: $bitsPerSample")
-        }
+    ): FloatArray {
+        val sampleBytes = pcmSampleBytes(bitsPerSample)
         val frameBytes = sampleBytes * channels
         val frameCount = length / frameBytes
-        val mono = DoubleArray(frameCount)
+        val mono = FloatArray(frameCount)
         var cursor = offset
         for (frame in 0 until frameCount) {
             var sum = 0.0
@@ -229,7 +272,7 @@ internal object DebugAudioPcmCodec {
                 sum += value
                 cursor += sampleBytes
             }
-            mono[frame] = sum / channels.toDouble()
+            mono[frame] = (sum / channels.toDouble()).toFloat()
         }
         return mono
     }
@@ -239,10 +282,10 @@ internal object DebugAudioPcmCodec {
         offset: Int,
         length: Int,
         channels: Int,
-    ): DoubleArray {
+    ): FloatArray {
         val frameBytes = 4 * channels
         val frameCount = length / frameBytes
-        val mono = DoubleArray(frameCount)
+        val mono = FloatArray(frameCount)
         val buffer = ByteBuffer.wrap(bytes, offset, frameCount * frameBytes).order(ByteOrder.LITTLE_ENDIAN)
         for (frame in 0 until frameCount) {
             var sum = 0.0
@@ -250,27 +293,19 @@ internal object DebugAudioPcmCodec {
                 val sample = buffer.float
                 sum += if (sample.isFinite()) sample.toDouble().coerceIn(-1.0, 1.0) else 0.0
             }
-            mono[frame] = sum / channels.toDouble()
+            mono[frame] = (sum / channels.toDouble()).toFloat()
         }
         return mono
     }
 
     private fun resampleMonoToPcm16Le(
-        mono: DoubleArray,
+        mono: FloatArray,
         sourceSampleRate: Int,
         gain: Float,
     ): ByteArray {
         if (mono.isEmpty()) return ByteArray(0)
-        val targetSamplesLong = if (sourceSampleRate == TARGET_SAMPLE_RATE) {
-            mono.size.toLong()
-        } else {
-            ((mono.size.toLong() * TARGET_SAMPLE_RATE.toLong()) + (sourceSampleRate / 2L)) / sourceSampleRate.toLong()
-        }
-        val targetBytesLong = targetSamplesLong * BYTES_PER_SAMPLE.toLong()
-        require(targetBytesLong in 0L..MAX_OUTPUT_PCM_BYTES.toLong()) {
-            "Resampled PCM ($targetBytesLong bytes) exceeds limit $MAX_OUTPUT_PCM_BYTES"
-        }
-        val targetSamples = targetSamplesLong.toInt()
+        validateOutputSize(mono.size, sourceSampleRate)
+        val targetSamples = projectedTargetSamples(mono.size, sourceSampleRate).toInt()
         val out = ByteArray(targetSamples * BYTES_PER_SAMPLE)
         val gainDouble = gain.toDouble()
         val ratio = sourceSampleRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
@@ -278,13 +313,13 @@ internal object DebugAudioPcmCodec {
 
         for (i in 0 until targetSamples) {
             val sample = if (sourceSampleRate == TARGET_SAMPLE_RATE) {
-                mono[i]
+                mono[i].toDouble()
             } else {
                 val srcPos = i * ratio
                 val idx0 = srcPos.toInt().coerceIn(0, lastIndex)
                 val idx1 = (idx0 + 1).coerceAtMost(lastIndex)
                 val frac = (srcPos - idx0).coerceIn(0.0, 1.0)
-                mono[idx0] * (1.0 - frac) + mono[idx1] * frac
+                mono[idx0].toDouble() * (1.0 - frac) + mono[idx1].toDouble() * frac
             }
             val scaled = (sample * gainDouble * 32767.0).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
             val outOffset = i * BYTES_PER_SAMPLE

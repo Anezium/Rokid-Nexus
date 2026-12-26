@@ -2,6 +2,8 @@ package com.anezium.rokidbus.phone.debugaudio
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.io.File
@@ -9,6 +11,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -42,21 +45,52 @@ internal object DebugAudioTtsSynthesizer {
             "pitch must be in $MIN_SPEECH_RATE..$MAX_SPEECH_RATE"
         }
 
-        val dir = File(context.cacheDir, "debug-audio").apply { mkdirs() }
+        val appContext = context.applicationContext
+        val dir = File(appContext.cacheDir, "debug-audio").apply { mkdirs() }
         val tempFile = File(dir, "tts-${UUID.randomUUID()}.wav")
         val initLatch = CountDownLatch(1)
         val initStatus = AtomicInteger(TextToSpeech.ERROR)
+        val initError = AtomicReference<Throwable?>(null)
         val ttsRef = AtomicReference<TextToSpeech?>(null)
+        val closed = AtomicBoolean(false)
 
         try {
-            val tts = TextToSpeech(context.applicationContext) { status ->
-                initStatus.set(status)
-                initLatch.countDown()
+            val createTts = Runnable {
+                if (closed.get() || isCancelled()) {
+                    initLatch.countDown()
+                    return@Runnable
+                }
+                try {
+                    val created = TextToSpeech(appContext) { status ->
+                        initStatus.set(status)
+                        initLatch.countDown()
+                    }
+                    if (!closed.get() && ttsRef.compareAndSet(null, created)) {
+                        if (closed.get()) {
+                            runCatching { created.stop() }
+                            runCatching { created.shutdown() }
+                        }
+                    } else {
+                        runCatching { created.stop() }
+                        runCatching { created.shutdown() }
+                    }
+                } catch (t: Throwable) {
+                    initError.compareAndSet(null, t)
+                    initLatch.countDown()
+                }
             }
-            ttsRef.set(tts)
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                createTts.run()
+            } else {
+                check(Handler(Looper.getMainLooper()).post(createTts)) {
+                    "Failed to post TextToSpeech initialization to main looper"
+                }
+            }
 
             awaitWithCancellation(initLatch, INIT_TIMEOUT_MS, isCancelled, "TTS init")
-            check(initStatus.get() == TextToSpeech.SUCCESS) {
+            initError.get()?.let { throw it }
+            val tts = ttsRef.get()
+            check(tts != null && initStatus.get() == TextToSpeech.SUCCESS) {
                 "Android TextToSpeech engine failed to initialize (status=${initStatus.get()})"
             }
 
@@ -64,8 +98,8 @@ internal object DebugAudioTtsSynthesizer {
                 ?.let { Locale.forLanguageTag(it) }
                 ?: Locale.getDefault()
             val langResult = tts.setLanguage(locale)
-            check(langResult != TextToSpeech.LANG_MISSING_DATA && langResult != TextToSpeech.LANG_NOT_SUPPORTED) {
-                "TTS language not supported or missing data: ${locale.toLanguageTag()}"
+            check(langResult >= TextToSpeech.LANG_AVAILABLE) {
+                "TTS language unavailable: ${locale.toLanguageTag()} (code=$langResult)"
             }
             tts.setSpeechRate(speechRate)
             tts.setPitch(pitch)
@@ -73,11 +107,18 @@ internal object DebugAudioTtsSynthesizer {
             val utteranceId = "debug-audio-${UUID.randomUUID()}"
             val synthLatch = CountDownLatch(1)
             val synthError = AtomicReference<String?>(null)
-            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            val listenerStatus = tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String?) = Unit
 
                 override fun onDone(id: String?) {
                     if (id == utteranceId) synthLatch.countDown()
+                }
+
+                override fun onStop(id: String?, interrupted: Boolean) {
+                    if (id == utteranceId) {
+                        synthError.compareAndSet(null, "TTS synthesis stopped (interrupted=$interrupted)")
+                        synthLatch.countDown()
+                    }
                 }
 
                 @Deprecated("Deprecated in Java")
@@ -95,6 +136,9 @@ internal object DebugAudioTtsSynthesizer {
                     }
                 }
             })
+            check(listenerStatus == TextToSpeech.SUCCESS) {
+                "TTS failed to register utterance listener (code=$listenerStatus)"
+            }
 
             val queued = tts.synthesizeToFile(trimmed, Bundle(), tempFile, utteranceId)
             check(queued == TextToSpeech.SUCCESS) {
@@ -111,8 +155,11 @@ internal object DebugAudioTtsSynthesizer {
             }
             return DebugAudioPcmCodec.parseWavToTargetPcm16Le(tempFile.readBytes(), gain = gain)
         } finally {
-            runCatching { ttsRef.get()?.stop() }
-            runCatching { ttsRef.get()?.shutdown() }
+            closed.set(true)
+            ttsRef.getAndSet(null)?.let { instance ->
+                runCatching { instance.stop() }
+                runCatching { instance.shutdown() }
+            }
             runCatching { tempFile.delete() }
         }
     }

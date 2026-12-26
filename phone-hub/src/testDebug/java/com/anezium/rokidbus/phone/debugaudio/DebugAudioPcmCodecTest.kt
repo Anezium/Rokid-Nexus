@@ -31,10 +31,8 @@ class DebugAudioPcmCodecTest {
         val frames = 4_800 // 100 ms at 48 kHz
         val stereo = ShortArray(frames * 2)
         for (i in 0 until frames) {
-            val left = 16_000.toShort()
-            val right = 8_000.toShort()
-            stereo[i * 2] = left
-            stereo[i * 2 + 1] = right
+            stereo[i * 2] = 16_000.toShort()
+            stereo[i * 2 + 1] = 8_000.toShort()
         }
         val wav = buildWav(sampleRate = 48_000, channels = 2, bitsPerSample = 16, format = 1, data = shortsToLeBytes(stereo))
 
@@ -69,26 +67,68 @@ class DebugAudioPcmCodecTest {
     }
 
     @Test
-    fun `ieee float32 and extensible wav formats decode accurately`() {
-        val floats = FloatArray(160) { 0.5f }
+    fun `data chunk before fmt chunk parses accurately`() {
+        val pcm = shortsToLeBytes(shortArrayOf(4_000, (-4_000).toShort(), 8_000, (-8_000).toShort()))
+        val body = ByteArrayOutputStream().apply {
+            write("WAVE".toByteArray(Charsets.US_ASCII))
+            writeChunk(this, "data", pcm)
+            writeChunk(this, "fmt ", fmtChunk(16_000, 1, 16, 1))
+        }.toByteArray()
+        val wav = wrapRiff(body)
+        assertArrayEquals(pcm, DebugAudioPcmCodec.parseWavToTargetPcm16Le(wav))
+    }
+
+    @Test
+    fun `ieee float32 with NaN Inf and extensible wav with signed negative 24 and 32 bit decode accurately`() {
+        val floats = floatArrayOf(0.5f, -0.5f, Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)
         val floatBuf = ByteBuffer.allocate(floats.size * 4).order(ByteOrder.LITTLE_ENDIAN)
         floats.forEach { floatBuf.putFloat(it) }
         val floatWav = buildWav(sampleRate = 16_000, channels = 1, bitsPerSample = 32, format = 3, data = floatBuf.array())
         val outFloat = leBytesToShorts(DebugAudioPcmCodec.parseWavToTargetPcm16Le(floatWav))
-        assertEquals(160, outFloat.size)
-        assertTrue(outFloat.all { abs(it - 16_384) <= 2 })
+        assertEquals(5, outFloat.size)
+        assertTrue(abs(outFloat[0] - 16_384) <= 2)
+        assertTrue(abs(outFloat[1] + 16_384) <= 2)
+        assertEquals(0.toShort(), outFloat[2])
+        assertEquals(0.toShort(), outFloat[3])
+        assertEquals(0.toShort(), outFloat[4])
 
-        val pcm24 = ByteArray(160 * 3)
-        for (i in 0 until 160) {
-            val v = 4_194_304 // +0.5 of 24-bit signed
-            pcm24[i * 3] = (v and 0xFF).toByte()
-            pcm24[i * 3 + 1] = ((v ushr 8) and 0xFF).toByte()
-            pcm24[i * 3 + 2] = ((v ushr 16) and 0xFF).toByte()
-        }
+        // 24-bit signed: +0.5 and -0.5 (tests sign extension of negative top byte)
+        val pcm24 = ByteArray(2 * 3)
+        val pos24 = 4_194_304
+        val neg24 = -4_194_304
+        pcm24[0] = (pos24 and 0xFF).toByte()
+        pcm24[1] = ((pos24 ushr 8) and 0xFF).toByte()
+        pcm24[2] = ((pos24 ushr 16) and 0xFF).toByte()
+        pcm24[3] = (neg24 and 0xFF).toByte()
+        pcm24[4] = ((neg24 ushr 8) and 0xFF).toByte()
+        pcm24[5] = ((neg24 ushr 16) and 0xFF).toByte()
         val extensibleWav = buildExtensibleWav(sampleRate = 16_000, channels = 1, bitsPerSample = 24, subFormat = 1, data = pcm24)
         val outExt = leBytesToShorts(DebugAudioPcmCodec.parseWavToTargetPcm16Le(extensibleWav))
-        assertEquals(160, outExt.size)
-        assertTrue(outExt.all { abs(it - 16_384) <= 2 })
+        assertTrue(abs(outExt[0] - 16_384) <= 2)
+        assertTrue(abs(outExt[1] + 16_384) <= 2)
+
+        // 32-bit signed negative
+        val pcm32 = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(1_073_741_824)
+            .putInt(-1_073_741_824)
+            .array()
+        val wav32 = buildWav(16_000, 1, 32, 1, pcm32)
+        val out32 = leBytesToShorts(DebugAudioPcmCodec.parseWavToTargetPcm16Le(wav32))
+        assertTrue(abs(out32[0] - 16_384) <= 2)
+        assertTrue(abs(out32[1] + 16_384) <= 2)
+
+        // Extensible WAV with bogus SubFormat GUID tail must fail closed
+        val badGuidWav = buildExtensibleWav(
+            sampleRate = 16_000,
+            channels = 1,
+            bitsPerSample = 24,
+            subFormat = 1,
+            data = pcm24,
+            guidTail = ByteArray(14),
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            DebugAudioPcmCodec.parseWavToTargetPcm16Le(badGuidWav)
+        }
     }
 
     @Test
@@ -134,6 +174,16 @@ class DebugAudioPcmCodecTest {
         return ShortArray(bytes.size / 2) { buf.short }
     }
 
+    private fun fmtChunk(sampleRate: Int, channels: Int, bitsPerSample: Int, format: Int): ByteArray =
+        ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(format.toShort())
+            putShort(channels.toShort())
+            putInt(sampleRate)
+            putInt(sampleRate * channels * (bitsPerSample / 8))
+            putShort((channels * (bitsPerSample / 8)).toShort())
+            putShort(bitsPerSample.toShort())
+        }.array()
+
     private fun buildWav(
         sampleRate: Int,
         channels: Int,
@@ -145,26 +195,12 @@ class DebugAudioPcmCodecTest {
     ): ByteArray {
         val body = ByteArrayOutputStream()
         body.write("WAVE".toByteArray(Charsets.US_ASCII))
-        val fmt = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
-            putShort(format.toShort())
-            putShort(channels.toShort())
-            putInt(sampleRate)
-            val byteRate = sampleRate * channels * (bitsPerSample / 8)
-            putInt(byteRate)
-            putShort((channels * (bitsPerSample / 8)).toShort())
-            putShort(bitsPerSample.toShort())
-        }.array()
-        writeChunk(body, "fmt ", fmt)
+        writeChunk(body, "fmt ", fmtChunk(sampleRate, channels, bitsPerSample, format))
         if (extraChunkId != null && extraChunkBytes != null) {
             writeChunk(body, extraChunkId, extraChunkBytes)
         }
         writeChunk(body, "data", data)
-        val payload = body.toByteArray()
-        val riff = ByteArrayOutputStream()
-        riff.write("RIFF".toByteArray(Charsets.US_ASCII))
-        riff.write(intLe(payload.size))
-        riff.write(payload)
-        return riff.toByteArray()
+        return wrapRiff(body.toByteArray())
     }
 
     private fun buildExtensibleWav(
@@ -173,6 +209,7 @@ class DebugAudioPcmCodecTest {
         bitsPerSample: Int,
         subFormat: Int,
         data: ByteArray,
+        guidTail: ByteArray = DebugAudioPcmCodec.WAV_EXTENSIBLE_GUID_TAIL,
     ): ByteArray {
         val body = ByteArrayOutputStream()
         body.write("WAVE".toByteArray(Charsets.US_ASCII))
@@ -187,11 +224,14 @@ class DebugAudioPcmCodecTest {
             putShort(bitsPerSample.toShort())
             putInt(0)
             putShort(subFormat.toShort())
-            put(ByteArray(14))
+            put(guidTail)
         }.array()
         writeChunk(body, "fmt ", fmt)
         writeChunk(body, "data", data)
-        val payload = body.toByteArray()
+        return wrapRiff(body.toByteArray())
+    }
+
+    private fun wrapRiff(payload: ByteArray): ByteArray {
         val riff = ByteArrayOutputStream()
         riff.write("RIFF".toByteArray(Charsets.US_ASCII))
         riff.write(intLe(payload.size))

@@ -15,7 +15,7 @@ import java.io.File
 internal object DebugAudioMediaDecoder {
     private const val DECODE_TIMEOUT_MS = 20_000L
     private const val CODEC_POLL_US = 10_000L
-    private const val MAX_RAW_DECODED_BYTES = 64 * 1024 * 1024
+    private const val MAX_RAW_DECODED_BYTES = 64L * 1024L * 1024L
 
     fun decodeToTargetPcm16Le(
         file: File,
@@ -48,8 +48,16 @@ internal object DebugAudioMediaDecoder {
             codec.configure(trackFormat, null, null, 0)
             codec.start()
 
-            var sampleRate = trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            var channels = trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var sampleRate = if (trackFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } else {
+                -1
+            }
+            var channels = if (trackFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            } else {
+                -1
+            }
             var pcmEncoding = if (trackFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                 trackFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
             } else {
@@ -101,24 +109,42 @@ internal object DebugAudioMediaDecoder {
                 when {
                     outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val outFormat = codec.outputFormat
-                        if (outFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                            sampleRate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        val newSampleRate = if (outFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        } else {
+                            sampleRate
                         }
-                        if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                            channels = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        val newChannels = if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        } else {
+                            channels
                         }
-                        if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
-                            pcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        val newEncoding = if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        } else {
+                            pcmEncoding
                         }
+                        if (rawOutput.size() > 0 &&
+                            (newSampleRate != sampleRate || newChannels != channels || newEncoding != pcmEncoding)
+                        ) {
+                            throw IllegalArgumentException(
+                                "Mid-stream PCM format change not supported (${sampleRate}Hz/${channels}ch -> ${newSampleRate}Hz/${newChannels}ch)",
+                            )
+                        }
+                        sampleRate = newSampleRate
+                        channels = newChannels
+                        pcmEncoding = newEncoding
                     }
                     outputIndex >= 0 -> {
                         val outputBuffer = codec.getOutputBuffer(outputIndex)
                         if (outputBuffer != null && bufferInfo.size > 0) {
-                            require(rawOutput.size() + bufferInfo.size <= MAX_RAW_DECODED_BYTES) {
+                            val projectedRaw = rawOutput.size().toLong() + bufferInfo.size.toLong()
+                            require(projectedRaw <= MAX_RAW_DECODED_BYTES) {
                                 "Decoded audio exceeds $MAX_RAW_DECODED_BYTES bytes"
                             }
-                            outputBuffer.position(bufferInfo.offset)
+                            outputBuffer.clear()
                             outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                            outputBuffer.position(bufferInfo.offset)
                             val chunk = ByteArray(bufferInfo.size)
                             outputBuffer.get(chunk)
                             rawOutput.write(chunk)
@@ -131,6 +157,9 @@ internal object DebugAudioMediaDecoder {
                 }
             }
 
+            require(sampleRate > 0 && channels > 0) {
+                "Decoded audio missing sample rate or channel count"
+            }
             val rawBytes = rawOutput.toByteArray()
             return when (pcmEncoding) {
                 AudioFormat.ENCODING_PCM_16BIT ->

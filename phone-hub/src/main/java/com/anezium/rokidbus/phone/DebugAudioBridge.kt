@@ -7,6 +7,7 @@ package com.anezium.rokidbus.phone
  */
 internal interface DebugAudioHost {
     fun hasActiveAudioLease(): Boolean
+    fun hasActiveVirtualMicLease(): Boolean
     fun activeLeaseSummary(): String?
     fun injectPcmFrame(data: ByteArray, offset: Int, length: Int): Boolean
 }
@@ -69,6 +70,11 @@ internal object DebugAudioBridge {
     fun hasActiveAudioLease(): Boolean {
         if (!BuildConfig.DEBUG) return false
         return host?.hasActiveAudioLease() == true
+    }
+
+    fun hasActiveVirtualMicLease(): Boolean {
+        if (!BuildConfig.DEBUG) return false
+        return host?.hasActiveVirtualMicLease() == true
     }
 
     fun activeLeaseSummary(): String? {

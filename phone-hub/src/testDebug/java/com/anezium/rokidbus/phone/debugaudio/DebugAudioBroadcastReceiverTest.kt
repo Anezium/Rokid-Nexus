@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Intent
 import com.anezium.rokidbus.phone.DebugAudioBridge
 import com.anezium.rokidbus.phone.DebugAudioHost
-import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,10 +27,16 @@ class DebugAudioBroadcastReceiverTest {
     private val context = RuntimeEnvironment.getApplication()
     private val receivedFrames = CopyOnWriteArrayList<ByteArray>()
     private var leaseActive = false
+    private var virtualLeaseActive = false
 
     private val fakeHost = object : DebugAudioHost {
         override fun hasActiveAudioLease(): Boolean = leaseActive
-        override fun activeLeaseSummary(): String? = if (leaseActive) "internal:stt" else null
+        override fun hasActiveVirtualMicLease(): Boolean = leaseActive && virtualLeaseActive
+        override fun activeLeaseSummary(): String? = when {
+            !leaseActive -> null
+            virtualLeaseActive -> "virtual:internal:stt"
+            else -> "internal:stt"
+        }
         override fun injectPcmFrame(data: ByteArray, offset: Int, length: Int): Boolean {
             if (!leaseActive) return false
             receivedFrames += data.copyOfRange(offset, offset + length)
@@ -43,6 +48,7 @@ class DebugAudioBroadcastReceiverTest {
     fun setUp() {
         receivedFrames.clear()
         leaseActive = false
+        virtualLeaseActive = false
         DebugAudioBridge.attach(fakeHost)
         DebugAudioRuntime.injector.setVirtualMic(false)
         DebugAudioRuntime.injector.stop()
@@ -60,7 +66,6 @@ class DebugAudioBroadcastReceiverTest {
         val receiver = DebugAudioBroadcastReceiver()
         val statusIntent = Intent(DebugAudioBroadcastReceiver.ACTION)
             .putExtra(DebugAudioBroadcastReceiver.EXTRA_MODE, DebugAudioBroadcastReceiver.MODE_STATUS)
-        // Must not throw when dispatched as a non-ordered broadcast.
         receiver.onReceive(context, statusIntent)
 
         val (statusCode, json) = receiver.handle(context, statusIntent)
@@ -82,8 +87,9 @@ class DebugAudioBroadcastReceiverTest {
     }
 
     @Test
-    fun `rejects path traversal missing files and blank tts text`() {
+    fun `rejects path traversal outside drop dir invalid sample rate mistyped extras and blank tts text`() {
         val receiver = DebugAudioBroadcastReceiver()
+
         val traversal = Intent(DebugAudioBroadcastReceiver.ACTION)
             .putExtra(DebugAudioBroadcastReceiver.EXTRA_MODE, DebugAudioBroadcastReceiver.MODE_FILE)
             .putExtra(DebugAudioBroadcastReceiver.EXTRA_FILE, "../secret.wav")
@@ -91,25 +97,52 @@ class DebugAudioBroadcastReceiverTest {
         assertEquals(Activity.RESULT_CANCELED, traversalCode)
         assertFalse(traversalJson.getBoolean("ok"))
 
+        val outsideFile = File(context.filesDir, "private.wav").apply { writeBytes(minimal16kMonoWav(160)) }
+        try {
+            val outsideIntent = Intent(DebugAudioBroadcastReceiver.ACTION)
+                .putExtra(DebugAudioBroadcastReceiver.EXTRA_MODE, DebugAudioBroadcastReceiver.MODE_FILE)
+                .putExtra(DebugAudioBroadcastReceiver.EXTRA_PATH, outsideFile.absolutePath)
+            val (outsideCode, outsideJson) = receiver.handle(context, outsideIntent)
+            assertEquals(Activity.RESULT_CANCELED, outsideCode)
+            assertFalse(outsideJson.getBoolean("ok"))
+        } finally {
+            outsideFile.delete()
+        }
+
         val blankTts = Intent(DebugAudioBroadcastReceiver.ACTION)
             .putExtra(DebugAudioBroadcastReceiver.EXTRA_MODE, DebugAudioBroadcastReceiver.MODE_TTS)
             .putExtra(DebugAudioBroadcastReceiver.EXTRA_TEXT, "   ")
         val (blankCode, blankJson) = receiver.handle(context, blankTts)
         assertEquals(Activity.RESULT_CANCELED, blankCode)
         assertFalse(blankJson.getBoolean("ok"))
+
+        val mistypedExtra = Intent(DebugAudioBroadcastReceiver.ACTION)
+            .putExtra(DebugAudioBroadcastReceiver.EXTRA_MODE, DebugAudioBroadcastReceiver.MODE_TTS)
+            .putExtra(DebugAudioBroadcastReceiver.EXTRA_TEXT, "hello")
+            .putExtra(DebugAudioBroadcastReceiver.EXTRA_FRAME_MS, true)
+        val (mistypedCode, mistypedJson) = receiver.handle(context, mistypedExtra)
+        assertEquals(Activity.RESULT_CANCELED, mistypedCode)
+        assertFalse(mistypedJson.getBoolean("ok"))
     }
 
     @Test
-    fun `injects wav file from drop directory end to end into active lease`() {
+    fun `injects wav file including double-dot filename from drop directory and validates sample rate`() {
         leaseActive = true
         val dropDir = DebugAudioBroadcastReceiver.defaultDropDir(context).apply { mkdirs() }
-        val wavFile = File(dropDir, "unit-test.wav")
+        val wavFile = File(dropDir, "clip..1.wav")
         try {
             wavFile.writeBytes(minimal16kMonoWav(samples = 1_600)) // 100 ms = 3,200 bytes
 
             val receiver = DebugAudioBroadcastReceiver()
+            val badRate = Intent(DebugAudioBroadcastReceiver.ACTION)
+                .putExtra(DebugAudioBroadcastReceiver.EXTRA_FILE, "clip..1.wav")
+                .putExtra(DebugAudioBroadcastReceiver.EXTRA_SAMPLE_RATE, 999_999)
+            val (badCode, badJson) = receiver.handle(context, badRate)
+            assertEquals(Activity.RESULT_CANCELED, badCode)
+            assertFalse(badJson.getBoolean("ok"))
+
             val intent = Intent(DebugAudioBroadcastReceiver.ACTION)
-                .putExtra(DebugAudioBroadcastReceiver.EXTRA_FILE, "unit-test.wav")
+                .putExtra(DebugAudioBroadcastReceiver.EXTRA_FILE, "clip..1.wav")
                 .putExtra(DebugAudioBroadcastReceiver.EXTRA_LEAD_SILENCE_MS, 0L)
                 .putExtra(DebugAudioBroadcastReceiver.EXTRA_TRAIL_SILENCE_MS, 0L)
                 .putExtra(DebugAudioBroadcastReceiver.EXTRA_WAIT_FOR_LEASE, false)

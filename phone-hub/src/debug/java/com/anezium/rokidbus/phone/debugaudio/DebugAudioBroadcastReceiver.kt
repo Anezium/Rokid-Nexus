@@ -18,24 +18,8 @@ import java.util.Locale
  * (Assistant, Relay/Meta/LINE dictation, composer dictation) and raw `microphone` plugins
  * (including future continuous/live multimodal sessions).
  *
- * Examples:
- *
- *   # Speak via Android TTS (silent on speaker, injected as 16 kHz mono PCM16LE):
- *   adb shell am broadcast \
- *     -n com.anezium.rokidbus.phone/.debugaudio.DebugAudioBroadcastReceiver \
- *     -a com.anezium.rokidbus.phone.DEBUG_AUDIO \
- *     --es text "Bonjour, quelle heure est-il ?" --es lang "fr-FR"
- *
- *   # Inject an audio file (.wav, .pcm, .mp3, .m4a, .ogg, .flac):
- *   adb push sample.wav /sdcard/Android/data/com.anezium.rokidbus.phone/cache/debug-audio/sample.wav
- *   adb shell am broadcast \
- *     -n com.anezium.rokidbus.phone/.debugaudio.DebugAudioBroadcastReceiver \
- *     -a com.anezium.rokidbus.phone.DEBUG_AUDIO \
- *     --es file "sample.wav"
- *
- *   # Query status / stop / toggle virtual mic (for testing without glasses connected):
- *   adb shell am broadcast -n com.anezium.rokidbus.phone/.debugaudio.DebugAudioBroadcastReceiver \
- *     -a com.anezium.rokidbus.phone.DEBUG_AUDIO --es mode status
+ * File inputs must reside inside `externalCacheDir/debug-audio` or `cacheDir/debug-audio`
+ * (checked via canonical path containment).
  */
 class DebugAudioBroadcastReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -47,20 +31,22 @@ class DebugAudioBroadcastReceiver : BroadcastReceiver() {
     }
 
     internal fun handle(context: Context, intent: Intent): Pair<Int, JSONObject> {
-        val explicitMode = intent.getStringExtra(EXTRA_MODE)?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val text = intent.getStringExtra(EXTRA_TEXT)
-        val path = intent.getStringExtra(EXTRA_PATH)
-        val relativeFile = intent.getStringExtra(EXTRA_FILE)
-
-        val mode = explicitMode.ifEmpty {
-            when {
-                !text.isNullOrBlank() -> MODE_TTS
-                !path.isNullOrBlank() || !relativeFile.isNullOrBlank() -> MODE_FILE
-                else -> MODE_STATUS
-            }
-        }
-
+        var resolvedMode = MODE_STATUS
         val result = runCatching {
+            val explicitMode = intent.getStringExtra(EXTRA_MODE)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val text = intent.getStringExtra(EXTRA_TEXT)
+            val path = intent.getStringExtra(EXTRA_PATH)
+            val relativeFile = intent.getStringExtra(EXTRA_FILE)
+
+            val mode = explicitMode.ifEmpty {
+                when {
+                    !text.isNullOrBlank() -> MODE_TTS
+                    !path.isNullOrBlank() || !relativeFile.isNullOrBlank() -> MODE_FILE
+                    else -> MODE_STATUS
+                }
+            }
+            resolvedMode = mode
+
             when (mode) {
                 MODE_STATUS -> okResponse(mode, DebugAudioRuntime.injector.status().toJson())
                 MODE_STOP -> okResponse(mode, DebugAudioRuntime.injector.stop().toJson())
@@ -74,15 +60,15 @@ class DebugAudioBroadcastReceiver : BroadcastReceiver() {
 
         return result.fold(
             onSuccess = { json ->
-                Log.i(TAG, "DEBUG_AUDIO mode=$mode ok=true")
+                Log.i(TAG, "DEBUG_AUDIO mode=$resolvedMode ok=true")
                 Activity.RESULT_OK to json
             },
             onFailure = { err ->
                 val msg = err.message ?: err.javaClass.simpleName
-                Log.w(TAG, "DEBUG_AUDIO mode=$mode ok=false error=$msg")
+                Log.w(TAG, "DEBUG_AUDIO mode=$resolvedMode ok=false error=$msg")
                 val json = JSONObject()
                     .put("ok", false)
-                    .put("mode", mode)
+                    .put("mode", resolvedMode)
                     .put("error", msg)
                 Activity.RESULT_CANCELED to json
             },
@@ -113,14 +99,15 @@ class DebugAudioBroadcastReceiver : BroadcastReceiver() {
             pitch = pitch,
             options = options,
         )
+        val snapshot = DebugAudioRuntime.injector.status()
         return JSONObject()
             .put("ok", true)
             .put("mode", MODE_TTS)
             .put("jobId", jobId)
             .put("chars", trimmed.length)
             .put("lang", lang ?: Locale.getDefault().toLanguageTag())
-            .put("hubAttached", DebugAudioRuntime.injector.status().hubAttached)
-            .put("activeLease", DebugAudioRuntime.injector.status().activeLease ?: JSONObject.NULL)
+            .put("hubAttached", snapshot.hubAttached)
+            .put("activeLease", snapshot.activeLease ?: JSONObject.NULL)
     }
 
     private fun handleFile(
@@ -131,7 +118,7 @@ class DebugAudioBroadcastReceiver : BroadcastReceiver() {
     ): JSONObject {
         val resolved = resolveAudioFile(context, path, relativeFile)
         require(resolved.isFile && resolved.canRead()) {
-            "Audio file not found or unreadable: ${resolved.absolutePath}. " +
+            "Audio file not found or unreadable: ${resolved.name}. " +
                 "Push into ${defaultDropDir(context).absolutePath} and pass --es file <name>."
         }
         require(resolved.length() in 1L..DebugAudioPcmCodec.MAX_INPUT_FILE_BYTES) {
@@ -139,6 +126,12 @@ class DebugAudioBroadcastReceiver : BroadcastReceiver() {
         }
         val sampleRate = readIntExtra(intent, EXTRA_SAMPLE_RATE, DebugAudioPcmCodec.TARGET_SAMPLE_RATE)
         val channels = readIntExtra(intent, EXTRA_CHANNELS, DebugAudioPcmCodec.TARGET_CHANNELS)
+        require(sampleRate in DebugAudioPcmCodec.MIN_SAMPLE_RATE..DebugAudioPcmCodec.MAX_SAMPLE_RATE) {
+            "sample_rate must be in ${DebugAudioPcmCodec.MIN_SAMPLE_RATE}..${DebugAudioPcmCodec.MAX_SAMPLE_RATE}"
+        }
+        require(channels in 1..DebugAudioPcmCodec.MAX_CHANNELS) {
+            "channels must be in 1..${DebugAudioPcmCodec.MAX_CHANNELS}"
+        }
         val options = parseOptions(intent)
         val jobId = DebugAudioRuntime.injectFile(
             file = resolved,
@@ -146,14 +139,15 @@ class DebugAudioBroadcastReceiver : BroadcastReceiver() {
             channels = channels,
             options = options,
         )
+        val snapshot = DebugAudioRuntime.injector.status()
         return JSONObject()
             .put("ok", true)
             .put("mode", MODE_FILE)
             .put("jobId", jobId)
             .put("file", resolved.name)
             .put("bytes", resolved.length())
-            .put("hubAttached", DebugAudioRuntime.injector.status().hubAttached)
-            .put("activeLease", DebugAudioRuntime.injector.status().activeLease ?: JSONObject.NULL)
+            .put("hubAttached", snapshot.hubAttached)
+            .put("activeLease", snapshot.activeLease ?: JSONObject.NULL)
     }
 
     internal companion object {
@@ -186,27 +180,48 @@ class DebugAudioBroadcastReceiver : BroadcastReceiver() {
         internal fun defaultDropDir(context: Context): File =
             File(context.externalCacheDir ?: context.cacheDir, "debug-audio")
 
+        private fun allowedDropDirs(context: Context): List<File> =
+            listOfNotNull(
+                context.externalCacheDir?.let { File(it, "debug-audio").canonicalFile },
+                File(context.cacheDir, "debug-audio").canonicalFile,
+            ).distinctBy { it.path }
+
+        private fun isContainedInAny(canonicalTarget: File, roots: List<File>): Boolean {
+            val targetPath = canonicalTarget.path
+            return roots.any { root ->
+                val rootPath = root.path
+                val prefix = if (rootPath.endsWith(File.separator)) rootPath else rootPath + File.separator
+                targetPath.startsWith(prefix)
+            }
+        }
+
         internal fun resolveAudioFile(context: Context, path: String?, relativeFile: String?): File {
+            val roots = allowedDropDirs(context)
             val cleanRelative = relativeFile?.trim().orEmpty()
-            if (cleanRelative.isNotEmpty()) {
+            val candidate = if (cleanRelative.isNotEmpty()) {
                 require(
                     !cleanRelative.contains('/') &&
                         !cleanRelative.contains('\\') &&
                         cleanRelative != "." &&
-                        cleanRelative != ".." &&
-                        !cleanRelative.contains(".."),
-                ) { "Relative file name must not contain path separators or '..'" }
-                val external = context.externalCacheDir?.let { File(File(it, "debug-audio"), cleanRelative) }
-                if (external != null && external.isFile) return external
-                val internal = File(File(context.cacheDir, "debug-audio"), cleanRelative)
-                if (internal.isFile) return internal
-                return external ?: internal
+                        cleanRelative != "..",
+                ) { "Relative file name must not contain path separators" }
+                roots.map { File(it, cleanRelative) }.firstOrNull { it.exists() }
+                    ?: File(roots.first(), cleanRelative)
+            } else {
+                val cleanPath = path?.trim().orEmpty()
+                require(cleanPath.isNotEmpty()) { "Missing --es path or --es file for file mode" }
+                val raw = File(cleanPath)
+                if (raw.isAbsolute) {
+                    raw
+                } else {
+                    return resolveAudioFile(context, path = null, relativeFile = cleanPath)
+                }
             }
-            val cleanPath = path?.trim().orEmpty()
-            require(cleanPath.isNotEmpty()) { "Missing --es path or --es file for file mode" }
-            val candidate = File(cleanPath)
-            if (candidate.isAbsolute) return candidate
-            return resolveAudioFile(context, path = null, relativeFile = cleanPath)
+            val canonical = candidate.canonicalFile
+            require(isContainedInAny(canonical, roots)) {
+                "Audio file must reside inside debug-audio cache directory (${defaultDropDir(context).absolutePath})"
+            }
+            return canonical
         }
 
         internal fun parseOptions(intent: Intent): DebugAudioOptions = DebugAudioOptions(
@@ -235,7 +250,7 @@ class DebugAudioBroadcastReceiver : BroadcastReceiver() {
                 is Long -> v.toFloat()
                 is String -> v.trim().toFloatOrNull()
                     ?: throw IllegalArgumentException("Invalid float for $key: '$v'")
-                else -> default
+                else -> throw IllegalArgumentException("Invalid type for $key")
             }
         }
 
@@ -248,7 +263,7 @@ class DebugAudioBroadcastReceiver : BroadcastReceiver() {
                 is Int -> v.toLong()
                 is String -> v.trim().toLongOrNull()
                     ?: throw IllegalArgumentException("Invalid integer for $key: '$v'")
-                else -> default
+                else -> throw IllegalArgumentException("Invalid type for $key")
             }
         }
 
@@ -258,10 +273,15 @@ class DebugAudioBroadcastReceiver : BroadcastReceiver() {
             @Suppress("DEPRECATION")
             return when (val v = extras.get(key)) {
                 is Int -> v
-                is Long -> v.toInt()
+                is Long -> {
+                    require(v in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+                        "Integer out of range for $key: $v"
+                    }
+                    v.toInt()
+                }
                 is String -> v.trim().toIntOrNull()
                     ?: throw IllegalArgumentException("Invalid integer for $key: '$v'")
-                else -> default
+                else -> throw IllegalArgumentException("Invalid type for $key")
             }
         }
 
@@ -276,7 +296,7 @@ class DebugAudioBroadcastReceiver : BroadcastReceiver() {
                     "false", "0", "no", "off" -> false
                     else -> throw IllegalArgumentException("Invalid boolean for $key: '$v'")
                 }
-                else -> default
+                else -> throw IllegalArgumentException("Invalid type for $key")
             }
         }
     }

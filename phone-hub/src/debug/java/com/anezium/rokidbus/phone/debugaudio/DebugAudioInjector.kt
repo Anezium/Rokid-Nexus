@@ -49,6 +49,7 @@ internal data class DebugAudioOptions(
 
     companion object {
         const val DEFAULT_LEAD_SILENCE_MS = 200L
+        // Note: SpeechPatience.PATIENT uses pauseMs = 4_000 ms; pass --el trail_silence_ms 4500 when testing PATIENT.
         const val DEFAULT_TRAIL_SILENCE_MS = 3_000L
         const val DEFAULT_WAIT_TIMEOUT_MS = 15_000L
         const val MAX_WAIT_TIMEOUT_MS = 60_000L
@@ -59,6 +60,7 @@ internal data class DebugAudioStatus(
     val hubAttached: Boolean,
     val activeLease: String?,
     val virtualMic: Boolean,
+    val activeVirtualMicLease: Boolean,
     val suppressingHardwareMic: Boolean,
     val state: DebugAudioState,
     val jobId: Long,
@@ -72,6 +74,7 @@ internal data class DebugAudioStatus(
         .put("hubAttached", hubAttached)
         .put("activeLease", activeLease ?: JSONObject.NULL)
         .put("virtualMic", virtualMic)
+        .put("activeVirtualMicLease", activeVirtualMicLease)
         .put("suppressingHardwareMic", suppressingHardwareMic)
         .put("state", state.wireName)
         .put("jobId", jobId)
@@ -85,6 +88,7 @@ internal data class DebugAudioStatus(
 internal interface DebugAudioSink {
     fun isAttached(): Boolean
     fun hasActiveAudioLease(): Boolean
+    fun hasActiveVirtualMicLease(): Boolean
     fun activeLeaseSummary(): String?
     fun isSuppressingHardwareMic(): Boolean
     fun setSuppressingHardwareMic(enabled: Boolean)
@@ -124,7 +128,7 @@ internal class DebugAudioInjector(
             synchronized(leaseLock) {
                 leaseLock.notifyAll()
             }
-            if (active && sink.isVirtualMicEnabled()) {
+            if (active && sink.isVirtualMicEnabled() && sink.hasActiveVirtualMicLease()) {
                 ensureSilencePumpRunning()
             }
         }
@@ -137,29 +141,35 @@ internal class DebugAudioInjector(
     ): Long {
         val jobId = nextJobId.incrementAndGet()
         val cancelFlag = AtomicBoolean(false)
-        val prevCancel: AtomicBoolean?
         val prevThread: Thread?
+        val wakeVirtualPump: Boolean
         synchronized(stateLock) {
-            prevCancel = activeCancelFlag
+            activeCancelFlag?.set(true)
             prevThread = activeThread
             activeJobId = jobId
             activeCancelFlag = cancelFlag
+            activeThread = null
+            streamingActive = false
+            sink.setSuppressingHardwareMic(false)
             state = DebugAudioState.PREPARING
             lastSource = source
             framesSent = 0
             bytesSent = 0
             durationMs = 0L
             lastError = null
+            wakeVirtualPump = sink.isVirtualMicEnabled() && sink.hasActiveVirtualMicLease()
         }
-        prevCancel?.set(true)
         synchronized(leaseLock) { leaseLock.notifyAll() }
         prevThread?.interrupt()
+        if (wakeVirtualPump) {
+            ensureSilencePumpRunning()
+        }
 
         val worker = Thread({
             runJob(jobId, source, options, cancelFlag, producer)
         }, "NexusDebugAudio-$jobId").apply { isDaemon = true }
         synchronized(stateLock) {
-            if (activeJobId == jobId) {
+            if (activeJobId == jobId && activeCancelFlag === cancelFlag && !cancelFlag.get()) {
                 activeThread = worker
             } else {
                 return jobId
@@ -170,10 +180,10 @@ internal class DebugAudioInjector(
     }
 
     fun stop(): DebugAudioStatus {
-        val cancel: AtomicBoolean?
         val thread: Thread?
+        val wakeVirtualPump: Boolean
         synchronized(stateLock) {
-            cancel = activeCancelFlag
+            activeCancelFlag?.set(true)
             thread = activeThread
             activeCancelFlag = null
             activeThread = null
@@ -186,10 +196,13 @@ internal class DebugAudioInjector(
                 state = DebugAudioState.CANCELLED
                 lastError = null
             }
+            wakeVirtualPump = sink.isVirtualMicEnabled() && sink.hasActiveVirtualMicLease()
         }
-        cancel?.set(true)
         synchronized(leaseLock) { leaseLock.notifyAll() }
         thread?.interrupt()
+        if (wakeVirtualPump) {
+            ensureSilencePumpRunning()
+        }
         log("debug audio stopped")
         return status()
     }
@@ -197,7 +210,7 @@ internal class DebugAudioInjector(
     fun setVirtualMic(enabled: Boolean): DebugAudioStatus {
         sink.setVirtualMicEnabled(enabled)
         synchronized(leaseLock) { leaseLock.notifyAll() }
-        if (enabled && sink.hasActiveAudioLease()) {
+        if (enabled && sink.hasActiveVirtualMicLease()) {
             ensureSilencePumpRunning()
         }
         log("debug virtual mic enabled=$enabled activeLease=${sink.activeLeaseSummary()}")
@@ -209,6 +222,7 @@ internal class DebugAudioInjector(
             hubAttached = sink.isAttached(),
             activeLease = sink.activeLeaseSummary(),
             virtualMic = sink.isVirtualMicEnabled(),
+            activeVirtualMicLease = sink.hasActiveVirtualMicLease(),
             suppressingHardwareMic = sink.isSuppressingHardwareMic(),
             state = state,
             jobId = activeJobId,
@@ -270,6 +284,7 @@ internal class DebugAudioInjector(
             var offset = 0
             var sentFrames = 0
             var sentBytes = 0
+            var leaseClosedEarly = false
             var nextDeadlineMs = clockMs()
             while (offset < padded.size) {
                 if (isCancelled()) {
@@ -292,11 +307,22 @@ internal class DebugAudioInjector(
                 }
                 val chunkLen = minOf(frameBytes, padded.size - offset)
                 val injected = synchronized(frameWriteLock) {
-                    if (isCancelled()) false else sink.injectPcmFrame(padded, offset, chunkLen)
+                    if (isCancelled()) {
+                        null
+                    } else {
+                        sink.injectPcmFrame(padded, offset, chunkLen)
+                    }
+                }
+                if (injected == null) {
+                    markCancelledIfActive(jobId)
+                    return
                 }
                 if (!injected) {
                     val pastSpeech = sentBytes >= speechBytesEnd
                     log("job=$jobId lease closed during stream sentFrames=$sentFrames pastSpeech=$pastSpeech")
+                    if (!pastSpeech) {
+                        leaseClosedEarly = true
+                    }
                     break
                 }
                 sentFrames += 1
@@ -311,15 +337,32 @@ internal class DebugAudioInjector(
                 }
             }
 
-            synchronized(stateLock) {
-                if (activeJobId == jobId && !isCancelled()) {
-                    state = DebugAudioState.DONE
-                    framesSent = sentFrames
-                    bytesSent = sentBytes
-                    lastError = null
-                }
+            if (isCancelled()) {
+                markCancelledIfActive(jobId)
+                return
             }
-            log("job=$jobId done source=$source frames=$sentFrames bytes=$sentBytes durationMs=$totalDurationMs")
+
+            if (leaseClosedEarly) {
+                synchronized(stateLock) {
+                    if (activeJobId == jobId) {
+                        state = DebugAudioState.ERROR
+                        framesSent = sentFrames
+                        bytesSent = sentBytes
+                        lastError = "lease_closed_early"
+                    }
+                }
+                log("job=$jobId error source=$source reason=lease_closed_early frames=$sentFrames bytes=$sentBytes")
+            } else {
+                synchronized(stateLock) {
+                    if (activeJobId == jobId) {
+                        state = DebugAudioState.DONE
+                        framesSent = sentFrames
+                        bytesSent = sentBytes
+                        lastError = null
+                    }
+                }
+                log("job=$jobId done source=$source frames=$sentFrames bytes=$sentBytes durationMs=$totalDurationMs")
+            }
         } catch (t: Throwable) {
             if (isCancelled() || t is InterruptedException) {
                 markCancelledIfActive(jobId)
@@ -340,7 +383,7 @@ internal class DebugAudioInjector(
                     streamingActive = false
                     sink.setSuppressingHardwareMic(false)
                     activeThread = null
-                    wakeSilencePump = sink.isVirtualMicEnabled() && sink.hasActiveAudioLease()
+                    wakeSilencePump = sink.isVirtualMicEnabled() && sink.hasActiveVirtualMicLease()
                 }
             }
             if (wakeSilencePump) {
@@ -369,26 +412,37 @@ internal class DebugAudioInjector(
         }
         log("job=$jobId waiting up to ${options.waitTimeoutMs}ms for active audio lease")
         val deadlineMs = clockMs() + options.waitTimeoutMs
+        var outcome: String? = null
         synchronized(leaseLock) {
             while (!sink.hasActiveAudioLease()) {
                 if (isCancelled()) {
-                    markCancelledIfActive(jobId)
-                    return false
+                    outcome = "cancelled"
+                    break
                 }
                 val remainingMs = deadlineMs - clockMs()
                 if (remainingMs <= 0L) {
-                    failNoLease(jobId, "timed_out_waiting_for_audio_lease")
-                    return false
+                    outcome = "timeout"
+                    break
                 }
                 try {
                     leaseLock.wait(remainingMs.coerceAtMost(250L))
                 } catch (_: InterruptedException) {
-                    markCancelledIfActive(jobId)
-                    return false
+                    outcome = "cancelled"
+                    break
                 }
             }
         }
-        return true
+        return when (outcome) {
+            null -> true
+            "cancelled" -> {
+                markCancelledIfActive(jobId)
+                false
+            }
+            else -> {
+                failNoLease(jobId, "timed_out_waiting_for_audio_lease")
+                false
+            }
+        }
     }
 
     private fun failNoLease(jobId: Long, reason: String) {
@@ -413,49 +467,63 @@ internal class DebugAudioInjector(
 
     private fun ensureSilencePumpRunning() {
         synchronized(stateLock) {
-            if (silencePumpThread?.isAlive == true) return
-            silencePumpThread = Thread({
+            if (silencePumpThread != null) return
+            val thread = Thread({
                 runVirtualSilencePump()
             }, "NexusDebugVirtualMic").apply {
                 isDaemon = true
-                start()
             }
+            silencePumpThread = thread
+            thread.start()
         }
     }
 
     private fun runVirtualSilencePump() {
         val silenceFrame = ByteArray(DebugAudioPcmCodec.frameByteCount(DebugAudioPcmCodec.DEFAULT_FRAME_MS))
-        while (sink.isVirtualMicEnabled()) {
-            if (!sink.hasActiveAudioLease()) {
-                synchronized(leaseLock) {
-                    if (sink.isVirtualMicEnabled() && !sink.hasActiveAudioLease()) {
-                        runCatching { leaseLock.wait(250L) }
+        try {
+            while (true) {
+                while (sink.isVirtualMicEnabled()) {
+                    if (!sink.hasActiveVirtualMicLease()) {
+                        synchronized(leaseLock) {
+                            if (sink.isVirtualMicEnabled() && !sink.hasActiveVirtualMicLease()) {
+                                runCatching { leaseLock.wait(250L) }
+                            }
+                        }
+                        continue
+                    }
+                    val isStreaming = synchronized(stateLock) { streamingActive }
+                    if (isStreaming) {
+                        synchronized(leaseLock) {
+                            runCatching { leaseLock.wait(100L) }
+                        }
+                        continue
+                    }
+                    synchronized(frameWriteLock) {
+                        val stillIdle = synchronized(stateLock) { !streamingActive }
+                        if (stillIdle && sink.isVirtualMicEnabled() && sink.hasActiveVirtualMicLease()) {
+                            runCatching { sink.injectPcmFrame(silenceFrame, 0, silenceFrame.size) }
+                        }
+                    }
+                    try {
+                        sleepMs(DebugAudioPcmCodec.DEFAULT_FRAME_MS.toLong())
+                    } catch (_: InterruptedException) {
+                        break
                     }
                 }
-                continue
-            }
-            val isStreaming = synchronized(stateLock) { streamingActive }
-            if (isStreaming) {
-                synchronized(leaseLock) {
-                    runCatching { leaseLock.wait(100L) }
-                }
-                continue
-            }
-            synchronized(frameWriteLock) {
-                val stillIdle = synchronized(stateLock) { !streamingActive }
-                if (stillIdle && sink.isVirtualMicEnabled() && sink.hasActiveAudioLease()) {
-                    sink.injectPcmFrame(silenceFrame, 0, silenceFrame.size)
+                synchronized(stateLock) {
+                    if (!sink.isVirtualMicEnabled() || Thread.currentThread().isInterrupted) {
+                        if (silencePumpThread === Thread.currentThread()) {
+                            silencePumpThread = null
+                        }
+                        return
+                    }
                 }
             }
-            try {
-                sleepMs(DebugAudioPcmCodec.DEFAULT_FRAME_MS.toLong())
-            } catch (_: InterruptedException) {
-                break
-            }
-        }
-        synchronized(stateLock) {
-            if (silencePumpThread === Thread.currentThread()) {
-                silencePumpThread = null
+        } finally {
+            synchronized(stateLock) {
+                if (silencePumpThread === Thread.currentThread()) {
+                    silencePumpThread = null
+                }
             }
         }
     }
@@ -469,6 +537,7 @@ internal object DebugAudioRuntime {
     private val bridgeSink = object : DebugAudioSink {
         override fun isAttached(): Boolean = DebugAudioBridge.isAttached()
         override fun hasActiveAudioLease(): Boolean = DebugAudioBridge.hasActiveAudioLease()
+        override fun hasActiveVirtualMicLease(): Boolean = DebugAudioBridge.hasActiveVirtualMicLease()
         override fun activeLeaseSummary(): String? = DebugAudioBridge.activeLeaseSummary()
         override fun isSuppressingHardwareMic(): Boolean = DebugAudioBridge.isSuppressingHardwareMic()
         override fun setSuppressingHardwareMic(enabled: Boolean) = DebugAudioBridge.setSuppressingHardwareMic(enabled)
