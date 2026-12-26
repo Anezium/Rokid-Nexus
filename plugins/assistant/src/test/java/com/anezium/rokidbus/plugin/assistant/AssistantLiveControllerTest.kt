@@ -169,7 +169,8 @@ class AssistantLiveControllerTest {
             band = null
             return NexusSdkResult.SENT
         }
-        override fun publish(status: LiveStatus) = Unit
+        var publishes = 0
+        override fun publish(status: LiveStatus) { publishes++ }
         override fun ended(error: String?) {
             ended++
             lastError = error
@@ -378,6 +379,50 @@ class AssistantLiveControllerTest {
         assertEquals(listOf("When?", "Tomorrow."), s.history.threads().single().messages.map { it.text })
         s.live.stop()
         assertFalse(s.live.ask("After end"))
+    }
+
+    @Test fun mutedTypedTurnIgnoresLateSpeechAndCanUseTools() = runTest {
+        val s = start()
+        s.emit(LiveEvent.SpeechStarted)
+        s.emit(LiveEvent.InputItem("old"))
+        runCurrent()
+        assertFalse(s.live.ask("busy"))
+        s.emit(LiveEvent.Interrupted)
+        s.emit(LiveEvent.Transcript(true, "old", replace = true, itemId = "old"))
+        runCurrent()
+        assertTrue(s.live.ask("before mute"))
+        assertTrue(s.live.command("live-mute"))
+        s.emit(LiveEvent.InputItem("late"))
+        s.emit(LiveEvent.Transcript(true, "late"))
+        s.emit(LiveEvent.Transcript(false, "stale"))
+        runCurrent()
+        assertTrue(s.live.ask("where?"))
+        s.emit(LiveEvent.Transcript(true, "late again"))
+        s.emit(LiveEvent.Calls(listOf(AssistantToolCall("read", "sk_transit__stops", "{}"))))
+        runCurrent()
+        assertEquals(1, s.skills.invocations.size)
+        assertFalse(s.live.ask("busy"))
+        s.emit(LiveEvent.Transcript(false, "here"))
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        assertEquals(listOf("where?", "here"), s.history.threads().single().messages.map { it.text })
+        assertTrue(s.live.ask("next"))
+        s.emit(LiveEvent.ReplyFailed("Failed"))
+        runCurrent()
+        assertTrue(s.live.ask("retry"))
+        s.live.stop()
+    }
+
+    @Test fun geminiVoiceStartsAFreshMessageAfterTypedInput() = runTest {
+        val s = start()
+        assertTrue(s.live.ask("typed"))
+        s.emit(LiveEvent.Transcript(true, "spoken"))
+        s.emit(LiveEvent.Transcript(false, "reply"))
+        s.emit(LiveEvent.Done)
+        runCurrent()
+        assertEquals(listOf("typed", "spoken", "reply"), (s.live.page().body as PageBody.Conversation).messages.map { it.text })
+        assertEquals(listOf("spoken", "reply"), s.history.threads().single().messages.map { it.text })
+        s.live.stop()
     }
 
     @Test fun delayedTranscriptionIsMatchedByItemId() = runTest {
@@ -842,6 +887,23 @@ class AssistantLiveControllerTest {
         advanceTimeBy(6_000)
         assertEquals(1, s.captures)
         assertEquals(0, s.images)
+        s.live.stop()
+    }
+
+    @Test fun tenVisionTicksOnlyUpdateTheRootCard() = runTest {
+        val s = start()
+        s.capable = true
+        assertTrue(s.live.command("live-vision"))
+        val before = s.publishes
+        val body = s.live.page().body as PageBody.Conversation
+        assertTrue(body.caption!!.contains("Vision on"))
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals(before, s.publishes)
+        assertEquals(body, s.live.page().body)
+        assertTrue(s.cards.last().first.secondary!!.contains("CAM 0:50"))
+        s.live.command("live-vision-off")
+        assertTrue(s.publishes > before)
         s.live.stop()
     }
 

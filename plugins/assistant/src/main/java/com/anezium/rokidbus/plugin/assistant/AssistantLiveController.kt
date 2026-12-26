@@ -82,6 +82,7 @@ internal class AssistantLiveController(
     private var unworn: Long? = null
     private var user = ""
     private var typedInput = false
+    private var turnInFlight = false
     private var inputItem: String? = null
     // The item [user] holds only a partial transcription of.
     private var partialItem: String? = null
@@ -139,7 +140,7 @@ internal class AssistantLiveController(
             while (running) {
                 delay(1000)
                 vision.tick()
-                if (vision.streaming) render()
+                if (vision.streaming) render(publishPage = false)
                 updateCue()
                 if ((state == LiveState.MUTED || output.transientLoss) && now() >= nextKeepAlive) {
                     transport.mutedKeepAlive()
@@ -319,10 +320,11 @@ internal class AssistantLiveController(
         val question = text.trim()
         if (question.isEmpty() || question.length > 1000 || !connected || !acquired ||
             state !in setOf(LiveState.LISTENING, LiveState.MUTED) || unworn != null || endAfterReply != null ||
-            user.isNotEmpty() || answer.isNotEmpty() || inputItem != null || activeCalls.isNotEmpty() ||
+            turnInFlight || activeCalls.isNotEmpty() ||
             awaitingResults.isNotEmpty() || pendingChoice != null || setup?.valid?.invoke() != true
         ) return false
         beginInput()
+        turnInFlight = true
         user = question
         typedInput = true
         hud.add(true, question)
@@ -339,6 +341,7 @@ internal class AssistantLiveController(
         pendingChoice = null
         lastSpeech = now()
         beginInput()
+        turnInFlight = true
         user = selected.first
         partialItem = null
         band.choiceMade()
@@ -365,10 +368,11 @@ internal class AssistantLiveController(
             is LiveEvent.Fatal -> stop(event.message)
             LiveEvent.SessionEnding -> stop("Live session limit reached. Start Live again to continue.")
             is LiveEvent.ReplyFailed -> {
-                if (typedInput) interrupt()
+                interrupt()
                 if (!band.message(event.message)) render(event.message)
             }
-            LiveEvent.SpeechStarted -> {
+            LiveEvent.SpeechStarted -> if (state != LiveState.MUTED) {
+                turnInFlight = true
                 cancelGoodbye()
                 beginInput()
                 if (output.draining) {
@@ -391,6 +395,7 @@ internal class AssistantLiveController(
             }
             is LiveEvent.Audio -> if (state != LiveState.MUTED && unworn == null) {
                 if (endAfterReply != null) armGoodbye(30_000)
+                turnInFlight = true
                 receivingAudio = true
                 if (output.play(event.pcm)) {
                     if (endAfterReply != null) goodbyeAudioPlayed = true
@@ -398,7 +403,8 @@ internal class AssistantLiveController(
                     change(LiveState.SPEAKING)
                 }
             }
-            is LiveEvent.InputItem -> {
+            is LiveEvent.InputItem -> if (state != LiveState.MUTED) {
+                turnInFlight = true
                 beginInput()
                 inputItem = event.id
             }
@@ -416,14 +422,24 @@ internal class AssistantLiveController(
                         }
                         return
                     }
-                    if (event.itemId != null && inputItem != null && event.itemId != inputItem) return
-                    if (event.text.isNotBlank()) beginInput()
+                    // Realtime can finish transcribing an interrupted item. Gemini instead
+                    // starts the next voice input with an untagged transcription.
+                    if (state == LiveState.MUTED || event.itemId != null && event.itemId != inputItem) return
+                    if (event.text.isNotBlank()) {
+                        beginInput()
+                        if (typedInput) {
+                            typedInput = false
+                            user = ""
+                        }
+                    }
                     val heard = if (event.replace || event.itemId != null && event.itemId != partialItem) "" else user
                     partialItem = event.itemId.takeUnless { event.replace }
                     user = (heard + event.text).take(8192)
                     if (state != LiveState.MUTED) band.question(user)
                     if (event.replace && user.isNotBlank()) render(publishPage = false)
                 } else {
+                    if (state == LiveState.MUTED && !typedInput) return
+                    turnInFlight = true
                     answer = (if (event.replace) event.text else answer + event.text).take(NoticeSurfaceContract.MAX_BODY_CHARS)
                     if (state != LiveState.MUTED) band.answer(answer, complete = false)
                 }
@@ -449,10 +465,11 @@ internal class AssistantLiveController(
     private fun execute(calls: List<AssistantToolCall>) {
         val prepared = setup ?: return
         if (calls.map { it.callId }.distinct().size != calls.size || activeCalls.isNotEmpty() ||
-            state == LiveState.MUTED || unworn != null) {
+            !running || unworn != null || state == LiveState.MUTED && !typedInput) {
             transport.results(calls.map { it to liveJson("ok" to false, "code" to "unavailable") })
             return
         }
+        turnInFlight = true
         if (resetTools) {
             // Completed turns clear the action guard even if a tool call arrives before
             // inputTranscription; interrupted turns keep dispatched writes protected.
@@ -515,6 +532,7 @@ internal class AssistantLiveController(
     }
 
     private fun interrupt() {
+        turnInFlight = false
         cancelGoodbye()
         cancelReads(activeCalls.keys.toSet())
         toolRounds = 0
@@ -534,6 +552,7 @@ internal class AssistantLiveController(
     }
 
     private fun finishTurn() {
+        turnInFlight = false
         val text = answer.trim()
         if (text.isNotEmpty()) {
             val id = inputItem

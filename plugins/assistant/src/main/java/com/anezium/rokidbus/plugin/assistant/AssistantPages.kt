@@ -29,6 +29,11 @@ internal object AssistantPages {
     private const val MESSAGE_BUDGET_BYTES = 60_000
     private val clock = DateTimeFormatter.ofPattern("HH:mm")
     private val spaces = Regex("[\\s\\p{Cc}]+")
+    private val LiveStatus.pageCameraDetail get() = when {
+        cameraSeconds != null -> "Vision on"
+        capturingPhoto -> "Photo…"
+        else -> null
+    }
     private val goLive = NexusPageActionSpec("go-live", "Go Live")
 
     fun clip(text: String, limit: Int): String =
@@ -50,7 +55,7 @@ internal object AssistantPages {
         val rows = buildList {
             add(if (live == null) PageRow("live", "Go Live", if (configured) "talk hands-free" else "Add a key on the phone",
                 enabled = configured, target = PageTarget.Action(goLive.id))
-            else PageRow("live", "Live · ${live.state.title}", listOfNotNull(live.cameraDetail, live.route.title).joinToString(" · "),
+            else PageRow("live", "Live · ${live.state.title}", listOfNotNull(live.pageCameraDetail, live.route.title).joinToString(" · "),
                 target = PageTarget.Page(LIVE_PAGE)))
             add(PageRow("new", "New question", "dictate or type", target = PageTarget.Page(NEW)))
             if (threads == null) add(loading)
@@ -74,7 +79,10 @@ internal object AssistantPages {
         revision, "Conversations", PageBody.SelectableList(entries?.let { threadRows(it, 20) } ?: listOf(loading), "No conversations yet"), live = true,
     )
 
-    fun thread(revision: Long, id: String, thread: AssistantThread?, canGoLive: Boolean, interactive: Boolean): NexusPage.Content {
+    fun thread(
+        revision: Long, id: String, thread: AssistantThread?, canGoLive: Boolean, interactive: Boolean,
+        liveActive: Boolean = false, keepConversation: Boolean = true,
+    ): NexusPage.Content {
         val title = line(thread?.title.orEmpty(), 48).ifBlank { "New question" }
         // The hub reconciles its pending bubble against surviving ids when old turns roll off.
         val occurrences = mutableMapOf<String, Int>()
@@ -87,15 +95,21 @@ internal object AssistantPages {
             ConversationMessage("$key-$ordinal", role, clip(text, PageTemplateContract.MAX_MESSAGE_TEXT_CHARS))
         }
         val tools = if (canGoLive) listOf(ComposerTool("live", "Go Live", goLive.id, "play")) else emptyList()
-        if (!interactive) return document(revision, title, "Conversation", messages, emptyList())
-        return conversation(revision, title, id, messages, ConversationComposer(
+        val caption = when {
+            liveActive -> "Live is active · open Live from Assistant"
+            !keepConversation -> "Not saved · Keep conversation is off"
+            else -> null
+        }
+        if (!interactive) return document(revision, title, caption ?: "Conversation", messages, emptyList())
+        val composer = if (liveActive) null else ConversationComposer(
             "Assistant", "send", PageSurfaceContract.MAX_COMPOSE_TEXT_CHARS, true, tools = tools,
-        ))
+        )
+        return conversation(revision, title, id, messages, composer, caption)
     }
 
     fun live(revision: Long, session: String, status: LiveStatus?, messages: List<ConversationMessage>,
              interactive: Boolean, supportsTools: Boolean): NexusPage.Content {
-        val caption = status?.let { listOfNotNull(it.state.title, it.cameraDetail, it.route.title).joinToString(" · ") } ?: "Live ended"
+        val caption = status?.let { listOfNotNull(it.state.title, it.pageCameraDetail, it.route.title).joinToString(" · ") } ?: "Live ended"
         val controls = status?.actions().orEmpty()
         if (!interactive) return document(revision, "Assistant Live", caption, messages,
             controls.map { NexusPageActionSpec(it.id, it.label, confirm = false) })
