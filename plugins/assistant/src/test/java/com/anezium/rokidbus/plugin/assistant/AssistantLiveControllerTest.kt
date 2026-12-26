@@ -6,6 +6,7 @@ import com.anezium.rokidbus.client.plugin.NexusNoticeCloseReason
 import com.anezium.rokidbus.client.plugin.NexusNoticeUpdate
 import com.anezium.rokidbus.client.plugin.NexusPin
 import com.anezium.rokidbus.client.plugin.NexusSdkResult
+import com.anezium.rokidbus.client.plugin.NexusVisionStopReason
 import com.anezium.rokidbus.shared.LinkStateBits
 import com.anezium.rokidbus.shared.PageBody
 import com.anezium.rokidbus.shared.skills.SkillChoice
@@ -177,11 +178,12 @@ class AssistantLiveControllerTest {
         var capable = false
         var streamStops = 0
         var incoming: ((ByteArray) -> Unit)? = null
-        var terminal: ((Boolean) -> Unit)? = null
+        var terminal: ((NexusVisionStopReason?) -> Unit)? = null
         override fun supportsStream() = capable
-        override fun openStream(frame: (ByteArray) -> Unit, ended: (Boolean) -> Unit): LiveStream {
+        override fun openStream(frame: (ByteArray) -> Unit, state: (NexusVisionStopReason?) -> Unit): LiveStream {
             incoming = frame
-            terminal = ended
+            terminal = state
+            state(null)
             return LiveStream { streamStops++ }
         }
         var captures = 0
@@ -844,7 +846,7 @@ class AssistantLiveControllerTest {
         assertNull(s.cue)
         s.live.link(worn)
         assertTrue(s.live.command("live-vision"))
-        s.terminal!!(true)
+        s.terminal!!(NexusVisionStopReason.CAPTURE_FAILED)
         assertNull(s.cue)
         advanceTimeBy(10000)
         assertEquals(0, s.captures)

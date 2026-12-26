@@ -3,15 +3,19 @@ package com.anezium.rokidbus.plugin.assistant
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.anezium.rokidbus.client.plugin.NexusPin
+import com.anezium.rokidbus.client.plugin.NexusVisionStopReason
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 
@@ -27,13 +31,13 @@ internal class LiveVisionController(
     private val send: (ByteArray) -> Unit,
     private val changed: (Boolean) -> Unit,
     private val supported: () -> Boolean = { false },
-    private val open: ((ByteArray) -> Unit, (Boolean) -> Unit) -> LiveStream? = { _, _ -> null },
+    private val open: ((ByteArray) -> Unit, (NexusVisionStopReason?) -> Unit) -> LiveStream? = { _, _ -> null },
     private val now: () -> Long = { 0L },
     private val failed: () -> Unit = {},
 ) {
     private var camera: Job? = null
     private var stream: LiveStream? = null
-    private var token: Any? = null
+    private var token: CompletableDeferred<NexusVisionStopReason?>? = null
     private var deadline = 0L
     val streaming get() = token != null
     val capturing get() = camera != null || streaming
@@ -41,35 +45,59 @@ internal class LiveVisionController(
     val remainingSeconds: Long? get() =
         if (streaming) ((deadline - now()).coerceAtLeast(0) + 999) / 1000 else null
 
-    fun startStream(): Boolean {
+    fun startStream(): Boolean = beginStream(CompletableDeferred())
+
+    /** The HUD accepts submission immediately. A tool needs the glasses' actual result. */
+    suspend fun startStreamAndAwaitError(): String? {
+        if (streaming) return "already_watching"
+        if (!supported()) return "unsupported"
+        val startup = CompletableDeferred<NexusVisionStopReason?>()
+        if (!beginStream(startup) && !startup.isCompleted) return "camera_unavailable"
+        var confirmed = false
+        return try {
+            val reason = withTimeout(5_000) { startup.await() }
+            confirmed = reason == null && token === startup
+            if (confirmed) null else (reason ?: NexusVisionStopReason.STOPPED).name.lowercase()
+        } catch (_: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            "timeout"
+        } finally {
+            if (!confirmed && token === startup) stopStream()
+        }
+    }
+
+    private fun beginStream(generation: CompletableDeferred<NexusVisionStopReason?>): Boolean {
         if (capturing || !allowed() || !supported()) return false
         if (!pin(NexusPin("CAM", ttlMs = 61_000L))) {
             pin(null)
             return false
         }
-        val generation = Any()
         token = generation
         deadline = now() + 60_000
         val opened = runCatching {
             open({ bytes ->
-                if (token === generation) {
+                if (token === generation && generation.isCompleted) {
                     tick()
                     if (streaming && bytes.size in 1..LIVE_MAX_JPEG_BYTES) {
                         runCatching { send(bytes) }.onFailure { stopStream(); failed() }
                     }
                 }
-            }, { error ->
+            }, { reason ->
                 if (token === generation) {
-                    token = null
-                    stream = null
-                    finish()
-                    if (error) failed()
+                    if (reason != null) {
+                        token = null
+                        stream = null
+                        finish()
+                        if (reason != NexusVisionStopReason.STOPPED && reason != NexusVisionStopReason.EXPIRED) failed()
+                    }
+                    generation.complete(reason)
                 }
             })
         }.getOrNull()
         if (token !== generation) return false
         if (opened == null) {
-            stopStream()
+            token = null
+            finish()
             return false
         }
         stream = opened
@@ -82,7 +110,7 @@ internal class LiveVisionController(
     }
 
     fun stopStream() {
-        if (!streaming) return
+        val startup = token ?: return
         token = null
         val previous = stream
         stream = null
@@ -90,6 +118,7 @@ internal class LiveVisionController(
             previous?.stop()
         } finally {
             finish()
+            startup.complete(NexusVisionStopReason.STOPPED)
         }
     }
 

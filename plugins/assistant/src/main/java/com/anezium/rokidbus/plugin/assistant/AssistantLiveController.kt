@@ -7,6 +7,7 @@ import com.anezium.rokidbus.client.plugin.NexusNoticeUpdate
 import com.anezium.rokidbus.client.plugin.NexusPage
 import com.anezium.rokidbus.client.plugin.NexusPin
 import com.anezium.rokidbus.client.plugin.NexusSdkResult
+import com.anezium.rokidbus.client.plugin.NexusVisionStopReason
 import com.anezium.rokidbus.shared.ActivitySurfaceContract
 import com.anezium.rokidbus.shared.PinSurfaceContract
 import com.anezium.rokidbus.shared.LinkStateBits
@@ -46,7 +47,7 @@ internal interface LiveHost {
     fun ended(error: String?)
     fun cameraAllowed(): Boolean
     fun supportsStream(): Boolean = false
-    fun openStream(frame: (ByteArray) -> Unit, ended: (Boolean) -> Unit): LiveStream? = null
+    fun openStream(frame: (ByteArray) -> Unit, state: (NexusVisionStopReason?) -> Unit): LiveStream? = null
     suspend fun capture(): ByteArray?
     suspend fun prepare(vision: LiveVisionController, fullDuplex: Boolean): LiveSetup
 }

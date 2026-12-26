@@ -1,6 +1,7 @@
 package com.anezium.rokidbus.plugin.assistant
 
 import com.anezium.rokidbus.client.plugin.NexusPin
+import com.anezium.rokidbus.client.plugin.NexusVisionStopReason
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -14,6 +15,68 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LiveVisionControllerTest {
+    private class StreamRig {
+        lateinit var state: (NexusVisionStopReason?) -> Unit
+        lateinit var frame: (ByteArray) -> Unit
+        var sent = 0
+        var stops = 0
+        val camera = LiveVisionController({ true }, { true }, { error("unexpected capture") }, { sent++ }, {},
+            supported = { true }, open = { forward, callback ->
+                frame = forward
+                state = callback
+                LiveStream { stops++ }
+            })
+        val tools = LiveToolAdapter(AssistantToolRegistry(liveCameraTools(camera)), AssistantSkillMemory())
+        suspend fun call(name: String) = tools.execute(AssistantToolCall(name, name, "{}")) {}
+    }
+
+    @Test fun toolAwaitsConfirmationAndExplainsWhyPhotoIsUnavailable() = runTest {
+        val rig = StreamRig()
+        val result = async { rig.call("start_vision") }
+        runCurrent()
+        rig.frame(byteArrayOf(1))
+        assertEquals(0, rig.sent)
+        assertFalse(result.isCompleted)
+        rig.state(null)
+        assertTrue(result.await().getBoolean("ok"))
+        rig.frame(byteArrayOf(2))
+        assertEquals(1, rig.sent)
+        assertEquals("already_watching", rig.call(TAKE_PHOTO_TOOL_NAME).getString("code"))
+        rig.camera.stopStream()
+    }
+
+    @Test fun terminalStartupReasonReachesTheTool() = runTest {
+        for (reason in listOf(NexusVisionStopReason.BUSY, NexusVisionStopReason.PERMISSION_DENIED,
+                NexusVisionStopReason.UNSUPPORTED, NexusVisionStopReason.LINK_DOWN)) {
+            val rig = StreamRig()
+            val result = async { rig.call("start_vision") }
+            runCurrent()
+            rig.state(reason)
+            assertFalse(result.await().getBoolean("ok"))
+            assertEquals(reason.name.lowercase(), result.await().getString("code"))
+            assertFalse(rig.camera.capturing)
+        }
+    }
+
+    @Test fun timeoutAndCancellationStopOnlyThePendingRequest() = runTest {
+        val rig = StreamRig()
+        val result = async { rig.call("start_vision") }
+        advanceTimeBy(4999)
+        assertFalse(result.isCompleted)
+        assertEquals("timeout", result.await().getString("code"))
+        assertEquals(5000, testScheduler.currentTime)
+        assertEquals(1, rig.stops)
+        assertFalse(rig.camera.capturing)
+        val late = rig.state
+        val next = async { rig.camera.startStreamAndAwaitError() }
+        runCurrent()
+        late(null)
+        assertFalse(next.isCompleted)
+        next.cancelAndJoin()
+        assertEquals(2, rig.stops)
+        assertFalse(rig.camera.capturing)
+    }
+
     private class Rig(var allowed: Boolean = true, val shot: suspend () -> ByteArray?) {
         var pin: NexusPin? = null
         var captures = 0

@@ -611,22 +611,28 @@ class AssistantPluginService : NexusPluginService() {
 
         override fun supportsStream() = nexusClient?.supportsVisionStream() == true
 
-        override fun openStream(frame: (ByteArray) -> Unit, ended: (Boolean) -> Unit): LiveStream? {
+        override fun openStream(frame: (ByteArray) -> Unit, state: (NexusVisionStopReason?) -> Unit): LiveStream? {
             val client = nexusClient ?: return null
             val forward = frame
             val stream = client.nexusVisionStreamSession(object : NexusVisionStreamCallbacks {
+                override fun onStarted() {
+                    serviceScope.launch { if (live === controller) state(null) }
+                }
+
                 override fun onFrame(frame: VisionStreamContract.Frame, jpeg: ByteArray) {
                     serviceScope.launch { if (live === controller) forward(jpeg) }
                 }
 
                 override fun onStopped(reason: NexusVisionStopReason) {
-                    serviceScope.launch {
-                        if (live === controller) ended(reason != NexusVisionStopReason.STOPPED &&
-                            reason != NexusVisionStopReason.EXPIRED)
-                    }
+                    serviceScope.launch { if (live === controller) state(reason) }
                 }
             })
-            if (stream.start() != NexusSdkResult.SENT) return null
+            when (stream.start()) {
+                NexusSdkResult.SENT -> Unit
+                NexusSdkResult.SURFACE_BUSY -> state(NexusVisionStopReason.BUSY)
+                NexusSdkResult.CAPABILITY_NOT_AVAILABLE -> state(NexusVisionStopReason.UNSUPPORTED)
+                else -> return null
+            }
             return LiveStream { stream.stop() }
         }
 

@@ -253,14 +253,20 @@ internal class VoiceSessionTool(
 }
 
 internal fun liveCameraTools(vision: LiveVisionController): List<AssistantToolDefinition> = buildList {
-    add(LiveCameraTool(TAKE_PHOTO_TOOL_NAME, TAKE_PHOTO_TOOL_DESCRIPTION) { vision.photo() })
+    add(LiveCameraTool(TAKE_PHOTO_TOOL_NAME, TAKE_PHOTO_TOOL_DESCRIPTION) {
+        when {
+            vision.streaming -> "already_watching"
+            vision.photo() -> null
+            else -> "camera_unavailable"
+        }
+    })
     if (vision.supportsStream) {
         add(LiveCameraTool("start_vision", "Watch continuously for one minute only on explicit request.") {
-            vision.startStream()
+            vision.startStreamAndAwaitError()
         })
         add(LiveCameraTool("stop_vision", "Stop watching immediately on request.") {
             vision.stopStream()
-            true
+            null
         })
     }
 }
@@ -268,7 +274,7 @@ internal fun liveCameraTools(vision: LiveVisionController): List<AssistantToolDe
 private class LiveCameraTool(
     override val name: String,
     override val description: String,
-    private val run: suspend () -> Boolean,
+    private val error: suspend () -> String?,
 ) : AssistantToolDefinition {
     override val parametersSchema = TAKE_PHOTO_PARAMETERS_SCHEMA
     override val sideEffecting = true
@@ -279,5 +285,6 @@ private class LiveCameraTool(
         return if (args.length() == 0) AssistantToolValidation.Valid(args) else AssistantToolValidation.Invalid()
     }
     override suspend fun execute(call: AssistantToolCall, arguments: JSONObject): AssistantToolResult =
-        if (run()) AssistantToolResult.Json("""{"ok":true}""") else AssistantToolResult.Error("camera_unavailable")
+        error()?.let { AssistantToolResult.Error(it, """{"dispatch":"none"}""") }
+            ?: AssistantToolResult.Json("""{"ok":true}""")
 }
