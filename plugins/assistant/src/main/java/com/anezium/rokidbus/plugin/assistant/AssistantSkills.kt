@@ -268,7 +268,7 @@ internal class AssistantSkillMemory(
     fun record(entry: SkillCatalogEntry, result: SkillResultEnvelope) = synchronized(lock) {
         val now = clock()
         when (result.status) {
-            SkillStatus.COMPLETED -> {
+            SkillStatus.COMPLETED, SkillStatus.ACCEPTED -> {
                 val focus = result.data?.optJSONObject("focus")
                 val kind = focus?.optString("kind")?.takeIf(String::isNotBlank)
                 if (focus != null && kind != null) {

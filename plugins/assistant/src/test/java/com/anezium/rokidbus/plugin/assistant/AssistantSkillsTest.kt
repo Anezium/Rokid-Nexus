@@ -232,6 +232,36 @@ class AssistantSkillsTest {
     }
 
     @Test
+    fun `accepted voice selection clears only matching choices and remembers supplied focus`() = runTest {
+        memory.beginTurn("thread-1")
+        val entry = skillEntry("choose")
+        transport.handler = {
+            skillResult(it, SkillStatus.NEEDS_INPUT, data = null, input = SkillInputRequest(
+                "ambiguous", "Which one?", listOf(
+                    SkillChoice("North", null, "r_NORTHNORTHNORTHNORTHNO"),
+                    SkillChoice("South", null, "r_SOUTHSOUTHSOUTHSOUTHSO"),
+                ),
+            ))
+        }
+        tool(entry).execute(AssistantToolCall("c1", "x", "{}"), JSONObject())
+        val chips = memory.hudChoices()!!
+        transport.handler = {
+            val accepted = skillResult(it, SkillStatus.ACCEPTED, data = null)
+            memory.record(entry.copy(providerName = "Other"), accepted)
+            assertEquals(chips, memory.hudChoices())
+            accepted
+        }
+        tool(entry).execute(AssistantToolCall("c2", "x", "{}"), JSONObject())
+        assertNull(memory.hudChoices())
+        assertNull(memory.promptContext())
+        transport.handler = {
+            skillResult(it, SkillStatus.ACCEPTED, JSONObject().put("focus", JSONObject().put("kind", "stop_focus")))
+        }
+        tool(entry).execute(AssistantToolCall("c3", "x", "{}"), JSONObject())
+        assertTrue(memory.promptContext()!!.contains("stop_focus"))
+    }
+
+    @Test
     fun `only the chips of the waiting choice can select, once`() = runTest {
         transport.handler = {
             skillResult(
