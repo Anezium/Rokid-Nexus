@@ -55,8 +55,9 @@ internal class NavRoute(
     val durationSeconds: Int,
     val steps: List<RouteStep>,
     val streets: List<RouteStreet> = emptyList(),
+    origin: GeoPoint? = null,
 ) {
-    val line = RouteLine(points)
+    val line = RouteLine(points, origin ?: points.first())
     val lengthMeters: Double get() = line.lengthMeters
 
     init {
@@ -83,9 +84,12 @@ internal object TransitousRouteParser {
             val legs = it.optJSONArray("legs")
             legs != null && legs.length() == 1 && legs.optJSONObject(0)?.optString("mode") == "WALK"
         } ?: error("No walking route returned")
-        val leg = itinerary.getJSONArray("legs").getJSONObject(0)
+        return walk(itinerary.getJSONArray("legs").getJSONObject(0), destination)
+    }
+
+    fun walk(leg: JSONObject, destination: NavDestination, origin: GeoPoint? = null): NavRoute {
         val points = decodeGeometry(leg.getJSONObject("legGeometry"))
-        val line = RouteLine(points)
+        val line = RouteLine(points, origin ?: points.first())
         require(line.lengthMeters in 1.0..100_000.0) { "Walking route is outside the supported range" }
         require(line.distance(points.last(), destination.point) <= 150.0) { "Route does not reach the selected place" }
         val rawSteps = leg.optJSONArray("steps")
@@ -108,7 +112,7 @@ internal object TransitousRouteParser {
             }
             add(RouteStep(line.lengthMeters, "ARRIVE", destination.name.take(MAX_STREET_CHARS)))
         }
-        return NavRoute(destination, points, leg.getInt("duration"), steps, streets)
+        return NavRoute(destination, points, leg.getInt("duration"), steps, streets, origin)
     }
 
     private fun decodeGeometry(json: JSONObject): List<GeoPoint> =
@@ -162,8 +166,7 @@ internal data class MapMeters(val x: Double, val y: Double)
  * A polyline in a local metric projection around its first point, with longitude wrapping, shared
  * by guidance and the map. Accurate at walking and city scale, which is all it is used for.
  */
-internal class RouteLine(val points: List<GeoPoint>) {
-    private val origin = points.first()
+internal class RouteLine(val points: List<GeoPoint>, private val origin: GeoPoint = points.first()) {
     private val lonScale = cos(Math.toRadians(origin.lat)) * METERS_PER_DEGREE
     val meters: List<MapMeters> = points.map(::toMeters)
     val cumulative = DoubleArray(points.size)

@@ -14,8 +14,8 @@ internal class NavRenderedFrames(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private data class Cover(val keys: List<TileKey>, val publishedAtMs: Long)
-    private data class Identity(val route: NavRoute, val quality: RouteQuality, val step: Int)
-    private fun identity(snapshot: NavRouteSnapshot) = Identity(snapshot.route, snapshot.quality, snapshot.stepIndex)
+    private data class Identity(val route: NavRoute, val quality: RouteQuality, val step: Int, val riding: Boolean, val stopsLeft: Int?)
+    private fun identity(snapshot: NavRouteSnapshot) = Identity(snapshot.route, snapshot.quality, snapshot.stepIndex, snapshot.riding, snapshot.stopsLeft)
     private data class Publication(
         val revision: Long, val atMs: Long, val identity: Identity,
         var windowMs: Long = RenderedMapContract.LEASE_MS, var acknowledged: Boolean = false,

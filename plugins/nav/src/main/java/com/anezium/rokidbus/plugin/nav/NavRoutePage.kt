@@ -67,7 +67,7 @@ internal object NavRoutePage {
             return PageBody.Route(
                 position = RoutePositionQuality.NONE,
                 facts = listOfNotNull(
-                    PageFact("status", "Walking route", fit(state.journeyMessage ?: RouteQuality.WAITING.message, MAX_VALUE)),
+                    PageFact("status", state.guidance?.sourceLabel ?: "Navigation journey", fit(state.journeyMessage ?: RouteQuality.WAITING.message, MAX_VALUE)),
                     destination?.let { PageFact("destination", "To", fit(it, MAX_VALUE)) },
                 ),
             )
@@ -76,7 +76,23 @@ internal object NavRoutePage {
         val toDestination = step.direction == "ARRIVE"
         val street = (if (toDestination) destination else step.street.ifBlank { step.instruction })?.let { fit(it, PageTemplateContract.MAX_STREET_CHARS) }
         val destinationStreet = destination?.let { fit(it, PageTemplateContract.MAX_STREET_CHARS) }
+        val ride = snapshot.ride
         val maneuver = when {
+            ride != null && snapshot.quality == RouteQuality.TRACKING -> {
+                val guide = snapshot.guidance()
+                val action = when {
+                    !snapshot.riding -> "Board"
+                    guide.imminent -> "Alight"
+                    else -> guide.measure ?: guide.primary
+                }
+                RouteManeuver(
+                    ride.glyph, fit("$action · ${guide.badge}", MAX_DISTANCE),
+                    street = fit(requireNotNull(guide.street), PageTemplateContract.MAX_STREET_CHARS),
+                    eta = if (snapshot.riding) ride.arrival else ride.departure,
+                )
+            }
+            ride != null && snapshot.quality != RouteQuality.ARRIVED ->
+                RouteManeuver(NavText.ROUTE_GLYPH, snapshot.guidance().primary, street = destinationStreet)
             snapshot.quality == RouteQuality.ARRIVED -> RouteManeuver("arrive", fit(text.arrived, MAX_DISTANCE), street = destinationStreet)
             snapshot.quality == RouteQuality.OFF_ROUTE -> RouteManeuver(NavText.ROUTE_GLYPH, "Off route", street = destinationStreet)
             // Before any trusted fix there is no progress to measure a distance from, only what is wrong.
@@ -103,7 +119,23 @@ internal object NavRoutePage {
         return PageBody.Route(
             position = position,
             maneuver = maneuver,
-            facts = listOfNotNull(
+            ribbon = if (snapshot.riding && snapshot.quality == RouteQuality.TRACKING) ride?.let { plannedRibbon(it, snapshot) } else null,
+            facts = snapshot.itinerary?.let { plan ->
+                val line = ride ?: snapshot.nextRide
+                val context = if (line == null) "Walk to ${plan.destination.name}" else
+                    "${line.line}${line.direction} · ${line.departure} · ${line.from.label}"
+                val alight = line?.let { "Alight at ${it.to.label} · ${it.arrival}" } ?: distanceLabel(snapshot.remainingMeters)
+                val remaining = snapshot.guidance().measure?.takeIf { snapshot.riding }?.let { "$it · " }.orEmpty()
+                val arrival = plan.end?.let { " · plan ${it.localTime()}" }.orEmpty()
+                listOf(
+                    PageFact("line", "Leg ${snapshot.legIndex + 1}/${plan.legs.size}", fit(context, MAX_VALUE)),
+                    PageFact("remaining", if (ride == null && line != null) "Next ride" else "This leg", fit(remaining + alight, MAX_VALUE)),
+                    PageFact("destination", "To", fit("${plan.destination.name}$arrival", MAX_VALUE)),
+                    PageFact("gps", "GPS", snapshot.quality.message),
+                    PageFact("data", "Route data", ROUTE_DATA),
+                    PageFact("streets", "Street map", streets),
+                )
+            } ?: listOfNotNull(
                 PageFact("remaining", "Remaining", distanceLabel(snapshot.remainingMeters)),
                 PageFact("gps", "GPS", snapshot.quality.message),
                 destination?.let { PageFact("destination", "To", fit(it, MAX_VALUE)) },
@@ -114,6 +146,25 @@ internal object NavRoutePage {
             follow = follow,
             overview = overview,
             fixAgeS = snapshot.fixAgeS.takeIf { position == RoutePositionQuality.STALE },
+        )
+    }
+
+    private fun plannedRibbon(ride: NavRide, snapshot: NavRouteSnapshot): RouteRibbon? {
+        val intermediate = ride.intermediate ?: return null
+        val stops = listOf(ride.from) + intermediate + ride.to
+        val at = stops.lastIndex - requireNotNull(snapshot.stopsLeft)
+        val first = (stops.size - PageTemplateContract.MAX_RIBBON_STOPS).coerceAtLeast(0)
+        return RouteRibbon(
+            line = fit(ride.line, PageTemplateContract.MAX_LINE_CHARS),
+            stops = (first..stops.lastIndex).map { index ->
+                val state = when {
+                    index == stops.lastIndex -> RouteStopState.ALIGHT
+                    index <= at -> RouteStopState.PASSED
+                    else -> RouteStopState.UPCOMING
+                }
+                RouteRibbonStop(fit(stops[index].place.name, PageTemplateContract.MAX_STOP_NAME_CHARS), state)
+            },
+            note = if (first > 0) "Final ${stops.size - first} stops · GPS estimate" else "Stop progress estimated from GPS",
         )
     }
 
@@ -131,7 +182,7 @@ internal object NavRoutePage {
             guidance.measure?.let { PageFact("measure", "Also", fit(it, MAX_VALUE)) },
             guidance.badge?.let { PageFact("line", "Line", fit(it, MAX_VALUE)) },
             guidance.detail.joinToString(" · ").takeIf(String::isNotBlank)?.let { PageFact("detail", "Detail", fit(it, MAX_VALUE)) },
-            PageFact("source", "Source", guidance.source.label),
+            PageFact("source", "Source", guidance.sourceLabel),
             updatedAt?.let { PageFact("updated", "Received", it) },
         ).take(PageTemplateContract.MAX_ROUTE_FACTS)
         return PageBody.Route(

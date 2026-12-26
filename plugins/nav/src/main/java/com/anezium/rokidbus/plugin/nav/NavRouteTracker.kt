@@ -1,5 +1,6 @@
 package com.anezium.rokidbus.plugin.nav
 
+import com.anezium.rokidbus.shared.ActivitySurfaceContract
 import com.anezium.rokidbus.shared.RoutePositionQuality
 import java.util.Locale
 import kotlin.math.ceil
@@ -43,7 +44,16 @@ internal data class NavRouteSnapshot(
     val atMs: Long = 0L,
     /** The street tiles loaded for this journey's views; none until the map asks for them. */
     val basemap: NavBasemapTiles = NavBasemapTiles.NONE,
+    val itinerary: NavItinerary? = null,
+    val legIndex: Int = 0,
+    val riding: Boolean = false,
 ) {
+    val ride get() = itinerary?.legs?.get(legIndex)?.ride
+    val nextRide get() = itinerary?.legs?.getOrNull(legIndex + 1)?.ride
+    val stopsLeft get() = ride?.let { leg ->
+        leg.intermediate?.let { 1 + leg.stopMeters.count { it > progressMeters + 10 } }
+    }
+
     val remainingMeters: Double get() = (route.lengthMeters - progressMeters).coerceAtLeast(0.0)
 
     val stepIndex: Int
@@ -74,13 +84,14 @@ internal data class NavRouteSnapshot(
         get() = ceil(route.durationSeconds * remainingMeters / route.lengthMeters / 60.0).toInt().coerceAtLeast(1)
 
     fun guidance(): NavGuidance {
+        if (ride != null && quality == RouteQuality.TRACKING) return rideGuidance(requireNotNull(ride))
         val moving = quality == RouteQuality.TRACKING
         val arrived = quality == RouteQuality.ARRIVED
         val instruction = if (nextStep.direction == "ARRIVE") "Follow the route to ${route.destination.name}" else nextStep.instruction
         val stepDistance = distanceLabel(stepDistanceMeters)
         val secondary = if (moving) nextStep.street.ifBlank { nextStep.instruction } else route.destination.name.substringBefore(", ")
         val detail = if (moving) listOf(instruction).filter { it != secondary } else listOf(quality.message)
-        return NavGuidance(
+        val walk = NavGuidance(
             source = NavSource.NEXUS,
             glyph = if (arrived) "arrive" else if (moving && nextStep.direction != "ARRIVE") nextStep.glyph else NavText.ROUTE_GLYPH,
             primary = if (arrived) {
@@ -108,6 +119,55 @@ internal data class NavRouteSnapshot(
             arrived = arrived,
             instruction = if (moving) instruction else quality.message,
         )
+        if (itinerary == null) return walk
+        val context = nextRide?.takeIf { moving }?.let { "${it.line} · ${it.departure} · ${it.from.place.name}" }
+        val lines = detail + listOfNotNull(context)
+        return walk.copy(
+            stepKey = "leg$legIndex|${walk.stepKey}",
+            badge = (ride ?: nextRide)?.line?.let { NavText.fit(it, 5) },
+            detail = lines.map { NavText.fit(it, 32) },
+            wholeDetail = lines,
+            instruction = listOfNotNull(walk.instruction, context).joinToString(" · "),
+            sourceLabel = "Transit journey",
+        )
+    }
+
+    private fun rideGuidance(leg: NavRide): NavGuidance {
+        val left = stopsLeft
+        val near = riding && (left == 1 || remainingMeters <= 150)
+        val stop = if (riding) leg.to.label else leg.from.label
+        val time = if (riding) leg.arrival else leg.departure
+        val action = if (riding) "Alight at $stop" else "Board ${leg.line}${leg.direction} at $stop"
+        val lines = listOfNotNull(time, leg.headsign?.let { "Toward $it" })
+        val track = if (riding && left != null) {
+            val count = minOf(leg.stopMeters.size + 2, ActivitySurfaceContract.MAX_TRACK_COUNT)
+            if (left < count) NavTrack(count, count - 1 - left, count - 1, NavText.fit(leg.to.place.name, 20)) else null
+        } else null
+        return NavGuidance(
+            source = NavSource.NEXUS,
+            sourceLabel = "Transit journey",
+            glyph = leg.glyph,
+            primary = when {
+                !riding -> "Board"
+                near -> "Alight soon"
+                else -> "Ride"
+            },
+            secondary = NavText.fit(stop, 28),
+            street = stop,
+            badge = NavText.fit(leg.line, 5),
+            eta = if (riding) (if (leg.realTime) "~" else "S ") + leg.end.localTime() else null,
+            detail = lines.map { NavText.fit(it, 32) },
+            wholeDetail = lines,
+            measure = if (!riding) null else when (left) {
+                null -> distanceLabel(remainingMeters)
+                1 -> "1 stop"
+                else -> "$left stops".takeIf { it.length <= 8 } ?: "$left st"
+            },
+            track = track,
+            stepKey = "leg$legIndex|${if (riding) "ride" else "board"}",
+            imminent = near,
+            instruction = "$action · $time",
+        )
     }
 }
 
@@ -116,8 +176,11 @@ internal data class NavRouteSnapshot(
  * moves forward. A fix that is too old or too vague changes the quality, never the progress or
  * the last trusted position.
  */
-internal class NavRouteTracker(private val route: NavRoute) {
-    var snapshot = NavRouteSnapshot(route)
+internal class NavRouteTracker(private val plan: NavItinerary) {
+    constructor(route: NavRoute) : this(NavItinerary.walk(route))
+
+    private val itinerary = plan.takeIf { it.rides.isNotEmpty() || it.legs.size > 1 }
+    var snapshot = NavRouteSnapshot(plan.legs.first().route, itinerary = itinerary)
         private set
     private var acceptedAtMs: Long? = null
     private var arrivalFixes = 0
@@ -148,14 +211,26 @@ internal class NavRouteTracker(private val route: NavRoute) {
             return snapshot
         }
         fix!!
-        val maximum = acceptedAtMs?.let { last ->
+        // Tile arrivals and timer ticks can republish a fix, but cannot move it onto a new leg.
+        if (itinerary != null && snapshot.positionAtMs == fix.elapsedMs) {
+            snapshot = snapshot.copy(atMs = nowMs)
+            return snapshot
+        }
+        val route = snapshot.route
+        val ride = snapshot.ride
+        val maximum = if (ride != null) {
+            // A tunnel can hide several stops. Only a fresh fix on this leg can recover them.
+            acceptedAtMs?.let { snapshot.progressMeters + 60 + (fix.elapsedMs - it).coerceAtLeast(0) * 0.09 } ?: 300.0
+        } else acceptedAtMs?.let { last ->
             snapshot.progressMeters + 50.0 + ((fix.elapsedMs - last).coerceAtLeast(0L) / 1000.0 * 3.0).coerceAtMost(250.0)
         } ?: 300.0
         val projected = route.line.project(fix.point, (snapshot.progressMeters - 25.0).coerceAtLeast(0.0), maximum)
         val progress = projected.alongMeters.coerceAtLeast(snapshot.progressMeters)
+        val final = snapshot.legIndex == plan.legs.lastIndex
+        val radius = if (ride != null || !final) 30.0 else ARRIVAL_RADIUS_METERS
+        val target = if (final) plan.destination else route.destination
         val atDestination = route.lengthMeters - progress <= 35.0 &&
-            route.line.distance(fix.point, route.destination.point) <= ARRIVAL_RADIUS_METERS &&
-            fix.accuracyMeters <= ARRIVAL_RADIUS_METERS
+            route.line.distance(fix.point, target.point) <= radius && fix.accuracyMeters <= radius
         offRoute = !atDestination && projected.distanceMeters > if (offRoute) ON_ROUTE_METERS else OFF_ROUTE_METERS
         if (offRoute) {
             arrivalFixes = 0
@@ -171,10 +246,22 @@ internal class NavRouteTracker(private val route: NavRoute) {
             return snapshot
         }
         if (fix.elapsedMs != acceptedAtMs) arrivalFixes = if (atDestination) arrivalFixes + 1 else 0
+        if (!final && arrivalFixes > 0) {
+            val next = snapshot.legIndex + 1
+            arrivalFixes = 0
+            acceptedAtMs = fix.elapsedMs
+            snapshot = NavRouteSnapshot(
+                plan.legs[next].route, itinerary = itinerary, legIndex = next,
+                position = fix.point, positionAtMs = fix.elapsedMs, quality = RouteQuality.TRACKING, atMs = nowMs,
+            )
+            return snapshot
+        }
         acceptedAtMs = fix.elapsedMs
         snapshot = snapshot.copy(
+            riding = ride != null && (snapshot.riding || progress >= minOf(55.0, route.lengthMeters * 0.5) &&
+                route.line.distance(fix.point, ride.from.place.point) > 40),
             progressMeters = progress,
-            position = if (atDestination) fix.point else projected.point,
+            position = if (atDestination || itinerary != null) fix.point else projected.point,
             positionAtMs = fix.elapsedMs,
             bearing = fix.bearing,
             bearingAccuracyDeg = fix.bearingAccuracyDeg,

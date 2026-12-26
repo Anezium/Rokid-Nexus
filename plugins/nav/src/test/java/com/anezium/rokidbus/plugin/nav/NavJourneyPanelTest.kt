@@ -45,6 +45,36 @@ class NavJourneyPanelTest {
         assertEquals("Selected place", started.getStringExtra(NavJourneyService.EXTRA_NAME))
     }
 
+    @Test
+    fun `transit selection requests permission then starts one transit plan`() = withPanel { panel ->
+        assertTrue(findText(panel, "Transit")!!.performClick())
+        assertTrue(findText(panel, "Plan transit")!!.performClick())
+        assertNull(shadowOf(app).nextStartedService)
+        shadowOf(app).grantPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
+        panel.permissionResult()
+        assertEquals("TRANSIT", shadowOf(app).nextStartedService!!.getStringExtra(NavJourneyService.EXTRA_MODE))
+        assertNull(shadowOf(app).nextStartedService)
+    }
+
+    @Test
+    fun `itinerary rows choose only the displayed request and reject stale taps`() = withPanel { panel ->
+        val first = metroPlan()
+        val second = metroPlan(metroFixture().replace("M2", "M3"))
+        var selected: NavItinerary? = null
+        try {
+            NavState.choices = NavChoices(listOf(first, second)) { selected = it }
+            panel.refresh()
+            val old = findText(panel, first.summary)!!.parent.parent as View
+            assertTrue((findText(panel, second.summary)!!.parent.parent as View).performClick())
+            assertEquals(second, selected)
+            NavState.choices = null
+            old.performClick()
+            assertEquals(second, selected)
+        } finally {
+            NavState.choices = null
+        }
+    }
+
     private fun withPanel(check: (NavJourneyPanel) -> Unit) {
         shadowOf(app).denyPermissions(Manifest.permission.ACCESS_FINE_LOCATION)
         val controller = Robolectric.buildActivity(NavSettingsActivity::class.java).create()

@@ -546,6 +546,34 @@ class NavJourneyLifecycleTest {
         }
     }
 
+    @Test
+    fun `transit waits for choice without replanning and Stop clears the selected journey`() {
+        grantLocation()
+        val requests = AtomicInteger()
+        NavJourneyService.newPlanner = { TransitousPlanner { _, _ -> requests.incrementAndGet(); metroFixture() } }
+        val service = Robolectric.buildService(NavJourneyService::class.java).create().get().also(services::add)
+        service.onStartCommand(startIntent().putExtra(NavJourneyService.EXTRA_MODE, "TRANSIT")
+            .putExtra(NavJourneyService.EXTRA_LAT, 48.021), 0, 1)
+        service.onLocationChanged(fix(48.0, 2.0))
+        val deadline = System.currentTimeMillis() + 5_000
+        while (NavState.choices == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+            idle(0)
+        }
+        val options = requireNotNull(NavState.choices)
+        idle(5_000)
+        service.onLocationChanged(fix(48.0, 2.0))
+        assertNull(NavState.journey)
+        options.choose(options.plans.single())
+        assertEquals("M2", NavState.guidance?.badge)
+        assertNull(NavState.choices)
+        assertEquals(1, requests.get())
+        service.onStartCommand(Intent(app, NavJourneyService::class.java).setAction(NavJourneyService.ACTION_STOP), 0, 2)
+        options.choose(options.plans.single())
+        assertNull(NavState.journey)
+        assertFalse(NavControl.journeyActive)
+    }
+
     private fun planParisJourney(streets: StreetRecorder): NavJourneyService {
         val plan = javaClass.getResourceAsStream("/transitous-public-paris-walk.json")!!.bufferedReader().use { it.readText() }
         NavJourneyService.newPlanner = { TransitousPlanner(fetch = { _, _ -> plan }) }
