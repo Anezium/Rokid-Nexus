@@ -187,16 +187,22 @@ internal data class NotificationHistory(
         return if (threads.isEmpty() || ownerPluginId == null) null else aggregate(ownerPluginId, threads)
     }
 
-    /** The generic preview of one entry: its text, opening the hub's notice page on it. */
-    fun generic(entry: HistoryEntry): NoticePreview = NoticePreview(
-        pageId = entry.notice.pageId,
-        text = entry.notice.text,
-        sourceLabel = entry.notice.sourceLabel.ifBlank { null },
-        atWallMs = entry.notice.atWallMs,
-        paramsJson = entryParams(entry.id).takeIf { entry.notice.pageId == RootStops.NOTICE_PAGE_ID },
-        card = NoticeCard(NoticeCardKind.GENERIC, entry.id, entry.notice.ownerPluginId.ifBlank { null }, entry.state),
-        icon = entry.notice.icon,
-    )
+    fun generic(entry: HistoryEntry): NoticePreview {
+        val notice = entry.notice
+        val destination = notice.destination
+        val secondary = if (destination != null && notice.title != null) {
+            notice.body?.takeIf(String::isNotBlank) ?: notice.lines.joinToString(" ").takeIf(String::isNotBlank)
+        } else null
+        return NoticePreview(
+            pageId = destination?.pageId ?: notice.pageId,
+            text = notice.text,
+            sourceLabel = notice.sourceLabel.ifBlank { null },
+            atWallMs = notice.atWallMs,
+            paramsJson = if (destination != null) destination.paramsJson else entryParams(entry.id).takeIf { notice.pageId == RootStops.NOTICE_PAGE_ID },
+            card = NoticeCard(NoticeCardKind.GENERIC, entry.id, notice.ownerPluginId.ifBlank { null }, entry.state, secondary = secondary),
+            icon = notice.icon,
+        )
+    }
 
     private fun card(entry: HistoryEntry): NoticePreview {
         val destination = entry.notice.destination ?: return generic(entry)

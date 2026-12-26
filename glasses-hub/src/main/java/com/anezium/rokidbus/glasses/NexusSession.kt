@@ -724,8 +724,8 @@ internal object NexusSession {
             if (!GlassesHub.isPhoneConnected()) dispatch(SessionEvent.LinkLost)
             // The activity tier presents in the session's context while it is up, explicitly.
             ActivityController.setSessionOpen(true)
-            // Keep the mandatory camera cue above the full-screen opaque session overlay.
-            if (PinController.visionActive) HudOverlayStack.reassert()
+            // Both the microphone and the camera cue must clear the opaque session window.
+            HudOverlayStack.reassert()
         }
 
         private fun detach() {
@@ -769,6 +769,7 @@ private class SessionOverlayWindow(
 ) : SessionWindow {
     private val windowManager: WindowManager? = service.getSystemService(WindowManager::class.java)
     private var root: SessionScreenView? = null
+    private var bandUnsubscribe: (() -> Unit)? = null
     private var insetUnsubscribe: (() -> Unit)? = null
     private var textSizeUnsubscribe: (() -> Unit)? = null
 
@@ -797,11 +798,16 @@ private class SessionOverlayWindow(
         insetUnsubscribe = HudTopInset.observe(service) { inset ->
             view.setTopInsetPx(BusTheme.dp(service, HudTopInset.sanitize(inset)))
         }
+        fun reservePin() = view.setHeaderRightReservePx(HudTopBand.headerPinWidthPx)
+        bandUnsubscribe = HudTopBand.observe(::reservePin)
+        reservePin()
         textSizeUnsubscribe = HudTextSize.observe(service, view::setTextSize)
         return true
     }
 
     override fun remove() {
+        bandUnsubscribe?.invoke()
+        bandUnsubscribe = null
         insetUnsubscribe?.invoke()
         insetUnsubscribe = null
         textSizeUnsubscribe?.invoke()

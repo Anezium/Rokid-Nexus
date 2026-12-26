@@ -39,7 +39,7 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class HudTopBandTest {
     @Test
-    fun launcherCentersTopRightPinUntilClosed() {
+    fun launcherReservesTheCompactPinUntilClosed() {
         pin("MIC · CAM")
         fun layout() = pinView().layoutParams as android.view.WindowManager.LayoutParams
         try {
@@ -49,16 +49,29 @@ class HudTopBandTest {
             assertFalse(HudTopBand.pinYields(PinSurfacePosition.BOTTOM_RIGHT))
             assertFalse(HudTopBand.islandYields(PinSurfacePosition.TOP_RIGHT, flaring = false, guided = true))
             assertEquals(View.VISIBLE, pinView().visibility)
-            assertEquals(android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL, layout().gravity)
-            assertEquals(0, layout().x)
+            assertEquals(Gravity.TOP or Gravity.END, layout().gravity)
+            assertEquals(22, layout().x)
+            assertEquals(54, layout().height)
+            assertEquals(null, pinView().background)
+            val title = field(pinView(), "title") as android.widget.TextView
+            assertEquals(12f, title.textSize)
+            assertEquals(6, title.compoundDrawables[0].bounds.width())
+            assertEquals(7, title.compoundDrawablePadding)
+            assertTrue(HudTopBand.headerPinWidthPx > 0)
+            assertEquals(pinView().measuredWidth, HudTopBand.headerPinWidthPx)
+            assertFalse(HudTopBand.compactHeaderPin(PinSurfacePosition.TOP_RIGHT, false, true))
             notice("Hello")
+            assertEquals(0, HudTopBand.headerPinWidthPx)
             assertEquals(View.INVISIBLE, pinView().visibility)
             notice(null)
             assertEquals(View.VISIBLE, pinView().visibility)
         } finally {
             HudTopBand.launcherShown = false
         }
-        assertEquals(android.view.Gravity.TOP or android.view.Gravity.END, layout().gravity)
+        assertEquals(Gravity.TOP or Gravity.END, layout().gravity)
+        assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, layout().height)
+        assertEquals(0, HudTopBand.headerPinWidthPx)
+        assertTrue(pinView().background != null)
     }
 
     @Test
@@ -130,12 +143,48 @@ class HudTopBandTest {
             assertTrue("${NexusSession.state}", NexusSession.state is SessionState.Root)
             assertEquals(listOf("session", "pin", "pointer"), windows())
             assertTrue(PinOverlayRenderer.cueVisible())
+            val view = windowViews().filterIsInstance<SessionScreenView>().single()
+            val header = field(view, "header") as View
+            val window = pinView()
+            fun layout() = window.layoutParams as WindowManager.LayoutParams
+            assertEquals(54, layout().height)
+            assertEquals(22 + HudTopBand.headerPinWidthPx + 16, header.paddingRight)
+            HudTopBand.flareShown = true
+            assertTrue(PinOverlayRenderer.cueVisible())
+            assertEquals(Gravity.BOTTOM or Gravity.END, layout().gravity)
+            assertEquals(22, header.paddingRight)
+            HudTopBand.flareShown = false
+            notice("Hello")
+            assertEquals(Gravity.BOTTOM or Gravity.END, layout().gravity)
+            assertTrue(PinOverlayRenderer.cueVisible())
+            notice(null)
+            assertEquals(54, layout().height)
+            assertTrue(window === pinView())
+            assertTrue(layout().flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0)
         } finally {
             NexusSession.dispatch(SessionEvent.Abort)
             idle()
             NexusSession.onServiceDestroyed()
             PinController.vision(false)
             idle()
+        }
+    }
+
+    @Test
+    fun microphoneAloneStaysAboveTheLauncherAndReleasesItsSpaceOnHide() {
+        NexusSession.onServiceConnected(service)
+        try {
+            pin("MIC")
+            NexusSession.dispatch(SessionEvent.TripleTap(SystemClock.uptimeMillis()))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(PageSurfaceContract.GATE_MS + 50))
+            assertEquals(listOf("session", "pin"), windows())
+            assertTrue(HudTopBand.headerPinWidthPx > 0)
+            pin(null)
+            assertEquals(0, HudTopBand.headerPinWidthPx)
+        } finally {
+            NexusSession.dispatch(SessionEvent.Abort)
+            idle()
+            NexusSession.onServiceDestroyed()
         }
     }
 
@@ -280,6 +329,12 @@ class HudTopBandTest {
 
     private fun pinView() = field(PinOverlayRenderer, "root") as View
 
+    private fun windowViews(): List<*> {
+        val global = Class.forName("android.view.WindowManagerGlobal")
+        val instance = global.getMethod("getInstance").invoke(null)
+        return global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<*>
+    }
+
     private fun windows(): List<String> {
         val byView = mapOf(
             field(PinOverlayRenderer, "root") to "pin",
@@ -287,10 +342,7 @@ class HudTopBandTest {
             field(NoticeOverlayRenderer, "container") to "notice",
             field(RemotePointerOverlayRenderer, "root") to "pointer",
         )
-        val global = Class.forName("android.view.WindowManagerGlobal")
-        val instance = global.getMethod("getInstance").invoke(null)
-        val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<*>
-        return views.mapNotNull { view ->
+        return windowViews().mapNotNull { view ->
             byView[view] ?: if (view is SessionScreenView) "session" else null
         }
     }

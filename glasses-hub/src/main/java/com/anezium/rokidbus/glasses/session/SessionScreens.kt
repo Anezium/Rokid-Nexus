@@ -441,7 +441,7 @@ internal class SessionScreens(
             label = listOfNotNull(NOTIFICATION, stop.label?.uppercase()).joinToString(" · "),
             time = stop.atWallMs?.let(formatTime),
             primary = stop.text,
-            secondary = null,
+            secondary = card?.secondary,
             measure = null,
             figure = false,
             ended = false,

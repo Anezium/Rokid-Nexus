@@ -45,8 +45,16 @@ internal object HudTopBand {
     fun pinYields(corner: PinSurfacePosition): Boolean =
         (noticeShown || flareShown) && corner.isTop || launcherShown && corner == PinSurfacePosition.TOP_LEFT
 
-    fun centerPin(corner: PinSurfacePosition) =
-        launcherShown && !noticeShown && !flareShown && corner == PinSurfacePosition.TOP_RIGHT
+    var headerPinWidthPx = 0
+        set(value) {
+            if (field == value) return
+            field = value
+            listeners.forEach { it() }
+        }
+
+    fun compactHeaderPin(corner: PinSurfacePosition, visionActive: Boolean, hasLines: Boolean): Boolean =
+        launcherShown && !noticeShown && !flareShown && !hasLines &&
+            (corner == PinSurfacePosition.TOP_RIGHT || visionActive)
 
     /**
      * A flare is itself drawn in the band's place, so it gives way to a notice whatever its

@@ -106,7 +106,7 @@ internal object ActivityCommands {
             add(CommandSlotModel(OPEN_PAGE_KEY, if (media) "Open player" else "Open page", OPEN_PAGE_GLYPH,
                 null, enabled = true, destination = destination))
         }
-        if (stop.launchable && stop.ownerPluginId != null && !(media && stop.destination != null)) {
+        if (stop.launchable && stop.ownerPluginId != null && stop.destination == null) {
             add(CommandSlotModel(OPEN_APP_KEY, OPEN_APP, OPEN_APP_GLYPH, null, enabled = true))
         }
     }

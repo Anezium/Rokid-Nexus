@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.anezium.rokidbus.client.ui.BusTheme
 import com.anezium.rokidbus.glasses.page.OverflowLineView
+import com.anezium.rokidbus.glasses.page.PageStyle
 import com.anezium.rokidbus.shared.PinSurfaceEmphasis
 import com.anezium.rokidbus.shared.PinSurfacePosition
 import com.anezium.rokidbus.shared.PinSurfaceSize
@@ -31,8 +32,9 @@ object PinOverlayRenderer {
     private var unsubscribe: (() -> Unit)? = null
     private var insetUnsubscribe: (() -> Unit)? = null
     private var bandUnsubscribe: (() -> Unit)? = null
-    private var position: PinSurfacePosition? = null
+    private var currentPin: NexusPinSurface? = null
     private var hudTopInsetDp = 0
+    private var publishingWidth = false
 
     fun onServiceConnected(service: AccessibilityService) {
         this.service = service
@@ -40,7 +42,7 @@ object PinOverlayRenderer {
         insetUnsubscribe?.invoke()
         insetUnsubscribe = HudTopInset.observe(service, ::applyHudTopInset)
         bandUnsubscribe?.invoke()
-        bandUnsubscribe = HudTopBand.observe(::yieldToBand)
+        bandUnsubscribe = HudTopBand.observe { if (!publishingWidth) yieldToBand() }
         unsubscribe?.invoke()
         unsubscribe = PinController.observe(::render)
     }
@@ -82,8 +84,8 @@ object PinOverlayRenderer {
             ?: activeService.getSystemService(WindowManager::class.java)
             ?: return
         val restack = params?.let { keepsScreenOn(it) != PinController.visionActive } == true
-        position = pin.content.position
-        val currentRoot = root ?: PinPanelView(activeService).also { next ->
+        currentPin = pin
+        if (root == null) PinPanelView(activeService).also { next ->
             val nextParams = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -92,13 +94,12 @@ object PinOverlayRenderer {
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
                 PixelFormat.TRANSLUCENT,
             )
-            applyPosition(nextParams, pin.content.position, activeService)
+            applyPosition(nextParams, pin.content.position, activeService, compact(pin))
             if (runCatching { manager.addView(next, nextParams) }.isFailure) return
             root = next
             params = nextParams
             HudOverlayStack.raiseAbove(HudOverlayStack.Layer.PIN)
         }
-        currentRoot.render(pin)
         yieldToBand()
         if (restack) HudOverlayStack.reassert()
     }
@@ -113,10 +114,30 @@ object PinOverlayRenderer {
         return view.measuredWidth
     }
 
+    private fun compact(pin: NexusPinSurface) = HudTopBand.compactHeaderPin(
+        pin.content.position, PinController.visionActive, pin.content.lines.isNotEmpty(),
+    )
+
     private fun yieldToBand() {
-        val corner = position ?: return
+        val pin = currentPin ?: return
+        val currentRoot = root ?: return
+        val compact = compact(pin)
+        currentRoot.render(pin, compact)
+        currentRoot.visibility = if (!PinController.visionActive && HudTopBand.pinYields(pin.content.position)) View.INVISIBLE else View.VISIBLE
         updatePosition()
-        root?.visibility = if (!PinController.visionActive && HudTopBand.pinYields(corner)) View.INVISIBLE else View.VISIBLE
+        val width = if (compact) {
+            currentRoot.measure(
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+                View.MeasureSpec.makeMeasureSpec(PageStyle.HEADER_HEIGHT_PX, View.MeasureSpec.EXACTLY),
+            )
+            currentRoot.measuredWidth
+        } else 0
+        publishingWidth = true
+        try {
+            HudTopBand.headerPinWidthPx = width
+        } finally {
+            publishingWidth = false
+        }
     }
 
     private fun hide() {
@@ -127,7 +148,8 @@ object PinOverlayRenderer {
         }
         root = null
         params = null
-        position = null
+        currentPin = null
+        HudTopBand.headerPinWidthPx = 0
     }
 
     private fun applyHudTopInset(value: Int) {
@@ -139,8 +161,8 @@ object PinOverlayRenderer {
         val activeService = service ?: return
         val currentRoot = root ?: return
         val currentParams = params ?: return
-        val currentPosition = position ?: return
-        applyPosition(currentParams, currentPosition, activeService)
+        val pin = currentPin ?: return
+        applyPosition(currentParams, pin.content.position, activeService, compact(pin))
         runCatching { windowManager?.updateViewLayout(currentRoot, currentParams) }
     }
 
@@ -149,19 +171,27 @@ object PinOverlayRenderer {
 
     private fun applyPosition(
         params: WindowManager.LayoutParams,
-        position: PinSurfacePosition,
+        corner: PinSurfacePosition,
         context: Context,
+        compact: Boolean,
     ) {
         val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         params.flags = if (PinController.visionActive) params.flags or keepOn else params.flags and keepOn.inv()
-        val centered = HudTopBand.centerPin(position)
+        params.height = if (compact) PageStyle.HEADER_HEIGHT_PX else WindowManager.LayoutParams.WRAP_CONTENT
+        if (compact) {
+            params.gravity = Gravity.TOP or Gravity.END
+            params.x = PageStyle.TEXT_SIDE_PX
+            params.y = BusTheme.dp(context, hudTopInsetDp)
+            return
+        }
+        val position = if (PinController.visionActive) PinSurfacePosition.BOTTOM_RIGHT else corner
         params.gravity = when (position) {
             PinSurfacePosition.TOP_LEFT -> Gravity.TOP or Gravity.START
-            PinSurfacePosition.TOP_RIGHT -> Gravity.TOP or (if (centered) Gravity.CENTER_HORIZONTAL else Gravity.END)
+            PinSurfacePosition.TOP_RIGHT -> Gravity.TOP or Gravity.END
             PinSurfacePosition.BOTTOM_LEFT -> Gravity.BOTTOM or Gravity.START
             PinSurfacePosition.BOTTOM_RIGHT -> Gravity.BOTTOM or Gravity.END
         }
-        params.x = if (centered) 0 else BusTheme.dp(context, EDGE_MARGIN_DP)
+        params.x = BusTheme.dp(context, EDGE_MARGIN_DP)
         params.y = BusTheme.dp(
             context,
             EDGE_MARGIN_DP + if (
@@ -196,6 +226,15 @@ object PinOverlayRenderer {
         private val glyph = ImageView(context).apply { visibility = View.GONE }
         private val lines = List(MAX_LINE_SLOTS) { row() }
 
+        private val chipBackground: Drawable
+        private val dot by lazy {
+            GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(BusTheme.phosphor)
+                setBounds(0, 0, 6, 6)
+            }
+        }
+
         init {
             orientation = VERTICAL
             val horizontalPadding = BusTheme.dp(context, 8)
@@ -209,6 +248,7 @@ object PinOverlayRenderer {
                 setStroke(BusTheme.dp(context, 1), BusTheme.hairline)
                 cornerRadius = BusTheme.dp(context, 7).toFloat()
             }
+            chipBackground = background
             addView(
                 LinearLayout(context).apply {
                     orientation = HORIZONTAL
@@ -254,8 +294,31 @@ object PinOverlayRenderer {
                 ceil(titlePaint.measureText("M")).toInt()
         }
 
-        fun render(pin: NexusPinSurface?) {
+        fun render(pin: NexusPinSurface?, compact: Boolean = false) {
             val content = pin?.content
+            if (compact) {
+                background = null
+                setPadding(0, 0, 0, 0)
+                gravity = Gravity.CENTER_VERTICAL
+                title.setTextSize(TypedValue.COMPLEX_UNIT_PX, 12f)
+                title.letterSpacing = 0.06f
+                title.maxWidth = PageStyle.WIDTH_PX / 2
+                title.setCompoundDrawables(dot, null, null, null)
+                title.compoundDrawablePadding = 7
+                title.text = content?.title
+                title.visibility = View.VISIBLE
+                subtitle.visibility = View.GONE
+                lines.forEach { it.visibility = View.GONE }
+                return
+            }
+            if (background == null) {
+                background = chipBackground
+                val x = BusTheme.dp(context, 8)
+                val y = BusTheme.dp(context, 6)
+                setPadding(x, y, x, y)
+                gravity = Gravity.TOP or Gravity.START
+                title.letterSpacing = 0f
+            }
             render(
                 titleText = content?.title,
                 lineContent = content?.lines.orEmpty(),
