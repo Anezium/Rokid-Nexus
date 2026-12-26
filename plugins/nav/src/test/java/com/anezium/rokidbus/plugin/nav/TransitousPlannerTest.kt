@@ -9,6 +9,12 @@ import org.junit.Test
 
 /** Each Transitous request is one the wearer asked for: bounded, walking only, never retried. */
 class TransitousPlannerTest {
+    @Test
+    fun controlCharactersAloneCannotNameADestination() {
+        val planner = TransitousPlanner { _, _ -> """[{"name":"\u0007","lat":48,"lon":2}]""" }
+        assertTrue(planner.search("Park").isEmpty())
+    }
+
     private val calls = mutableListOf<Pair<String, Map<String, String>>>()
     private val destination = NavDestination("Paris City Hall", GeoPoint(48.8566, 2.3522))
 

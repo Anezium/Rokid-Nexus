@@ -28,7 +28,8 @@ internal class TransitousPlanner(private val fetch: ((String, Map<String, String
                         .takeLast(2).joinToString(", ")
                 }.orEmpty()
                 NavDestination(
-                    NavText.fit(listOf(match.getString("name"), area).filter(String::isNotBlank).joinToString(", "), 160),
+                    NavText.fit(listOf(match.getString("name"), area).filter(String::isNotBlank).joinToString(", "), 160)
+                        .ifBlank { return@runCatching null },
                     GeoPoint(match.getDouble("lat"), match.getDouble("lon")),
                 )
             }.getOrNull()

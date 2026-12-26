@@ -99,6 +99,9 @@ class NavJourneyPanelTest {
             NavState.journey = NavState.journey!!.copy(riding = true)
             panel.refresh()
             assertTrue(findText(panel, "2 stops") != null)
+            NavState.journey = NavRouteSnapshot(plan.legs.last().route, itinerary = plan, legIndex = plan.legs.lastIndex)
+            panel.refresh()
+            assertTrue(findText(panel, "To Park · Leg 5/5") != null)
         } finally {
             runtime.shutdown()
             NavControl.detachJourney(runtime)

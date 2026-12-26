@@ -8,6 +8,7 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 internal enum class NavMode { WALK, TRANSIT }
 
@@ -176,7 +177,7 @@ internal object NavTransitParser {
 
     private val OTHER_MODES = setOf("FERRY", "FUNICULAR", "AERIAL_LIFT", "AREAL_LIFT", "OTHER", "AIRPLANE")
 
-    private fun JSONObject.mode() = getString("mode").trim().uppercase()
+    private fun JSONObject.mode() = getString("mode").trim().uppercase(Locale.ROOT)
     private fun JSONObject.label(key: String) = (opt(key) as? String)?.let { NavText.fit(it, 120) }?.takeIf(String::isNotBlank)
     private fun JSONObject.time(key: String) = label(key)?.let {
         OffsetDateTime.parse(it).toInstant().also { time -> require(time.epochSecond in 0..253402300799L) }

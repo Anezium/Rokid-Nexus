@@ -348,6 +348,118 @@ class NavTransitTest {
         assertEquals(RouteQuality.TRACKING, walk.quality)
     }
 
+    private fun NavRouteTracker.at(point: GeoPoint, ms: Long) = update(NavFix(point, 8.0, ms), ms)
+
+    @Test
+    fun chordDriftKeepsAlightingCueUntilTheStop() {
+        for (final in listOf(false, true)) {
+            val legs = plan.legs.drop(1).take(if (final) 1 else 2)
+            val trip = NavRouteTracker(NavItinerary(legs.last().route.destination, legs, 600))
+            trip.at(GeoPoint(48.003, 2.0), 0)
+            for ((ms, point) in listOf(
+                15_000L to GeoPoint(48.00883, 2.0009),
+                16_000L to GeoPoint(48.00892, 2.0009),
+                20_000L to GeoPoint(48.0093, 2.0016),
+            )) {
+                val fix = trip.at(point, ms)
+                assertEquals(0, fix.legIndex)
+                assertEquals(RouteQuality.TRACKING, fix.quality)
+                assertEquals("Alight soon", fix.guidance().primary)
+                assertTrue(fix.guidance().imminent)
+            }
+            val stop = legs.first().route.destination.point
+            val arrival = trip.at(stop, 29_000)
+            if (final) {
+                assertFalse(arrival.guidance().arrived)
+                assertTrue(trip.at(stop, 30_000).guidance().arrived)
+            } else assertEquals(1, arrival.legIndex)
+        }
+    }
+
+    @Test
+    fun finalTunnelExitNeedsStationaryConfirmationOrTwoCloseFixes() {
+        val leg = plan.legs[1]
+        fun resurface(): NavRouteTracker {
+            val trip = NavRouteTracker(NavItinerary(leg.route.destination, listOf(leg), 600))
+            trip.at(GeoPoint(48.003, 2.0), 0)
+            assertEquals("Alight soon", trip.at(GeoPoint(48.00874, 2.0), 60_000).guidance().primary)
+            return trip
+        }
+        val trip = resurface()
+        val approach = trip.at(GeoPoint(48.00883, 2.0), 61_000)
+        assertEquals(RouteQuality.TRACKING, approach.quality)
+        assertEquals("Alight soon", approach.guidance().primary)
+        assertFalse(trip.at(leg.route.destination.point, 73_000).guidance().arrived)
+        assertTrue(trip.at(leg.route.destination.point, 74_000).guidance().arrived)
+        assertTrue(resurface().at(GeoPoint(48.00874, 2.0), 65_000).guidance().arrived)
+    }
+
+    private fun walkToBoarding(start: GeoPoint, returnVia: GeoPoint? = null): NavRouteTracker {
+        val end = plan.legs.first().route.destination
+        val walk = NavRoute(end, listOf(start, end.point), 120, listOf(RouteStep(0.0, "ARRIVE", end.name)))
+        val ride = plan.legs[1]
+        val next = if (returnVia == null) ride else ride.copy(route = NavRoute(
+            ride.route.destination, listOf(end.point, GeoPoint(start.lat, 2.00034), returnVia, ride.route.destination.point),
+            600, ride.route.steps,
+        ))
+        return NavRouteTracker(NavItinerary(next.route.destination, listOf(NavLeg(walk), next), 720))
+    }
+
+    @Test
+    fun recoveryChargesWalkingTimeForAnInterveningTransfer() {
+        val trip = NavRouteTracker(NavItinerary(plan.destination, plan.legs.drop(1), 1200))
+        trip.at(GeoPoint(48.003, 2.0), 0)
+        val bus = GeoPoint(48.014, 2.0)
+        assertEquals(0, trip.at(bus, 31_000).legIndex)
+        assertEquals(2, trip.at(bus, 60_000).legIndex)
+    }
+
+    @Test
+    fun nearbyReturningLineCannotBoardDuringWalk() {
+        for (lat in listOf(48.0001, 47.9965)) {
+            val start = GeoPoint(lat, 2.0)
+            val line = GeoPoint(lat, 2.00074)
+            val trip = walkToBoarding(start, line)
+            for (ms in listOf(0L, 2_000L)) {
+                val walk = trip.at(GeoPoint(lat, 2.00034), ms)
+                assertEquals(0, walk.legIndex)
+                assertEquals(RouteQuality.TRACKING, walk.quality)
+                assertFalse(walk.riding)
+            }
+            val off = trip.at(line, 10_000)
+            assertEquals(0, off.legIndex)
+            assertEquals(RouteQuality.OFF_ROUTE, off.quality)
+            assertFalse(off.riding)
+        }
+    }
+
+    @Test
+    fun shortTransferAllowsGpsErrorOnlyOnTargetSide() {
+        for (lat in listOf(48.000946, 48.0009)) {
+            val start = GeoPoint(lat, 2.0)
+            val trip = walkToBoarding(start)
+            assertEquals(0, trip.at(start, 0).legIndex)
+            assertEquals(0, trip.at(start, 1000).legIndex)
+            val near = GeoPoint(48.001, 2.00009)
+            assertEquals(0, trip.at(near, 6000).legIndex)
+            assertEquals(1, trip.at(near, 7000).legIndex)
+        }
+    }
+
+    @Test
+    fun sameStationWaitWithoutWalkingGeometryKeepsBothRides() {
+        for (points in listOf("", JSONObject.NULL, null, "_phqzA_gayBw@?")) {
+            val trip = modifiedPlan { legs ->
+                val transfer = legs.getJSONObject(2).put("duration", 120)
+                transfer.put("to", transfer.getJSONObject("from"))
+                if (points == null) transfer.remove("legGeometry")
+                else transfer.getJSONObject("legGeometry").put("points", points)
+            }
+            assertEquals(4, trip.legs.size)
+            assertEquals(2, trip.rides.size)
+        }
+    }
+
     @Test
     fun longRideWindowsRibbonAndTrack() {
         val trip = modifiedPlan { legs ->

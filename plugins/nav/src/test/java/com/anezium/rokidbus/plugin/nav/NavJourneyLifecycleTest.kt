@@ -629,9 +629,9 @@ class NavJourneyLifecycleTest {
 
     private fun guidance(source: NavSource, primary: String) = NavGuidance(source, "route", primary, stepKey = primary)
 
-    private fun transitChoices(requests: AtomicInteger = AtomicInteger()): NavJourneyService {
+    private fun transitChoices(requests: AtomicInteger = AtomicInteger(), fixture: String = metroFixture()): NavJourneyService {
         grantLocation()
-        NavJourneyService.newPlanner = { TransitousPlanner { _, _ -> requests.incrementAndGet(); metroFixture() } }
+        NavJourneyService.newPlanner = { TransitousPlanner { _, _ -> requests.incrementAndGet(); fixture } }
         val service = Robolectric.buildService(NavJourneyService::class.java).create().get().also(services::add)
         service.onStartCommand(startIntent().putExtra(NavJourneyService.EXTRA_MODE, "TRANSIT")
             .putExtra(NavJourneyService.EXTRA_LAT, 48.021), 0, 1)
@@ -670,6 +670,26 @@ class NavJourneyLifecycleTest {
         assertEquals(RouteQuality.TRACKING, NavState.journey?.quality)
         assertEquals(2, NavState.journey?.legIndex)
         assertTrue(NavState.journey!!.progressMeters > 50)
+    }
+
+    @Test
+    fun transitEndsAfterBothSignalLossAndPlanGraceExpire() {
+        val body = JSONObject(metroFixture())
+        val start = java.time.Instant.ofEpochMilli(System.currentTimeMillis())
+        body.getJSONArray("itineraries").getJSONObject(0)
+            .put("startTime", start.toString()).put("endTime", start.plusSeconds(1440).toString())
+        val service = transitChoices(fixture = body.toString())
+        val choices = requireNotNull(NavState.choices)
+        choices.choose(choices.plans.single())
+        val deadline = ReflectionHelpers.getField<Long>(service, "transitUntilMs")
+        val remaining = deadline - SystemClock.elapsedRealtime()
+        assertTrue(remaining > NavJourneyService.MAX_SIGNAL_LOSS_MS)
+        idle(remaining - 1000)
+        assertTrue(NavControl.journeyActive)
+        idle(6000)
+        assertFalse(NavControl.journeyActive)
+        assertNull(NavState.journey)
+        assertEquals("GPS lost for too long. Journey ended.", NavState.journeyMessage)
     }
 
     @Test

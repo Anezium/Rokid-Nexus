@@ -268,7 +268,9 @@ internal class NavJourneyPanel(private val activity: NavSettingsActivity) : Line
             else -> guidance.measure ?: "—"
         }
         val context = snapshot.itinerary?.takeIf { it.legs.size > 1 }?.let {
-            " · Leg ${snapshot.legIndex + 1}/${it.legs.size} · Final destination ${it.destination.name}"
+            val leg = " · Leg ${snapshot.legIndex + 1}/${it.legs.size}"
+            if (snapshot.legIndex == it.legs.lastIndex || snapshot.route.destination.name == it.destination.name) leg
+            else "$leg · Final destination ${it.destination.name}"
         }.orEmpty()
         liveDestination.text = "To ${snapshot.route.destination.name}$context"
         liveArrival.text = snapshot.itinerary?.end?.let { "Plan · ${it.localTime()}" } ?: (guidance.eta ?: "—").uppercase()

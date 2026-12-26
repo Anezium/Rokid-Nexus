@@ -1,6 +1,7 @@
 package com.anezium.rokidbus.plugin.nav
 
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.pow
@@ -82,7 +83,7 @@ internal object TransitousRouteParser {
         val direct = payload.optJSONArray("direct") ?: error("No walking route returned")
         val itinerary = (0 until direct.length()).mapNotNull { direct.optJSONObject(it) }.firstOrNull {
             val legs = it.optJSONArray("legs")
-            legs != null && legs.length() == 1 && legs.optJSONObject(0)?.optString("mode")?.trim()?.uppercase() == "WALK"
+            legs != null && legs.length() == 1 && legs.optJSONObject(0)?.optString("mode")?.trim()?.uppercase(Locale.ROOT) == "WALK"
         } ?: error("No walking route returned")
         return walk(itinerary.getJSONArray("legs").getJSONObject(0), destination)
     }
@@ -95,14 +96,15 @@ internal object TransitousRouteParser {
         val duration = leg.getInt("duration")
         require(duration >= 0)
         val shape = leg.optJSONObject("legGeometry")
-        val points = if (shape == null || shape.optString("points").isEmpty()) emptyList() else
-            RoutePolyline.decode(shape.getString("points"), shape.getInt("precision"), minimumPoints = 1)
+        val encoded = (shape?.opt("points") as? String).orEmpty()
+        val points = if (encoded.isEmpty()) emptyList() else
+            RoutePolyline.decode(encoded, requireNotNull(shape).getInt("precision"), minimumPoints = 1)
         if (points.size < 2) {
-            require((points.isNotEmpty() || duration == 0) && sameStation(leg))
+            require(sameStation(leg))
             return null
         }
         val line = RouteLine(points, origin ?: points.first())
-        if (line.lengthMeters < 1 && sameStation(leg)) return null
+        if (line.lengthMeters <= 5.0 && sameStation(leg)) return null
         require(line.lengthMeters in 1.0..100_000.0) { "Walking route is outside the supported range" }
         require(line.distance(points.last(), destination.point) <= 150.0) { "Route does not reach the selected place" }
         val rawSteps = leg.optJSONArray("steps")
