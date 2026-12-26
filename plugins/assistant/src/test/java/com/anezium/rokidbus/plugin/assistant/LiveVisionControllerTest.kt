@@ -57,6 +57,56 @@ class LiveVisionControllerTest {
         assertFalse(camera.start())
     }
 
+    @Test fun earlyWakeRechecksTheClockAndDelayedCameraPinMovesTheFirstRefresh() = runTest {
+        val pins = mutableListOf<Pair<Long, String?>>()
+        lateinit var camera: LiveVisionController
+        fun clock() = testScheduler.currentTime.let { if (it >= 650) it - 40 else it }
+        val cue = LivePrivacyCue(::clock, { pins.add(clock() to it?.title) }, { camera.cameraShown(it) })
+        cue.microphone(true)
+        var captures = 0
+        camera = LiveVisionController(this, ::clock, { true }, { 30 }, cue::camera, {
+            assertTrue(cue.beforeCapture())
+            assertEquals("MIC · CAM", pins.last().second)
+            captures++
+            byteArrayOf(1)
+        }, {}, {})
+        assertTrue(camera.start())
+        advanceTimeBy(689)
+        assertEquals(0, captures)
+        advanceTimeBy(312)
+        assertEquals(1, captures)
+        assertEquals(listOf(0L to "MIC", 650L to "MIC · CAM"), pins)
+        advanceTimeBy(1000)
+        assertEquals(1960L, pins.last().first)
+        camera.stop()
+    }
+
+    @Test fun wearerCutoffSurvivesUnavailableRestartAndMuteUpdatesSingleCapture() = runTest {
+        var granted = true
+        val pins = mutableListOf<NexusPin?>()
+        val cue = LivePrivacyCue({ testScheduler.currentTime }, pins::add)
+        val camera = LiveVisionController(this, { testScheduler.currentTime }, { granted }, { 30 },
+            cue::camera, { assertTrue(cue.beforeCapture()); delay(2000); byteArrayOf(1) }, {}, {})
+        assertTrue(camera.start())
+        camera.stop(wearer = true)
+        granted = false
+        assertFalse(camera.start(wearer = true))
+        granted = true
+        advanceTimeBy(700)
+        assertFalse(camera.start())
+        cue.microphone(true)
+        val photo = async { camera.photo() }
+        advanceTimeBy(1400)
+        assertEquals("MIC · CAM", pins.last()?.title)
+        cue.microphone(false)
+        assertEquals("CAM", pins.last()?.title)
+        assertFalse(camera.start(wearer = true))
+        assertTrue(photo.await())
+        assertFalse(camera.start())
+        assertTrue(camera.start(wearer = true))
+        camera.stop()
+    }
+
     @Test fun noCueNoCamera() = runTest {
         val camera = LiveVisionController(this, { 0 }, { true }, { 120 }, { false },
             { error("must not capture") }, {}, {})

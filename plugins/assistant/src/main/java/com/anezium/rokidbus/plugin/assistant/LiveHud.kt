@@ -141,7 +141,16 @@ internal fun goLiveAction(mode: VoiceMode, configured: Boolean, hasChoices: Bool
  * The SDK does not expose the wearer's island visibility. Keep an independent short-lived
  * sensor indicator, sharing the single pin slot and its 500 ms show interval with Vision.
  */
-internal class LivePrivacyCue(private val now: () -> Long, private val pin: (NexusPin?) -> Boolean) {
+internal class LivePrivacyCue(
+    private val now: () -> Long,
+    private val pin: (NexusPin?) -> Boolean,
+    private val cameraShown: (Long) -> Unit = {},
+) {
+    companion object {
+        // Leave headroom for one-way Binder delivery and the hub's 500 ms interval.
+        const val MIN_SHOW_INTERVAL_MS = 650L
+    }
+
     private var microphone = false
     private var camera: NexusPin? = null
     private var lastShow: Long? = null
@@ -149,7 +158,11 @@ internal class LivePrivacyCue(private val now: () -> Long, private val pin: (Nex
 
     fun microphone(active: Boolean) {
         microphone = active
-        if (camera == null) {
+        val model = camera
+        if (model != null) {
+            val next = combined(model)
+            if (shown != next.title && elapsed() >= MIN_SHOW_INTERVAL_MS) show(next)
+        } else {
             if (!active) hide()
             else if (shown == null || elapsed() >= 2_000L) show(NexusPin("MIC", ttlMs = 5_000L))
         }
@@ -162,17 +175,19 @@ internal class LivePrivacyCue(private val now: () -> Long, private val pin: (Nex
             microphone(microphone)
             return true
         }
-        if (elapsed() < 500) return true
+        if (elapsed() < MIN_SHOW_INTERVAL_MS) return true
         return show(combined(model))
     }
 
     suspend fun beforeCapture(): Boolean {
-        val model = camera ?: return false
-        if (shown == "MIC" || shown == null) {
-            delay((500 - elapsed()).coerceAtLeast(0))
-            return camera === model && show(combined(model))
+        while (true) {
+            val model = camera ?: return false
+            val next = combined(model)
+            if (shown == next.title) return true
+            val remaining = MIN_SHOW_INTERVAL_MS - elapsed()
+            if (remaining <= 0) return show(next)
+            delay(remaining)
         }
-        return true
     }
 
     private fun combined(model: NexusPin) = if (microphone) model.copy(title = "MIC · CAM") else model
@@ -180,8 +195,10 @@ internal class LivePrivacyCue(private val now: () -> Long, private val pin: (Nex
     private fun elapsed() = lastShow?.let { now() - it } ?: Long.MAX_VALUE
 
     private fun show(model: NexusPin): Boolean {
-        if (elapsed() < 500 || !pin(model)) return false
-        lastShow = now()
+        if (elapsed() < MIN_SHOW_INTERVAL_MS || !pin(model)) return false
+        val time = now()
+        lastShow = time
+        if (camera != null) cameraShown(time)
         shown = model.title
         return true
     }

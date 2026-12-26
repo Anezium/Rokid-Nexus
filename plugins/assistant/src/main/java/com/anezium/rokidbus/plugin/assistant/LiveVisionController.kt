@@ -43,11 +43,11 @@ internal class LiveVisionController(
 
     fun start(wearer: Boolean = false): Boolean {
         if (cutoff && !wearer) return false
-        if (wearer) cutoff = false
         if (!allowed() || single) return false
         if (seconds > 0) return true
         val limit = liveDuration(duration())
         if (!indicate(limit)) return false
+        if (wearer) cutoff = false
         deadline = now() + limit * 1000L
         seconds = limit
         changed(seconds)
@@ -78,12 +78,16 @@ internal class LiveVisionController(
         return true
     }
 
+    fun cameraShown(at: Long) {
+        lastPinAt = at
+    }
+
     private fun indicate(left: Int, ttl: Long = 5_000L): Boolean {
         // The hub rejects a second show inside 500 ms, even after an explicit hide.
         val time = now()
-        if (lastPinAt?.let { time - it < 500 } == true) return false
+        if (lastPinAt?.let { time - it < LivePrivacyCue.MIN_SHOW_INTERVAL_MS } == true) return false
         if (!pin(NexusPin("CAM", listOf("Live vision · ${liveCountdown(left)}"), ttlMs = ttl))) return false
-        lastPinAt = time
+        lastPinAt = maxOf(time, lastPinAt ?: time)
         return true
     }
 
@@ -124,8 +128,8 @@ internal class LiveVisionController(
         return true
     }
 
-    fun stop() {
-        if (seconds > 0 && now() >= deadline) cutoff = true
+    fun stop(wearer: Boolean = false) {
+        if (wearer || seconds > 0 && now() >= deadline) cutoff = true
         deadline = 0
         timer?.cancel()
         camera?.cancel()

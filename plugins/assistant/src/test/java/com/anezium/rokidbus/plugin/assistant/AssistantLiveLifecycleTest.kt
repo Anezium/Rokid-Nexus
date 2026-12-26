@@ -85,7 +85,7 @@ class AssistantLiveLifecycleTest {
         assertEquals(5000L, pins.single()?.ttlMs)
         assertTrue(cue.camera(NexusPin("CAM", ttlMs = 9000)))
         assertTrue(cue.beforeCapture())
-        assertEquals(500L, testScheduler.currentTime)
+        assertEquals(650L, testScheduler.currentTime)
         assertEquals("MIC · CAM", pins.last()?.title)
         assertEquals(9000L, pins.last()?.ttlMs)
         cue.camera(null)
@@ -94,6 +94,9 @@ class AssistantLiveLifecycleTest {
     }
 
     @Test fun modelIdIsPrintableAsciiOrEmptyForDefault() {
+        assertEquals("models/live-2.0", normalizedLiveModel("  models/live-2.0\n"))
+        assertEquals("", normalizedLiveModel("   "))
+        assertNull(normalizedLiveModel("two words"))
         assertTrue(validLiveModel(""))
         assertTrue(validLiveModel("models/live-2.0"))
         listOf("two words", "a\tb", "x\n", "é", "x".repeat(129)).forEach { assertFalse(validLiveModel(it)) }

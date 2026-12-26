@@ -555,9 +555,9 @@ class AssistantPluginService : NexusPluginService() {
             return started
         }
 
-        private val privacy = LivePrivacyCue(SystemClock::elapsedRealtime) { model ->
+        private val privacy = LivePrivacyCue(SystemClock::elapsedRealtime, { model ->
             (if (model == null) nexusClient?.hidePin() else nexusClient?.showPin(model)) == NexusSdkResult.SENT
-        }
+        }, { controller.cameraShown(it) })
 
         override fun pin(model: NexusPin?) = privacy.camera(model)
         override fun microphoneCue(active: Boolean) = privacy.microphone(active)

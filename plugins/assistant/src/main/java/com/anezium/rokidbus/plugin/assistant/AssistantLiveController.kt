@@ -141,6 +141,8 @@ internal class AssistantLiveController(
 
     private fun updateCue() = host.microphoneCue(acquired && running && status.state != LiveState.MUTED && unworn == null)
 
+    fun cameraShown(at: Long) = vision.cameraShown(at)
+
     fun hubError(code: String) {
         when (code) {
             ActivitySurfaceContract.ERROR_ACTIVITY_DISABLED -> stop("Live activities disabled")
@@ -231,7 +233,7 @@ internal class AssistantLiveController(
                 render("Vision unavailable")
                 return false
             }
-            "live-blind" -> vision.stop()
+            "live-blind" -> vision.stop(wearer = true)
             else -> return false
         }
         return true
