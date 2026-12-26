@@ -186,11 +186,11 @@ internal class AssistantToolExecutionPhase(
     val budgetExhausted: Boolean
         get() = executedCalls >= maxExecutedCalls
 
-    suspend fun execute(call: AssistantToolCall): AssistantToolResult {
+    suspend fun execute(call: AssistantToolCall, claimAction: ((JSONObject) -> Boolean)? = null): AssistantToolResult {
         beforeExecution()
         var restoreProgress = true
         try {
-            val result = executeCall(call)
+            val result = executeCall(call, claimAction)
             restoreProgress = result is AssistantToolResult.Error ||
                 definitionsByName[call.name]?.retiresProgressOnSuccess != true
             return result
@@ -199,7 +199,7 @@ internal class AssistantToolExecutionPhase(
         }
     }
 
-    private suspend fun executeCall(call: AssistantToolCall): AssistantToolResult {
+    private suspend fun executeCall(call: AssistantToolCall, claimAction: ((JSONObject) -> Boolean)?): AssistantToolResult {
         resultsByCallId[call.callId]?.let { result -> return result }
 
         val definition = definitionsByName[call.name]
@@ -218,7 +218,8 @@ internal class AssistantToolExecutionPhase(
         if (
             executedCalls >= maxExecutedCalls ||
             (executionsByName[definition.name] ?: 0) >= definition.maxExecutionsPerTurn ||
-            guarded && definition.name in executedSideEffectingTools
+            guarded && definition.name in executedSideEffectingTools ||
+            definition.sideEffecting && claimAction?.invoke(validation.arguments) == false
         ) {
             return memoize(call, AssistantToolResult.Error(TOOL_ERROR_ALREADY_USED))
         }
@@ -235,6 +236,10 @@ internal class AssistantToolExecutionPhase(
             AssistantToolResult.Error(definition.executionFailureCode)
         }
         return memoize(call, result)
+    }
+
+    fun releaseUnexecutedAction(name: String) {
+        executedSideEffectingTools.remove(name)
     }
 
     private fun memoize(

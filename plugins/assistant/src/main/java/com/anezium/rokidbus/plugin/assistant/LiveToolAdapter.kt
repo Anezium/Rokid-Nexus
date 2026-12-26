@@ -1,5 +1,6 @@
 package com.anezium.rokidbus.plugin.assistant
 
+import com.anezium.rokidbus.shared.skills.CanonicalJson
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -19,18 +20,18 @@ internal class LiveToolAdapter(
     private fun phase() = registry.newExecutionPhase(features, workspace?.version, workspace)
     private var turn = phase()
     private val initialVersion = workspace?.version
-    private val actions = mutableSetOf<String>()
+    private val actions = mutableSetOf<Pair<String, String>>()
     private val seen = mutableSetOf<String>()
     val names get() = turn.availableDefinitions.map { it.name }
 
     fun valid(): Boolean = workspace?.version == initialVersion &&
         workspace?.finalEffectsAllowed() != false && workspace?.isUsable() != false
 
-    fun sideEffecting(name: String) = turn.availableDefinitions.any { it.name == name && it.sideEffecting }
-
-    fun nextTurn() {
-        seen.clear()
-        actions.clear()
+    fun nextTurn(preserveActions: Boolean = false) {
+        if (!preserveActions) {
+            seen.clear()
+            actions.clear()
+        }
         advance()
         workspace = workspace?.let(renew)
         memory.endTurn()
@@ -49,18 +50,29 @@ internal class LiveToolAdapter(
         }
     }
 
-    suspend fun execute(call: AssistantToolCall, event: (LiveToolEvent) -> Unit): JSONObject {
+    suspend fun execute(
+        call: AssistantToolCall,
+        dispatched: () -> Unit = {},
+        event: (LiveToolEvent) -> Unit,
+    ): JSONObject {
         currentCoroutineContext().ensureActive()
         if (call.callId.length !in 1..128 || call.argumentsJson.length > 65536 ||
             seen.size >= 1024 || !seen.add(call.callId)
         ) return liveJson("ok" to false, "code" to TOOL_ERROR_INVALID_CALL)
         // Plugin operations may normally run more than once. A retried Live action, even with
         // a different call id, must not dispatch another write after a barge-in.
-        val action = sideEffecting(call.name)
-        if (action && !actions.add(call.name)) return liveJson("ok" to false, "code" to TOOL_ERROR_ALREADY_USED)
-        val result = withTimeoutOrNull(20_000) { turn.execute(call) }
-            ?: return if (action) liveJson("ok" to false, "status" to "outcome_unknown")
-            else liveJson("ok" to false, "code" to "timeout")
+        var action: Pair<String, String>? = null
+        val result = withTimeoutOrNull(20_000) {
+            turn.execute(call) claim@{ arguments ->
+                val key = call.name to CanonicalJson.write(arguments)
+                if (!actions.add(key)) return@claim false
+                action = key
+                dispatched()
+                true
+            }
+        } ?: return if (action != null) {
+            liveJson("ok" to false, "status" to "outcome_unknown")
+        } else liveJson("ok" to false, "code" to "timeout")
         currentCoroutineContext().ensureActive()
         val output = when (result) {
             is AssistantToolResult.Json -> JSONObject(result.text)
@@ -69,6 +81,13 @@ internal class LiveToolAdapter(
             is AssistantToolResult.Image -> liveJson("ok" to false, "code" to "unsupported_image")
         }
         val status = output.optString("status")
+        // A timeout or unknown dispatch may already have changed the world. Only an
+        // explicit no-effect outcome allows a retry of the same validated arguments.
+        if (action != null && (status == "needs_input" || output.optString("dispatch") == "none" ||
+                result is AssistantToolResult.Error && result.code in setOf("plugin_operation_unavailable", "camera_unavailable"))) {
+            action?.let(actions::remove)
+            turn.releaseUnexecutedAction(call.name)
+        }
         val provider = output.optString("provider")
         val label = output.optString("operation").ifBlank { call.name.replace('_', ' ') }
         val summary = when {

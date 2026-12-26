@@ -1,5 +1,9 @@
 package com.anezium.rokidbus.plugin.assistant
 
+import com.anezium.rokidbus.shared.skills.SkillChoice
+import com.anezium.rokidbus.shared.skills.SkillEffect
+import com.anezium.rokidbus.shared.skills.SkillInputRequest
+import com.anezium.rokidbus.shared.skills.SkillStatus
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -45,6 +49,36 @@ class LiveToolAdapterTest {
         assertTrue(call("a").getBoolean("ok"))
         assertFalse(call("c").getBoolean("ok"))
         assertEquals(2, calls)
+    }
+
+    @Test fun claimOnlyValidatedActionsAndRetryChoicesWithoutReplayingCanonicalDuplicates() = runTest {
+        val entry = skillEntry("save", """{"type":"object","properties":{
+            "ref":{"type":"string","maxLength":64},"label":{"type":"string","maxLength":40}}}""", SkillEffect.ACTION)
+        val transport = FakeSkillTransport()
+        val gateway = AssistantSkillGateway(transport).also { transport.gateway = it }
+        val memory = AssistantSkillMemory()
+        val tool = PluginSkillTool(entry, gateway, { "test-session" }, { "test-turn" }, memory)
+        val adapter = LiveToolAdapter(AssistantToolRegistry(emptyList(), dynamicDefinitions = { listOf(tool) }), memory)
+        var dispatched = 0
+        suspend fun call(id: String, args: String) = adapter.execute(AssistantToolCall(id, entry.alias, args),
+            dispatched = { dispatched++ }) {}
+        assertEquals(TOOL_ERROR_INVALID_CALL, call("bad", """{"ref":42}""").getString("code"))
+        assertEquals(0, dispatched)
+        val ref = "r_NORTHNORTHNORTHNORTHNO"
+        transport.handler = { skillResult(it, SkillStatus.NEEDS_INPUT, input = SkillInputRequest("ambiguous",
+            "Which?", listOf(SkillChoice("North", null, ref)))) }
+        repeat(2) { assertEquals("needs_input", call("ask$it", "{}").getString("status")) }
+        val chosen = adapter.select(memory.hudChoices()!!.token, 0)!!
+        assertEquals(ref, JSONObject(chosen.second).getString("ref"))
+        adapter.nextTurn(preserveActions = true)
+        transport.handler = { skillResult(it) }
+        assertEquals("completed", call("save", """{"ref":"$ref","label":"A"}""").getString("status"))
+        assertEquals("completed", call("other", """{"ref":"$ref","label":"B"}""").getString("status"))
+        adapter.nextTurn(preserveActions = true)
+        assertEquals(TOOL_ERROR_ALREADY_USED,
+            call("retry", """{ "label": "A", "ref": "$ref" }""").getString("code"))
+        assertEquals(4, dispatched)
+        assertEquals(4, transport.invocations.size)
     }
 
     @Test fun renewWorkspaceAndRejectAChangedSource() = runTest {

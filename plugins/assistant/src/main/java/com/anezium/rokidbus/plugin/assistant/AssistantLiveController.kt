@@ -73,6 +73,8 @@ internal class AssistantLiveController(
     private var inputItem: String? = null
     private var toolRounds = 0
     private var toolsStarted = 0L
+    private var resetTools = false
+    private var completedTurn = false
     // Realtime input transcription is asynchronous and may trail response.done.
     private val pendingAnswers = linkedMapOf<String, Pair<String, Boolean>>()
     private var answer = ""
@@ -81,6 +83,7 @@ internal class AssistantLiveController(
     private var pendingChoice: String? = null
     private val activeCalls = mutableMapOf<String, Job>()
     private val dispatchedActions = mutableSetOf<String>()
+    private val awaitingResults = mutableSetOf<String>()
     private val toolLock = Mutex()
     private var flareJob: Job? = null
     private var showingFlare: String? = null
@@ -226,9 +229,14 @@ internal class AssistantLiveController(
                 nextKeepAlive = now() + 45_000
                 output.pauseAudio()
                 change(LiveState.MUTED)
+                pendingChoice = null
                 interrupt()
             } else return false
-            "live-unmute" -> if (state == LiveState.MUTED && output.resumeAudio()) change(LiveState.LISTENING) else return false
+            "live-unmute" -> {
+                if (state != LiveState.MUTED || !output.resumeAudio()) return false
+                transport.resumeInput()
+                change(LiveState.LISTENING)
+            }
             "live-see" -> if (unworn != null || !vision.start(wearer = true)) {
                 render("Vision unavailable")
                 return false
@@ -246,6 +254,7 @@ internal class AssistantLiveController(
         val selected = setup?.tools?.select(parts.first(), parts.last().toIntOrNull() ?: return) ?: return
         pendingChoice = null
         lastSpeech = now()
+        beginInput()
         user = selected.first
         transport.choice(selected.second)
     }
@@ -264,7 +273,7 @@ internal class AssistantLiveController(
             LiveEvent.SessionEnding -> stop("Live session limit reached. Start Live again to continue.")
             is LiveEvent.ReplyFailed -> host.notice(NexusNotice(title = "Live", body = event.message))
             LiveEvent.SpeechStarted -> {
-                lastSpeech = now()
+                beginInput()
                 if (output.draining) {
                     playingItem?.let { transport.truncate(it, output.playedMs) }
                     output.flush()
@@ -289,7 +298,10 @@ internal class AssistantLiveController(
                     change(LiveState.SPEAKING)
                 } else needsText = true
             }
-            is LiveEvent.InputItem -> inputItem = event.id
+            is LiveEvent.InputItem -> {
+                beginInput()
+                inputItem = event.id
+            }
             is LiveEvent.Transcript -> {
                 if (event.user) {
                     val late = event.itemId?.let(pendingAnswers::remove)
@@ -302,13 +314,25 @@ internal class AssistantLiveController(
                         return
                     }
                     if (event.itemId != null && inputItem != null && event.itemId != inputItem) return
-                    if (event.text.isNotBlank()) lastSpeech = now()
+                    if (event.text.isNotBlank()) beginInput()
                     user = (if (event.replace) event.text else user + event.text).take(8192)
                 } else answer = (if (event.replace) event.text else answer + event.text).take(NoticeSurfaceContract.MAX_BODY_CHARS)
             }
             is LiveEvent.Calls -> execute(event.calls)
-            is LiveEvent.Cancel -> cancelReads(event.ids)
+            is LiveEvent.Cancel -> {
+                awaitingResults.removeAll(event.ids)
+                cancelReads(event.ids)
+            }
             LiveEvent.Done -> finishTurn()
+        }
+    }
+
+    private fun beginInput() {
+        lastSpeech = now()
+        if (completedTurn && activeCalls.isEmpty()) {
+            setup?.tools?.nextTurn()
+            completedTurn = false
+            resetTools = false
         }
     }
 
@@ -319,6 +343,13 @@ internal class AssistantLiveController(
             transport.results(calls.map { it to liveJson("ok" to false, "code" to "unavailable") })
             return
         }
+        if (resetTools) {
+            // A retry can arrive before another speech event. Renew the budget without
+            // losing the record of writes that were dispatched before interruption.
+            prepared.tools.nextTurn(preserveActions = true)
+            resetTools = false
+            completedTurn = false
+        }
         if (toolRounds++ == 0) toolsStarted = now()
         if (toolRounds > SkillLimits.ASSISTANT_MAX_TOOL_ROUNDS ||
             now() - toolsStarted >= SkillLimits.ASSISTANT_TURN_DEADLINE_MS
@@ -327,11 +358,11 @@ internal class AssistantLiveController(
         // cancellation can remove a queued sibling without aborting an already dispatched write.
         val outputs = mutableListOf<Pair<AssistantToolCall, JSONObject>>()
         val jobs = calls.map { call ->
+            awaitingResults += call.callId
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     toolLock.withLock {
-                        if (prepared.tools.sideEffecting(call.name)) dispatchedActions += call.callId
-                        val result = prepared.tools.execute(call) { event ->
+                        val result = prepared.tools.execute(call, dispatched = { dispatchedActions += call.callId }) { event ->
                             if (event.choices != null) {
                                 pendingChoice = event.choices.token
                                 host.notice(hud.choices(event.choices))
@@ -357,8 +388,10 @@ internal class AssistantLiveController(
         jobs.forEach { it.start() }
         scope.launch {
             jobs.joinAll()
+            val deliver = outputs.filter { it.first.callId in awaitingResults }
+            calls.forEach { awaitingResults.remove(it.callId) }
             if (!prepared.valid()) stop("Workspace access changed")
-            else if (outputs.isNotEmpty()) transport.results(outputs)
+            else if (deliver.isNotEmpty()) transport.results(deliver)
         }
     }
 
@@ -368,7 +401,8 @@ internal class AssistantLiveController(
 
     private fun interrupt() {
         cancelReads(activeCalls.keys.toSet())
-        pendingChoice = null
+        toolRounds = 0
+        resetTools = true
         inputItem = null
         output.flush()
         playingItem = null
@@ -377,7 +411,6 @@ internal class AssistantLiveController(
         user = ""
         hadImage = false
         needsText = false
-        // Only a completed turn retires action guards. A barge-in can retry a committed call.
         if (state == LiveState.SPEAKING) change(LiveState.LISTENING)
     }
 
@@ -409,7 +442,8 @@ internal class AssistantLiveController(
         needsText = false
         toolRounds = 0
         inputItem = null
-        if (activeCalls.isEmpty()) setup?.tools?.nextTurn()
+        resetTools = true
+        completedTurn = true
         if (state == LiveState.SPEAKING && !output.draining) playbackEnded() else host.publish(status)
     }
 

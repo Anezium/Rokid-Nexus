@@ -55,6 +55,7 @@ internal interface LiveSessionTransport {
     fun choice(text: String)
     fun results(outputs: List<Pair<AssistantToolCall, JSONObject>>)
     fun duplex(full: Boolean) = Unit
+    fun resumeInput() = Unit
     fun pauseInput() = Unit
     fun mutedKeepAlive() = Unit
     fun truncate(item: String, playedMs: Long) = Unit

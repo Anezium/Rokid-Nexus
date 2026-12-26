@@ -299,6 +299,66 @@ class AssistantLiveControllerTest {
         assertEquals("Go Live", goLiveAction(VoiceMode.TAP, true, false, "t")?.label)
     }
 
+    @Test fun interruptedAndMutedTurnsRenewToolLimitsAndPreserveWriteProtection() = runTest {
+        val s = start()
+        fun invoke(id: String, name: String) {
+            s.emit(LiveEvent.Calls(listOf(AssistantToolCall(id, "sk_transit__$name", "{}"))))
+            runCurrent()
+        }
+        invoke("a", "save")
+        s.emit(LiveEvent.Interrupted)
+        advanceTimeBy(61_000)
+        invoke("b", "stops")
+        assertEquals("completed", s.results.last().second.getString("status"))
+        assertTrue(s.live.command("live-mute"))
+        advanceTimeBy(61_000)
+        assertTrue(s.live.command("live-unmute"))
+        invoke("c", "stops")
+        assertEquals(3, s.skills.invocations.size)
+        invoke("d", "save")
+        assertEquals(TOOL_ERROR_ALREADY_USED, s.results.last().second.getString("code"))
+        assertEquals(0, s.ended)
+        s.live.stop()
+    }
+
+    @Test fun geminiCancellationOmitsWriteResultAndTrailingCompletionPreservesInputAndGuard() = runTest {
+        val socket = FakeLiveSocket()
+        val s = Session(this, GeminiLiveTransport(socket))
+        s.live.start(worn)
+        runCurrent()
+        s.live.microphoneStarted()
+        socket.listener.opened()
+        fun frame(json: String) {
+            socket.listener.received(json)
+            runCurrent()
+        }
+        fun save(id: String) = frame("""{"toolCall":{"functionCalls":[{"id":"$id","name":"sk_transit__save"}]}}""")
+        frame("""{"setupComplete":{}}""")
+        s.skills.handler = { null }
+        frame("""{"toolCall":{"functionCalls":[{"id":"a","name":"sk_transit__save"},{"id":"b","name":"sk_transit__stops"}]}}""")
+        frame("""{"toolCallCancellation":{"ids":["a"]}}""")
+        s.skills.handler = { skillResult(it) }
+        s.skills.gateway.onResult(skillResult(s.skills.invocations.single()))
+        runCurrent()
+        val results = socket.sent.last().getJSONObject("toolResponse").getJSONArray("functionResponses")
+        assertEquals(1, results.length())
+        assertEquals("b", results.getJSONObject(0).getString("id"))
+        assertTrue(s.skills.cancels.isEmpty())
+        frame("""{"serverContent":{"interrupted":true}}""")
+        frame("""{"serverContent":{"inputTranscription":{"text":"new question"}}}""")
+        frame("""{"serverContent":{"turnComplete":true}}""")
+        save("retry")
+        val duplicate = socket.sent.last().getJSONObject("toolResponse").getJSONArray("functionResponses")
+        assertEquals(TOOL_ERROR_ALREADY_USED, duplicate.getJSONObject(0).getJSONObject("response").getString("code"))
+        assertEquals(2, s.skills.invocations.size)
+        frame("""{"serverContent":{"outputTranscription":{"text":"answer"},"turnComplete":true}}""")
+        assertEquals(listOf("new question", "answer"), s.history.threads().single().messages.map { it.text })
+        frame("""{"serverContent":{"inputTranscription":{"text":"again"}}}""")
+        save("fresh")
+        assertEquals(3, s.skills.invocations.size)
+        s.live.stop()
+    }
+
     @Test fun interruptedWriteReturnsOnceAndCannotBeReplayed() = runTest {
         val s = start()
         s.skills.handler = { null }

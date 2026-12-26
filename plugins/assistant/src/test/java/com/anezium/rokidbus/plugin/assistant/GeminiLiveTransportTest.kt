@@ -57,6 +57,24 @@ class GeminiLiveTransportTest {
         assertEquals(LiveEvent.Failed, socket.events.last())
     }
 
+    @Test fun mutedSilenceCannotResumeOutputButEveryFreshInputCan() {
+        val socket = FakeLiveSocket()
+        val transport = GeminiLiveTransport(socket)
+        socket.start(transport)
+        val audio = """{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm","data":"AQI="}}]}}}"""
+        for (resume in listOf<() -> Unit>(transport::resumeInput, { transport.audio(ByteArray(2)) }, { transport.choice("x") })) {
+            socket.listener.received("""{"serverContent":{"turnComplete":true}}""")
+            socket.events.clear()
+            transport.interrupt()
+            transport.mutedKeepAlive()
+            socket.listener.received(audio)
+            assertTrue(socket.events.isEmpty())
+            resume()
+            socket.listener.received(audio)
+            assertTrue(socket.events.single() is LiveEvent.Audio)
+        }
+    }
+
     @Test fun pauseSilenceSuppressionCancellationAndExpiry() {
         val socket = FakeLiveSocket()
         val transport = GeminiLiveTransport(socket)
