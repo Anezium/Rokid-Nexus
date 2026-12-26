@@ -211,13 +211,18 @@ class AssistantPagesTest {
         assertSame(frame, pages.open(key, "refresh", true))
         assertEquals(id, frame.threadId)
         assertEquals(listOf("question", "answer"), frame.local!!.messages.map { it.text })
-        // Partial SPP link_lost closes only that frame; Retry reopens it with its unsaved history intact.
+        // Partial SPP link_lost expires visibility only; Retry (refresh=true) restores the unsaved
+        // history, while a fresh OPEN after Back creates a new conversation.
         pages.visibility(key, true, null)
         pages.expireFrame(key)
         assertNull(pages.visible(key))
-        assertSame(frame, pages.open(key, "retry-open", false))
+        assertSame(frame, pages.open(key, "retry-refresh", true))
         assertEquals(id, frame.threadId)
         assertEquals(listOf("question", "answer"), frame.local!!.messages.map { it.text })
+        val fresh = pages.open(key, "fresh-open", false)
+        assertNotSame(frame, fresh)
+        assertNotEquals(id, fresh.threadId)
+        assertNull(fresh.local)
         pages.visibility(key, true, null)
         pages.visibility(key, false, null)
         assertNull(pages.visible(key))

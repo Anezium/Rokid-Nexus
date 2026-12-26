@@ -495,10 +495,7 @@ internal class AssistantLiveController(
             return
         }
         turnInFlight = true
-        if (typedInput) {
-            typedResponseStarted = true
-            mutedTurnPending = false
-        }
+        if (typedInput) typedResponseStarted = true
         if (resetTools) {
             // Completed turns clear the action guard even if a tool call arrives before
             // inputTranscription; interrupted turns keep dispatched writes protected.
