@@ -22,7 +22,9 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 internal fun skillSchema(json: String): SkillSchema.ObjectType =
@@ -256,11 +258,27 @@ class AssistantSkillsTest {
 
         val chips = memory.hudChoices()!!
         assertNull(memory.select("forged", 1))
-        assertEquals("Central South", memory.select(chips.token, 1))
+        val routed = mutableListOf<String>()
+        fun choose(admit: Boolean) = memory.routeChoice(
+            "${AssistantSkillMemory.CHOICE_ACTION_PREFIX}${chips.token}:1", false, "thread-1",
+            admit = { assertNull(it); admit }, busy = { routed += "busy" },
+            tap = { routed += it }, page = { _, _ -> fail("Tap choice became a page turn") },
+        )
+        choose(false)
+        assertSame(chips, memory.hudChoices())
+        choose(true)
+        assertEquals(listOf("busy", "Central South"), routed)
         assertNull(memory.select(chips.token, 1))
         assertTrue(memory.promptContext()!!.contains("r_SOUTHSOUTHSOUTHSOUTHSO"))
         memory.endTurn()
         assertFalse(memory.promptContext().orEmpty().contains("selected"))
+
+        tool(skillEntry("search_stops")).execute(AssistantToolCall("c2", "x", "{}"), JSONObject())
+        val next = memory.hudChoices()!!
+        memory.routeChoice("${AssistantSkillMemory.CHOICE_ACTION_PREFIX}${next.token}:0", true, "thread-1",
+            admit = { it == "thread-1" }, busy = { fail("unexpected refusal") },
+            tap = { fail("unexpected Tap") }, page = { thread, label -> routed += "$thread $label" })
+        assertEquals("thread-1 Central North", routed.last())
     }
 
     @Test

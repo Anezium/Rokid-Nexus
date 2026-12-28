@@ -31,6 +31,14 @@ class PhoneNoticeStateTest {
         assertFalse(notice.payload.has("backdrop"))
     }
 
+    @Test fun transientSurvivesForwardingAndUpdates() {
+        val shown = show("relay", showPayload("relay").put("transient", true)) as PhoneNoticeShowResult.Accepted
+        assertTrue(shown.notice.payload.getBoolean("transient"))
+        val refreshed = update("relay", JSONObject().put("body", "Thinking")) as PhoneNoticeUpdateResult.Accepted
+        assertTrue(refreshed.notice.content.transient)
+        assertFalse(refreshed.notice.payload.has("transient"))
+    }
+
     @Test
     fun `relays a requested wake on show and rejects it on update`() {
         val shown = show("relay", showPayload("relay").put("wakeDisplay", true))

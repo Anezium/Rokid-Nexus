@@ -136,6 +136,10 @@ object BusPaths {
     const val CAMERA_FREEZE_IMAGE_CHUNK = "/camera/freeze/image/chunk"
     const val CAMERA_FREEZE_IMAGE_ACK = "/camera/freeze/image/ack"
     const val CAMERA_OVERLAY = "/camera/overlay"
+    const val CAMERA_VISION_START = "/camera/vision/start"
+    const val CAMERA_VISION_STOP = "/camera/vision/stop"
+    const val CAMERA_VISION_FRAME = "/camera/vision/frame"
+    const val CAMERA_VISION_STATE = "/camera/vision/state"
     const val CAMERA_SNAPSHOT_REQUEST = "/camera/snapshot/request"
     const val CAMERA_SNAPSHOT_RESULT = "/camera/snapshot/result"
     const val CAMERA_SNAPSHOT_ERROR = "/camera/snapshot/error"
@@ -292,7 +296,8 @@ object BusPaths {
         path == base || path.startsWith("$base/")
 
     fun isProtectedCameraPath(path: String): Boolean =
-        path == CAMERA_SESSION_STATE || path.startsWith("$CAMERA_SESSION_STATE/") ||
+        path.startsWith("/camera/vision/") ||
+            path == CAMERA_SESSION_STATE || path.startsWith("$CAMERA_SESSION_STATE/") ||
             path == CAMERA_LINK_OFFER || path.startsWith("$CAMERA_LINK_OFFER/") ||
             path == CAMERA_FREEZE_RESULT || path.startsWith("$CAMERA_FREEZE_RESULT/") ||
             path == CAMERA_FREEZE_IMAGE_CHUNK || path.startsWith("$CAMERA_FREEZE_IMAGE_CHUNK/") ||
@@ -304,6 +309,7 @@ object BusPaths {
 }
 
 object BusCapabilityBits {
+    const val GLASSES_VISION_STREAM = 1 shl 19
     /** Glasses-only support for the dedicated audio socket; not a plugin capability. */
     const val GLASSES_AUDIO_RELAY = 1 shl 18
     const val IMAGE_SURFACE = 1 shl 1

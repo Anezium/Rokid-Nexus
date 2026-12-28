@@ -10,6 +10,38 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CodexAuthStoreLogicTest {
+    @Test fun voiceSelectionsAreIndependentAndInvalidPreferencesUseDefault() {
+        val prefs = FakeSharedPreferences()
+        val store = CodexAuthStore(prefs, { it }, { it })
+        assertEquals(null, store.liveVoice())
+        store.geminiLiveVoice = "Kore"
+        store.openAiLiveVoice = "coral"
+        assertEquals("Kore", store.liveVoice())
+        store.liveEngine = LiveEngine.OPENAI_REALTIME
+        assertEquals("coral", store.liveVoice())
+        store.setLiveVoice(store.liveEngine, null)
+        assertEquals(null, store.openAiLiveVoice)
+        assertEquals("Kore", store.geminiLiveVoice)
+        prefs.edit().putString("live_voice.GEMINI_LIVE", "coral").apply()
+        assertEquals(null, store.geminiLiveVoice)
+        store.openAiLiveVoice = "invalid"
+        assertEquals(null, store.openAiLiveVoice)
+    }
+
+    @Test fun liveKeysAndModelsStaySeparateAndVisionIsOnRequest() {
+        val prefs = FakeSharedPreferences()
+        val store = CodexAuthStore(prefs, { it.reversed() }, { it.reversed() })
+        assertEquals(VoiceMode.TAP, store.voiceMode)
+        assertEquals(LiveEngine.GEMINI_LIVE, store.liveEngine)
+        assertEquals(LiveVisionPolicy.ON_REQUEST, store.liveVisionPolicy)
+        store.geminiLiveApiKey = "example"
+        assertEquals("elpmaxe", prefs.getString("gemini_live_key", null))
+        assertEquals("example", store.liveKey())
+        store.liveModel = "custom"
+        store.liveEngine = LiveEngine.OPENAI_REALTIME
+        assertEquals(LiveEngine.OPENAI_REALTIME.defaultModel, store.liveModel)
+        assertEquals(null, store.liveKey())
+    }
     @Test
     fun conversationSettingsHaveExpectedDefaults() {
         val store = CodexAuthStore(FakeSharedPreferences())

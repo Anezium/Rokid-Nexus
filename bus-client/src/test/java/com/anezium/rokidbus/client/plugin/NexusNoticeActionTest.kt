@@ -16,6 +16,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NexusNoticeActionTest {
+    @Test fun transientShowReachesThePhone() {
+        val fixture = approvedFixture()
+        assertEquals(NexusSdkResult.SENT, fixture.client.showNotice(NexusNotice(body = "Thinking", transient = true)))
+        val (path, payload) = fixture.transport.sends.single()
+        assertEquals(BusPaths.NOTICE_SHOW, path)
+        assertTrue(payload.getBoolean("transient"))
+    }
+
     private class RecordingCallbacks : NexusPluginCallbacks {
         val events = mutableListOf<String>()
 

@@ -840,6 +840,7 @@ data class NexusNotice(
     val destination: NexusPageDestination? = null,
     val eventKey: String? = null,
     val conversation: Boolean = false,
+    val transient: Boolean = false,
 ) {
     init {
         require(eventKey == null || NoticeSurfaceContract.isValidEventKey(eventKey)) { "eventKey must be a safe id" }
@@ -881,6 +882,7 @@ data class NexusNotice(
             if (backdrop) put("backdrop", true)
             destination?.let { put(NoticeSurfaceContract.FIELD_DESTINATION, PageTemplateContract.encodeDestination(it.toContract())) }
             eventKey?.let { put(NoticeSurfaceContract.FIELD_EVENT_KEY, it) }
+            if (transient) put("transient", true)
             if (conversation) put(NoticeSurfaceContract.FIELD_CONVERSATION, true)
             image?.let { metadata ->
                 if (imageBytes != null) putNoticeImage(metadata, imageBytes)

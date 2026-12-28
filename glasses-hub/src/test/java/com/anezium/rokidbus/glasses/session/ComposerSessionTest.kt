@@ -1281,6 +1281,64 @@ class ComposerSessionTest {
     }
 
     @Test
+    fun `generic destinations open from root and history with a local fallback offline`() {
+        for (history in listOf(false, true)) for (offline in listOf(false, true)) {
+            reset()
+            val entry = conversationNotice("q", "Question", "Answer").copy(conversation = false)
+            arrive(if (history) entry.copy(body = null, lines = listOf("The", "answer")) else entry)
+            openRoot(at = 1_000)
+            val card = screen().blocks.first() as ScreenBlock.Card
+            assertEquals(NoticeCardKind.GENERIC, root().stops.first().notice?.kind)
+            assertEquals("Question", card.primary)
+            assertEquals(if (history) "The answer" else "Answer", card.secondary)
+            if (history) {
+                val local = LocalPages({ model.history }, { emptyList() }, { emptyList() }, { true }, { "14:02" }, { wallNow })
+                repeat(root().stops.indexOfFirst { it.kind == RootStopKind.NOTIFICATIONS }) { send(SessionEvent.Step(1, 1_900L + it)) }
+                send(SessionEvent.Enter(2_000))
+                send(SessionEvent.PageResponse(local.answer(requestOf()), 2_100))
+            }
+            if (offline) send(SessionEvent.LinkLost)
+            send(SessionEvent.Enter(2_200))
+            val saved = model.history.entries.single()
+            assertEquals(if (offline) HistoryState.NEW else HistoryState.SEEN, saved.state)
+            assertEquals(if (offline) RootStops.NOTICE_PAGE_ID else "relay:thread", top().pageId)
+            assertEquals(if (offline) NotificationHistory.entryParams(saved.id) else destination("q").paramsJson, top().paramsJson)
+        }
+    }
+
+    @Test
+    fun `generic previews never repeat the primary text`() {
+        for (title in listOf(" ", "Answer")) {
+            val notice = conversationNotice("q", title, "Answer").copy(conversation = false)
+            val preview = NotificationHistory().generic(HistoryEntry("1", notice))
+            assertEquals("Answer", preview.text)
+            assertNull(preview.card?.secondary)
+        }
+    }
+
+    @Test
+    fun `a withdrawn generic destination opens the saved copy even while linked`() {
+        for (history in listOf(false, true)) {
+            reset()
+            arrive(conversationNotice("q", "Question", "Answer", "assistant").copy(conversation = false))
+            openRoot(at = 1_000)
+            // The displayed stop may predate the withdrawal.
+            model = model.copy(history = model.history.withdraw("assistant", "q"))
+            if (history) {
+                val local = LocalPages({ model.history }, { emptyList() }, { emptyList() }, { true }, { "14:02" }, { wallNow })
+                repeat(root().stops.indexOfFirst { it.kind == RootStopKind.NOTIFICATIONS }) { send(SessionEvent.Step(1, 1_900L + it)) }
+                send(SessionEvent.Enter(2_000))
+                send(SessionEvent.PageResponse(local.answer(requestOf()), 2_100))
+            }
+            send(SessionEvent.Enter(2_200))
+            val saved = model.history.entries.single()
+            assertEquals(HistoryState.WITHDRAWN, saved.state)
+            assertEquals(RootStops.NOTICE_PAGE_ID, top().pageId)
+            assertEquals(NotificationHistory.entryParams(saved.id), top().paramsJson)
+        }
+    }
+
+    @Test
     fun `a Notifications row opens the exact thread and marks its entry seen`() {
         arrive(NoticeEntry("todo", "Todo", "Milk", null, atWallMs = wallNow))
         arrive(conversationNotice("t1", "Ana", "on est devant"))

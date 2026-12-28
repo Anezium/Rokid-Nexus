@@ -109,6 +109,7 @@ internal class AssistantToolRegistry(
         AssistantToolSessionContext(active = true)
     },
     private val progressReporter: (String) -> Unit = {},
+    private val observeTool: (String) -> Unit = {},
     /** Plugin operations for the current turn, named by hub aliases under the reserved prefix. */
     private val dynamicDefinitions: () -> List<AssistantToolDefinition> = { emptyList() },
 ) {
@@ -160,7 +161,10 @@ internal class AssistantToolRegistry(
         AssistantToolExecutionPhase(
             availableDefinitions(features, workspaceVersion, workspaceTurn),
             progressReporter,
-            beforeExecution = { workspaceTurn?.beforeSend(false) },
+            beforeExecution = { name ->
+                workspaceTurn?.beforeSend(false)
+                observeTool(name)
+            },
             maxExecutedCalls = maxExecutedCalls,
         )
 
@@ -173,7 +177,7 @@ internal class AssistantToolRegistry(
 internal class AssistantToolExecutionPhase(
     val availableDefinitions: List<AssistantToolDefinition>,
     private val progressReporter: (String) -> Unit,
-    private val beforeExecution: () -> Unit = {},
+    private val beforeExecution: (String) -> Unit = {},
     private val maxExecutedCalls: Int = SkillLimits.ASSISTANT_MAX_EXECUTED_CALLS,
 ) {
     private val definitionsByName = availableDefinitions.associateBy(AssistantToolDefinition::name)
@@ -186,11 +190,11 @@ internal class AssistantToolExecutionPhase(
     val budgetExhausted: Boolean
         get() = executedCalls >= maxExecutedCalls
 
-    suspend fun execute(call: AssistantToolCall): AssistantToolResult {
-        beforeExecution()
+    suspend fun execute(call: AssistantToolCall, claimAction: ((JSONObject) -> Boolean)? = null): AssistantToolResult {
+        beforeExecution(call.name)
         var restoreProgress = true
         try {
-            val result = executeCall(call)
+            val result = executeCall(call, claimAction)
             restoreProgress = result is AssistantToolResult.Error ||
                 definitionsByName[call.name]?.retiresProgressOnSuccess != true
             return result
@@ -199,7 +203,7 @@ internal class AssistantToolExecutionPhase(
         }
     }
 
-    private suspend fun executeCall(call: AssistantToolCall): AssistantToolResult {
+    private suspend fun executeCall(call: AssistantToolCall, claimAction: ((JSONObject) -> Boolean)?): AssistantToolResult {
         resultsByCallId[call.callId]?.let { result -> return result }
 
         val definition = definitionsByName[call.name]
@@ -218,7 +222,8 @@ internal class AssistantToolExecutionPhase(
         if (
             executedCalls >= maxExecutedCalls ||
             (executionsByName[definition.name] ?: 0) >= definition.maxExecutionsPerTurn ||
-            guarded && definition.name in executedSideEffectingTools
+            guarded && definition.name in executedSideEffectingTools ||
+            definition.sideEffecting && claimAction?.invoke(validation.arguments) == false
         ) {
             return memoize(call, AssistantToolResult.Error(TOOL_ERROR_ALREADY_USED))
         }
@@ -235,6 +240,10 @@ internal class AssistantToolExecutionPhase(
             AssistantToolResult.Error(definition.executionFailureCode)
         }
         return memoize(call, result)
+    }
+
+    fun releaseUnexecutedAction(name: String) {
+        executedSideEffectingTools.remove(name)
     }
 
     private fun memoize(

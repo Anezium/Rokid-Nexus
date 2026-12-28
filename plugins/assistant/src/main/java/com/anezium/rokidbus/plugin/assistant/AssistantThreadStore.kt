@@ -11,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArraySet
 
 data class AssistantThreadMessage(
     val role: String,
@@ -283,11 +284,19 @@ class AssistantThreadStore private constructor(
         }.getOrElse { StoreState() }
     }
 
+    private val listeners get() = LISTENERS.computeIfAbsent(storeFile.absoluteFile.normalize().path) { CopyOnWriteArraySet() }
+
+    internal fun addListener(listener: () -> Unit): () -> Unit {
+        listeners.add(listener)
+        return { listeners.remove(listener) }
+    }
+
     private fun persistState(state: StoreState) {
         val capped = state.enforceCapsAndPhotoBudget()
         writeStateFile(capped.state)
         deleteUnreferencedPhotoFiles(capped.state)
         logPhotoBudgetDrop(capped.droppedPhotoCount)
+        listeners.forEach { runCatching(it) }
     }
 
     private fun writeStateFile(state: StoreState) {
@@ -584,6 +593,7 @@ class AssistantThreadStore private constructor(
         private const val JSON_PHOTO_PATH = "photoPath"
         private const val JSON_TIMESTAMP_MS = "timestampMs"
 
+        private val LISTENERS = ConcurrentHashMap<String, CopyOnWriteArraySet<() -> Unit>>()
         private val FILE_LOCKS = ConcurrentHashMap<String, Any>()
 
         private fun titleFrom(userText: String): String {

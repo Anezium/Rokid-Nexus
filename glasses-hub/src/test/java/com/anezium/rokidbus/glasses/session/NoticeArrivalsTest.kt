@@ -48,6 +48,15 @@ class NoticeArrivalsTest {
         assertEquals("Bo: on my way", model.preview?.text)
     }
 
+    @Test
+    fun transientInstanceIsConsumedWithoutAnArrival() {
+        val notice = relayNotice(1, "i-1", "Listening")
+        assertNull(arrivals.onNotice(notice.copy(content = notice.content.copy(transient = true))))
+        assertNull(arrivals.onNotice(notice))
+        arrive(relayNotice(2, "i-2", "Answer"))
+        assertEquals(1, model.notificationCount)
+    }
+
     private fun arrive(notice: NexusNoticeSurface) {
         val event = arrivals.onNotice(notice)
         assertEquals(RootStops.NOTIFICATIONS_PAGE_ID, event?.preview?.pageId)

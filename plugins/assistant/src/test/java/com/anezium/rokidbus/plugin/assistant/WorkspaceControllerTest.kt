@@ -12,6 +12,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -232,6 +233,35 @@ class WorkspaceControllerTest {
             assertTrue(fixture.controller.isCurrent(context))
             fixture.store.publish(previous.copy(documents = emptyList(), indexedAtMs = 3_000))
             assertFalse(fixture.controller.isCurrent(context))
+        } finally { fixture.scope.cancel() }
+    }
+
+    @Test
+    fun `Live can adopt a validated index until it supplies evidence and retains that boundary across turns`() = runBlocking {
+        val fixture = fixture()
+        try {
+            val store = fixture.store
+            store.selectTree(WorkspaceStoreTest.TREE, "Documents", enable = true)
+            val controller = fixture.controller
+            assertNull(controller.nextLiveTurn(null))
+            val index = WorkspaceIndex(store.snapshot().state.settings.generation,
+                listOf(WorkspaceDocument(WorkspaceEntry("notice", "notice.txt", modifiedAtMs = 10, sizeBytes = 20),
+                    listOf(WorkspaceChunk(0, "Notice is two months.")))), 1_000)
+            store.publish(index)
+            val unused = controller.nextLiveTurn(null)!!
+            store.publish(index.copy(documents = emptyList(), indexedAtMs = 2000))
+            assertFalse(unused.isUsable())
+            assertTrue(unused.finalEffectsAllowed())
+            store.publish(index.copy(indexedAtMs = 3000))
+            val current = controller.nextLiveTurn(unused)!!
+            assertTrue(current.isUsable())
+            assertTrue(current.search("notice", null) is WorkspaceToolOutcome.Text)
+            assertTrue(current.evidenceSupplied)
+            val next = controller.nextLiveTurn(current)!!
+            assertTrue(next.finalEffectsAllowed())
+            controller.sourceChanged()
+            assertFalse(next.finalEffectsAllowed())
+            assertSame(next, controller.nextLiveTurn(next))
         } finally { fixture.scope.cancel() }
     }
 

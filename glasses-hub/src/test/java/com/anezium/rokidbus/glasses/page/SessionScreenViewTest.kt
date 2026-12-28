@@ -19,6 +19,7 @@ import com.anezium.rokidbus.glasses.session.IconRef
 import com.anezium.rokidbus.glasses.session.NoticePreview
 import com.anezium.rokidbus.glasses.session.RootStops
 import com.anezium.rokidbus.glasses.session.ScreenBlock
+import com.anezium.rokidbus.glasses.session.ScreenHeader
 import com.anezium.rokidbus.glasses.session.SessionEvent
 import com.anezium.rokidbus.glasses.session.SessionScreen
 import com.anezium.rokidbus.glasses.session.SessionScreens
@@ -118,6 +119,20 @@ class SessionScreenViewTest {
         is ImageView -> listOf(root)
         is ViewGroup -> (0 until root.childCount).flatMap { images(root.getChildAt(it)) }
         else -> emptyList()
+    }
+
+    @Test
+    fun `the title relayouts when the trail appears and disappears`() {
+        fun show(trail: String?) = render(SessionScreen(ScreenHeader("TITLE", trail), emptyList(), null))
+        show(null)
+        val title = texts().single { it.text.toString() == "TITLE" }
+        val full = title.width
+        show("1/2")
+        val trail = texts().single { it.text.toString() == "1/2" }
+        assertEquals(12, trail.left - title.right)
+        show(null)
+        assertEquals(full, title.width)
+        assertEquals(0, trail.left - title.right)
     }
 
     private fun assertMinima() {

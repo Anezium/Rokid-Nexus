@@ -8,6 +8,7 @@ import com.anezium.rokidbus.client.plugin.NexusActivityCommandResult
 import com.anezium.rokidbus.client.plugin.NexusNotice
 import com.anezium.rokidbus.client.plugin.NexusNoticeAction
 import com.anezium.rokidbus.client.plugin.NexusNoticeCloseReason
+import com.anezium.rokidbus.client.plugin.NexusPageDestination
 import com.anezium.rokidbus.client.plugin.NexusSdkResult
 import com.anezium.rokidbus.shared.ActivitySurfaceContract
 import com.anezium.rokidbus.shared.NoticeSurfaceContract
@@ -52,6 +53,7 @@ internal class AgentTaskManager(
     interface Host {
         val isApproved: Boolean
         val isSessionOpen: Boolean
+        val hasActiveBand: Boolean
         val supportsNoticeSurface: Boolean
         val supportsLauncherInteractive: Boolean
         fun holdOngoingWork(): Boolean
@@ -234,6 +236,7 @@ internal class AgentTaskManager(
      * session as open here. Results the wearer already read by asking Assistant stay quiet.
      */
     fun onSessionClosed() {
+        if (host.hasActiveBand) return
         val finished = awaitingSessionClose.mapNotNull(taskStore::task)
             .filter { it.unread && it.status.isTerminal && canPresent(it) }
         awaitingSessionClose.clear()
@@ -431,7 +434,7 @@ internal class AgentTaskManager(
                 when {
                     finished == null || !finished.status.isTerminal || !canPresent(finished) ->
                         releaseOngoingWorkIfIdle()
-                    host.isSessionOpen -> awaitingSessionClose += finished.id
+                    host.isSessionOpen || host.hasActiveBand -> awaitingSessionClose += finished.id
                     else -> presentCompletionNotice(finished)
                 }
             }
@@ -487,6 +490,10 @@ internal class AgentTaskManager(
             activityActive = true
             activeActivityTaskId = task.id
         }
+    }
+
+    fun restoreActivity() {
+        running.keys.firstOrNull()?.let(taskStore::task)?.let { publishRunningActivity(it, forceStart = true) }
     }
 
     private fun refreshActivityOrEnd() {
@@ -614,6 +621,7 @@ internal class AgentTaskManager(
             return NexusNotice(
                 title = title,
                 body = body,
+                destination = NexusPageDestination(AssistantPages.TASK + task.id),
                 footer = if (moreReady > 0) "+$moreReady more · ask Assistant" else "tap Read or Later",
                 actions = listOf(
                     NexusNoticeAction(
@@ -644,6 +652,7 @@ internal class AgentTaskManager(
             return if (lines.size > 1) {
                 NexusNotice(
                     title = title,
+                    transient = true,
                     lines = lines,
                     footer = "swipe · back to close",
                     eventKey = "agent-read-${task.id}".take(MAX_NOTICE_EVENT_KEY_CHARS),
@@ -651,6 +660,7 @@ internal class AgentTaskManager(
             } else {
                 NexusNotice(
                     title = title,
+                    transient = true,
                     body = lines.firstOrNull() ?: task.hudNoticeBody(),
                     footer = "back to close",
                     eventKey = "agent-read-${task.id}".take(MAX_NOTICE_EVENT_KEY_CHARS),

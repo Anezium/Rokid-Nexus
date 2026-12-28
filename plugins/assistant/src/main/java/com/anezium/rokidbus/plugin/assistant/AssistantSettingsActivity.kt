@@ -1,15 +1,18 @@
 package com.anezium.rokidbus.plugin.assistant
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
+import android.content.ServiceConnection
 import android.net.Uri
 import android.os.Bundle
+import android.os.IBinder
 import android.text.TextUtils
-import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.anezium.rokidbus.client.ui.BusTheme
 import com.anezium.rokidbus.client.ui.NexusUi
 import kotlinx.coroutines.CoroutineScope
@@ -18,14 +21,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.Date
 
 /**
- * The Assistant home on the phone: the last answer, the saved conversations and background
- * tasks, then one row per group of settings. Each row says how that group is set, so the page
- * answers "what is it doing now" before anything is opened.
+ * The Assistant home on the phone: Live when it is set up, the last exchange, the saved
+ * conversations and background tasks, then one row per group of settings. Each row says how that
+ * group is set, so the page answers "what is it doing now" before anything is opened.
  */
 class AssistantSettingsActivity : Activity() {
     private val authStore by lazy { CodexAuthStore(applicationContext) }
@@ -41,6 +45,21 @@ class AssistantSettingsActivity : Activity() {
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
     private lateinit var topSlot: LinearLayout
+    private val liveCard by lazy {
+        AssistantPhoneUi.LiveCard(this) { action ->
+            if (!AssistantPluginService.liveCommand(action) && action == "live-vision") {
+                Toast.makeText(this, "Vision unavailable", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    private lateinit var liveRow: AssistantPhoneUi.Row
+    private var lastThread: AssistantThread? = null
+    private var liveWatch: Job? = null
+    private var bound = false
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) = Unit
+        override fun onServiceDisconnected(name: ComponentName) = Unit
+    }
     private lateinit var conversationsRow: AssistantPhoneUi.Row
     private lateinit var tasksRow: AssistantPhoneUi.Row
     private lateinit var tasksRunning: View
@@ -64,6 +83,17 @@ class AssistantSettingsActivity : Activity() {
     override fun onStart() {
         super.onStart()
         visible = true
+        liveWatch = scope.launch {
+            var hadLive = AssistantPluginService.liveStatus.value != null
+            combine(AssistantPluginService.liveConnected, AssistantPluginService.liveStatus) { connected, status ->
+                connected to status
+            }.distinctUntilChanged().collect { (_, status) ->
+                val ended = hadLive && status == null
+                hadLive = status != null
+                renderTop(lastThread)
+                if (ended) loadHistory()
+            }
+        }
         workspaceController?.attach(workspaceOwner)
         removeTaskListener = agentTaskStore.addListener { runOnUiThread(::loadHistory) }
         modelRefreshJob = scope.launch {
@@ -77,11 +107,17 @@ class AssistantSettingsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (!bound && !authStore.liveKey().isNullOrBlank()) {
+            bound = bindService(Intent(this, AssistantPluginService::class.java), connection, BIND_AUTO_CREATE)
+        }
         renderSettings()
         loadHistory()
     }
 
     override fun onStop() {
+        liveWatch?.cancel()
+        if (bound) unbindService(connection)
+        bound = false
         modelRefreshJob?.cancel()
         removeTaskListener?.invoke()
         removeTaskListener = null
@@ -106,6 +142,7 @@ class AssistantSettingsActivity : Activity() {
         tasksRunning = tasksHost.getChildAt(1).apply { visibility = View.GONE }
         providerRow = AssistantPhoneUi.navRow(this, "AI provider") { open<AssistantProviderActivity>() }
         answersRow = AssistantPhoneUi.navRow(this, "Answers & voice") { open<AssistantAnswersActivity>() }
+        liveRow = AssistantPhoneUi.navRow(this, "Live voice") { open<AssistantLiveSettingsActivity>() }
         agentRow = AssistantPhoneUi.navRow(this, "Background agent") { open<AssistantAgentSettingsActivity>() }
         memoryRow = AssistantPhoneUi.navRow(this, "Memory & files") { open<AssistantMemoryActivity>() }
         notesRow = AssistantPhoneUi.navRow(this, "Notes & calendar") { open<AssistantProductivityActivity>() }
@@ -115,7 +152,7 @@ class AssistantSettingsActivity : Activity() {
             addView(AssistantPhoneUi.group(context, conversationsRow, tasksHost), NexusUi.block())
             addView(AssistantPhoneUi.label(context, "Settings"), NexusUi.block())
             addView(
-                AssistantPhoneUi.group(context, providerRow, answersRow, agentRow, memoryRow, notesRow),
+                AssistantPhoneUi.group(context, providerRow, answersRow, liveRow, agentRow, memoryRow, notesRow),
                 NexusUi.block(),
             )
             addView(footer(), NexusUi.block())
@@ -167,10 +204,16 @@ class AssistantSettingsActivity : Activity() {
         val provider = AssistantProviders.selected(authStore)
         val ready = AssistantProviders.isReady(authStore, provider)
         val name = AssistantProviders.title(provider)
-        NexusUi.setDotColor(statusDot, if (ready) NexusUi.GREEN else NexusUi.AMBER)
-        statusText.text = if (ready) "$name connected" else "Not connected"
-        providerRow.sub(if (ready) "$name, ${AssistantProviders.modelTitle(authStore, provider)}" else "$name, not connected")
+        val liveReady = !authStore.liveKey().isNullOrBlank()
+        NexusUi.setDotColor(statusDot, if (ready || liveReady) NexusUi.GREEN else NexusUi.AMBER)
+        statusText.text = when {
+            ready -> "$name connected"
+            liveReady -> "${authStore.liveEngine.title} ready"
+            else -> "Not connected"
+        }
+        providerRow.sub(if (ready) "$name, ${AssistantProviders.modelTitle(authStore, provider)}" else if (liveReady) "Set up Tap" else "$name, not connected")
         answersRow.sub(answersSummary(authStore.speakAnswers(), authStore.visualAnswers()))
+        liveRow.sub((if (authStore.voiceMode == VoiceMode.LIVE) "Live" else "Tap") + " · " + authStore.liveEngine.title)
         agentRow.sub(
             when {
                 !authStore.subAgentEnabled() -> "Off"
@@ -216,8 +259,28 @@ class AssistantSettingsActivity : Activity() {
     }
 
     private fun renderTop(thread: AssistantThread?) {
+        lastThread = thread
+        val status = AssistantPluginService.liveStatus.value
+        if (status != null) {
+            if (topSlot.indexOfChild(liveCard.view) < 0) {
+                topSlot.removeAllViews()
+                topSlot.addView(liveCard.view, NexusUi.block())
+            }
+            liveCard.render(status)
+            return
+        }
         topSlot.removeAllViews()
-        if (!AssistantProviders.isReady(authStore, AssistantProviders.selected(authStore))) {
+        val liveReady = !authStore.liveKey().isNullOrBlank()
+        val connected = AssistantPluginService.liveConnected.value
+        if (liveReady) {
+            topSlot.addView(
+                AssistantPhoneUi.group(this, AssistantPhoneUi.launchRow(
+                    this, "Live conversation", liveLaunchDetail(authStore.liveEngine.title, connected),
+                    "Start Live".takeIf { connected }, ::startLive,
+                )),
+                NexusUi.block(),
+            )
+        } else if (!AssistantProviders.isReady(authStore, AssistantProviders.selected(authStore))) {
             topSlot.addView(
                 AssistantPhoneUi.hint(this, "Assistant needs an AI provider before it can answer. A ChatGPT plan is enough."),
                 NexusUi.block(),
@@ -230,32 +293,40 @@ class AssistantSettingsActivity : Activity() {
             )
             return
         }
+        topSlot.addView(lastExchange(thread), NexusUi.block())
+    }
+
+    private fun startLive() {
+        if (!AssistantPluginService.liveCommand("live-start")) {
+            Toast.makeText(this, "Live unavailable. Check Nexus and your glasses.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun lastExchange(thread: AssistantThread?): View {
         val answer = thread?.messages?.lastOrNull { it.role != "user" && it.text.isNotBlank() }
-        val card = if (thread == null || answer == null) {
-            AssistantPhoneUi.hudCard(
+        if (thread == null || answer == null) {
+            return AssistantPhoneUi.hudCard(
                 this,
-                "Assistant",
+                "No conversation yet",
                 null,
-                AssistantPhoneUi.hudText(this, "Hold the assist button on your glasses, then ask out loud."),
+                AssistantPhoneUi.hudText(this, "Hold the assist button on your glasses, then ask out loud.", color = NexusUi.INK2),
             )
-        } else {
-            val question = thread.messages.lastOrNull { it.role == "user" && it.text.isNotBlank() }
-            AssistantPhoneUi.hudCard(
-                this,
-                "Assistant",
-                DateFormat.getTimeFormat(this).format(Date(answer.timestampMs)),
-                clipped(question?.text.orEmpty(), 1, NexusUi.GREEN_DIM, 12f),
-                clipped(plainReportText(answer.text), 3, NexusUi.GREEN, 13.5f),
-                AssistantPhoneUi.hudText(this, "last answer on your glasses", 11f, NexusUi.GREEN_DIM),
-            ).apply {
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    startActivity(AssistantConversationActivity.intent(this@AssistantSettingsActivity, thread.id))
-                }
+        }
+        val question = thread.messages.lastOrNull { it.role == "user" && it.text.isNotBlank() }
+        return AssistantPhoneUi.hudCard(
+            this,
+            "Last exchange",
+            relativeAge(answer.timestampMs),
+            clipped(question?.text.orEmpty(), 1, NexusUi.INK2, 13f),
+            clipped(plainReportText(answer.text), 3, NexusUi.GREEN, 14f),
+            AssistantPhoneUi.hudText(this, "Open conversation ›", 12f, NexusUi.GREEN_DIM),
+        ).apply {
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                startActivity(AssistantConversationActivity.intent(this@AssistantSettingsActivity, thread.id))
             }
         }
-        topSlot.addView(card, NexusUi.block())
     }
 
     private fun clipped(value: String, lines: Int, color: Int, size: Float): TextView =
@@ -265,6 +336,9 @@ class AssistantSettingsActivity : Activity() {
             visibility = if (value.isBlank()) View.GONE else View.VISIBLE
         }
 }
+
+internal fun liveLaunchDetail(engine: String, connected: Boolean): String =
+    if (connected) "$engine, ready" else "$engine, connect your glasses to start"
 
 internal fun answersSummary(spoken: Boolean, visual: AssistantVisualAnswers): String = buildString {
     append(if (spoken) "Spoken, " else "Silent, ")

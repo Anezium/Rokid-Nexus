@@ -116,6 +116,7 @@ class BusClient(
             service = null
             pluginRegistrationState = null
             hubCapabilities = 0
+            if (!closed && pluginId != null) listener(BusEvent.LinkState(0))
             if (!closed) scheduleReconnect()
         }
 
@@ -123,6 +124,7 @@ class BusClient(
             service = null
             pluginRegistrationState = null
             hubCapabilities = 0
+            if (!closed && pluginId != null) listener(BusEvent.LinkState(0))
             if (!closed) scheduleReconnect()
         }
 

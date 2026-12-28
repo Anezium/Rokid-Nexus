@@ -116,6 +116,11 @@ internal class SessionScreenView(
         addView(hint, LayoutParams(LayoutParams.MATCH_PARENT, PageStyle.HINT_HEIGHT_PX))
     }
 
+    fun setHeaderRightReservePx(px: Int) {
+        val right = PageStyle.TEXT_SIDE_PX + if (px > 0) px + 16 else 0
+        header.setPadding(PageStyle.TEXT_SIDE_PX, 0, right, 0)
+    }
+
     /** Honours the HUD's top inset, in pixels, above the fixed header. */
     fun setTopInsetPx(px: Int) {
         if (paddingTop == px) return
@@ -151,6 +156,12 @@ internal class SessionScreenView(
         headerLine.visibility = if (screen.header == null || chromeless) View.GONE else View.VISIBLE
         headerTitle.text = title.orEmpty()
         headerTrail.text = screen.header?.trail.orEmpty()
+        val titleParams = headerTitle.layoutParams as LinearLayout.LayoutParams
+        val margin = if (headerTrail.text.isEmpty()) 0 else 12
+        if (titleParams.rightMargin != margin) {
+            titleParams.rightMargin = margin
+            headerTitle.layoutParams = titleParams
+        }
         headerIcon.visibility = if (bindIcon(headerIcon, screen.header?.icon, IconTone.BRIGHT)) View.VISIBLE else View.GONE
         if (title != shownTitle) {
             viewport.resetOffset()

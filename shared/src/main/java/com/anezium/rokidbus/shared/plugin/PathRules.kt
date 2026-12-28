@@ -40,6 +40,7 @@ object PathRules {
         BusPaths.CAMERA_SESSION_STATE,
         BusPaths.CAMERA_LINK_OFFER,
         BusPaths.CAMERA_FREEZE_IMAGE_CHUNK,
+        BusPaths.CAMERA_VISION_FRAME, BusPaths.CAMERA_VISION_STATE,
         BusPaths.CAMERA_SNAPSHOT_RESULT,
         BusPaths.CAMERA_SNAPSHOT_ERROR,
     )
@@ -95,6 +96,7 @@ object PathRules {
         BusPaths.NOTICE_FORGET_ACCEPTED,
         BusPaths.ACTIVITY_ACTION, BusPaths.ACTIVITY_CLOSED,
         BusPaths.TTS_STARTED, BusPaths.TTS_DONE,
+        BusPaths.CAMERA_VISION_FRAME, BusPaths.CAMERA_VISION_STATE,
         BusPaths.CAMERA_SNAPSHOT_RESULT, BusPaths.CAMERA_SNAPSHOT_ERROR,
         BusPaths.WIRELESS_ADB_REPLY,
         BusPaths.ASSISTANT_TAKEOVER_REPLY,
@@ -111,6 +113,7 @@ object PathRules {
         BusPaths.NOTICE_FORGET_ACCEPTED,
         BusPaths.ACTIVITY_ACTION, BusPaths.ACTIVITY_CLOSED,
         BusPaths.TTS_STARTED, BusPaths.TTS_DONE,
+        BusPaths.CAMERA_VISION_FRAME, BusPaths.CAMERA_VISION_STATE,
         BusPaths.CAMERA_SNAPSHOT_RESULT, BusPaths.CAMERA_SNAPSHOT_ERROR,
         BusPaths.WIRELESS_ADB_REPLY,
         BusPaths.ASSISTANT_TAKEOVER_REPLY,
@@ -152,6 +155,7 @@ object PathRules {
         BusPaths.CAMERA_LINK_OFFER,
         BusPaths.CAMERA_FREEZE_RESULT,
         BusPaths.CAMERA_OVERLAY,
+        BusPaths.CAMERA_VISION_START, BusPaths.CAMERA_VISION_STOP,
         BusPaths.CAMERA_SNAPSHOT_REQUEST,
         -> PluginCapability.CAMERA
         BusPaths.MEDIA_SYNC_SETTINGS,

@@ -83,6 +83,7 @@ class AgentSubAgentTest {
     private class FakeHost : AgentTaskManager.Host {
         override var isApproved: Boolean = true
         override var isSessionOpen: Boolean = false
+        override var hasActiveBand: Boolean = false
         override var supportsNoticeSurface: Boolean = true
         override var supportsLauncherInteractive: Boolean = true
 
@@ -291,6 +292,8 @@ class AgentSubAgentTest {
             assertEquals(1, host.endActivityCount)
             assertEquals(1, host.shownNotices.size)
             val alert = host.shownNotices.first()
+            assertEquals("assistant:task:${task.id}", alert.destination?.pageId)
+            assertFalse(alert.transient)
             assertEquals(2, alert.actions.size)
             assertEquals("${AgentTaskManager.ACTION_READ_PREFIX}${task.id}", alert.actions[0].id)
             assertEquals(0, host.releaseCount) // Still held while alert awaits Read/Later.
@@ -299,6 +302,7 @@ class AgentSubAgentTest {
             assertTrue(manager.onNoticeAction(alert.actions[0].id))
             assertFalse(store.task(task.id)!!.unread)
             assertEquals(2, host.shownNotices.size)
+            assertTrue(host.shownNotices[1].transient)
             assertTrue(host.shownNotices[1].body?.contains("Sony WF-1000XM5") == true)
 
             // The replaced alert close does not release early; closing the reading band releases work.
@@ -694,6 +698,32 @@ class AgentSubAgentTest {
             assertEquals(1, host.releaseCount)
             manager.onSessionClosed()
             assertEquals(1, host.shownNotices.size)
+            manager.dispose()
+        }
+    }
+
+    @Test
+    fun pageConfirmationHoldsBothQueuedAndNewTaskAlertsUntilTheBandCloses() = runBlocking {
+        withTimeout(5_000) {
+            val auth = newAuthStore()
+            auth.saveOAuth(accountA, null)
+            val host = FakeHost().apply { isSessionOpen = true }
+            val gates = listOf("During turn", "During confirmation").associateWith { CompletableDeferred<SubAgentRunResult>() }
+            val manager = AgentTaskManager(
+                this, auth, newTaskStore(), gatedBackend(gates), { CodexAuthStore.CHATGPT_PROVIDER_ID }, host,
+            )
+            gates.keys.forEach { manager.start(it, "p") }
+            gates.getValue("During turn").complete(runResult("one"))
+            while (manager.runningTasks().size > 1) delay(10)
+            host.hasActiveBand = true
+            host.isSessionOpen = false
+            manager.onSessionClosed()
+            gates.getValue("During confirmation").complete(runResult("two"))
+            while (manager.runningTasks().isNotEmpty()) delay(10)
+            assertTrue(host.shownNotices.isEmpty())
+            host.hasActiveBand = false
+            manager.onSessionClosed()
+            assertEquals("+1 more · ask Assistant", host.shownNotices.single().footer)
             manager.dispose()
         }
     }

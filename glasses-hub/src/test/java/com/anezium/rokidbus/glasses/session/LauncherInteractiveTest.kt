@@ -662,6 +662,14 @@ class LauncherInteractiveTest {
         assertFalse(LauncherQuickGate({ 0 }) { approved }.allows("media", PageActionType.MediaPlay, hubQuick = true))
     }
 
+    @Test
+    fun `a non-media card offers just one way to open its owner`() {
+        val activity = stop(owner = "assistant", commands = listOf(ActivityAction("mute", "pause", "Mute")))
+        fun links(stop: ActivityStop) = ActivityCommands.slots(stop).filter { it.hub }.map { it.label }
+        assertEquals(listOf("Open app"), links(activity))
+        assertEquals(listOf("Open page"), links(activity.copy(destination = PageDestination("assistant:live"))))
+    }
+
     private fun stop(
         owner: String = "media",
         seq: Long = 7,

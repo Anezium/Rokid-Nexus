@@ -117,6 +117,9 @@ object PhoneHubCapabilitiesContract {
         localVersion: Int = LauncherInteractiveContract.VERSION,
     ): Int = LauncherInteractiveContract.negotiated(localVersion, capabilities.launcherInteractiveVersion)
 
+    fun supportsVisionStream(features: Int): Boolean =
+        features and BusCapabilityBits.GLASSES_VISION_STREAM != 0
+
     fun supportsLauncherInteractive(capabilities: PhoneHubCapabilities): Boolean =
         LauncherInteractiveContract.isActive(negotiatedLauncherInteractiveVersion(capabilities))
 

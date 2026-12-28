@@ -1548,14 +1548,13 @@ internal class SessionReducer(
     // ---- notifications: the root's notification stop and the Notifications page -------------
 
     /**
-     * The notification stop opens what it stands for and marks its entry seen: a conversation card
-     * its exact destination, an aggregate its owner's main page, a generic preview the hub's notice
-     * page on its entry. While the phone is away an entry is read-only: its notice page opens.
+     * Open the destination and mark the entry seen. While the phone is away the hub's
+     * read-only copy remains available without changing the entry's state.
      */
     private fun openNoticeStop(model: SessionModel, state: SessionState.Root, stop: RootStop, nowMs: Long): SessionTransition {
         val card = stop.notice
         val entryId = card?.entryId
-        if (model.linkLost && card?.kind == NoticeCardKind.CONVERSATION && entryId != null) {
+        if (entryId != null && (model.linkLost || model.history.entry(entryId)?.state == HistoryState.WITHDRAWN)) {
             return openFrame(model, state, emptyList(), RootStops.NOTICE_PAGE_ID, NotificationHistory.entryParams(entryId), nowMs)
         }
         val seen = if (entryId != null && !model.linkLost) model.copy(history = model.history.markSeen(entryId)) else model
@@ -1565,7 +1564,7 @@ internal class SessionReducer(
     /** A Notifications row opens its entry as the notification stop would, and marks it seen. */
     private fun openEntry(model: SessionModel, root: SessionState.Root, below: List<Frame>, entryId: String, nowMs: Long): SessionTransition {
         val entry = model.history.entry(entryId) ?: return keep(model)
-        val destination = entry.notice.destination?.takeIf { entry.notice.threadKey != null && !model.linkLost }
+        val destination = entry.notice.destination?.takeIf { !model.linkLost && entry.state != HistoryState.WITHDRAWN }
         val seen = if (model.linkLost) model else model.copy(history = model.history.markSeen(entryId))
         return if (destination != null) {
             openFrame(seen, root, below, destination.pageId, destination.paramsJson, nowMs)

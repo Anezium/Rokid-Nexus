@@ -50,6 +50,7 @@ internal const val TOOL_ERROR_CAPTURE_FAILED = "capture_failed"
 internal const val TOOL_ERROR_INVALID_CALL = "invalid_call"
 
 internal val HERMES_TEXT_TOOL_NAMES = setOf(
+    START_LIVE,
     TAKE_PHOTO_TOOL_NAME,
     TAKE_NOTE_TOOL_NAME,
     LIST_NOTES_TOOL_NAME,

@@ -52,11 +52,16 @@ internal object ActivityOverlayRenderer {
     private var unsubscribe: (() -> Unit)? = null
     private var routeUnsubscribe: (() -> Unit)? = null
     private var insetUnsubscribe: (() -> Unit)? = null
+    private var bandUnsubscribe: (() -> Unit)? = null
     private val nodes = linkedMapOf<String, ActivityIsland>()
     private val processedMotionTokens = mutableMapOf<String, Long>()
     private var flareGeneration = 0L
     private var flareCollapse: Runnable? = null
     private var activeFlare: FlareSession? = null
+        set(value) {
+            field = value
+            HudTopBand.flareShown = value != null
+        }
     private var latestState = ActivityRenderState()
     private var hudTopInsetDp = 0
 
@@ -65,6 +70,8 @@ internal object ActivityOverlayRenderer {
         windowManager = service.getSystemService(WindowManager::class.java)
         insetUnsubscribe?.invoke()
         insetUnsubscribe = HudTopInset.observe(service, ::applyHudTopInset)
+        bandUnsubscribe?.invoke()
+        bandUnsubscribe = HudTopBand.observe(::yieldToBand)
         unsubscribe?.invoke()
         unsubscribe = ActivityController.observe(::render)
         routeUnsubscribe?.invoke()
@@ -79,6 +86,8 @@ internal object ActivityOverlayRenderer {
         routeUnsubscribe = null
         insetUnsubscribe?.invoke()
         insetUnsubscribe = null
+        bandUnsubscribe?.invoke()
+        bandUnsubscribe = null
         teardown()
         processedMotionTokens.clear()
         this.service = null
@@ -190,6 +199,19 @@ internal object ActivityOverlayRenderer {
         }
         activeFlare?.let { flare -> nodes[flare.surfaceId]?.bringToFront() }
         pendingFlare?.let { (item, island) -> startFlare(item, island) }
+        yieldToBand()
+    }
+
+    /** Alpha, not visibility: a yielding island keeps its form, its motion and its place in the row. */
+    private fun yieldToBand() {
+        nodes.forEach { (id, island) ->
+            val yields = HudTopBand.islandYields(
+                corner = island.corner,
+                flaring = activeFlare?.surfaceId == id,
+                guided = island.guided,
+            )
+            island.alpha = if (yields) 0f else 1f
+        }
     }
 
     private fun ensureWindow(service: AccessibilityService): FrameLayout? {
@@ -203,7 +225,7 @@ internal object ActivityOverlayRenderer {
             return null
         }
         root = nextRoot
-        HudOverlayStack.reassert()
+        HudOverlayStack.raiseAbove(HudOverlayStack.Layer.ACTIVITY)
         return nextRoot
     }
 

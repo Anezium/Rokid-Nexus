@@ -11,9 +11,14 @@ internal data class AssistantConversationContext(
 internal class AssistantConversationThreading(
     private val threadStore: AssistantThreadStore,
 ) {
+    /** An explicit page never inherits another conversation, even when its reserved id is new. */
+    fun selectedThread(threadId: String?, idleWindowMinutes: Int): AssistantThread? =
+        if (threadId == null) threadStore.activeThreadOrNull(idleWindowMinutes) else threadStore.thread(threadId)
+
     fun prepare(
         keepConversation: Boolean,
         idleWindowMinutes: Int,
+        threadId: String? = null,
     ): AssistantConversationContext {
         if (!keepConversation) {
             return AssistantConversationContext(
@@ -22,7 +27,7 @@ internal class AssistantConversationThreading(
                 keepConversation = false,
             )
         }
-        val thread = threadStore.activeThreadOrNull(idleWindowMinutes)
+        val thread = selectedThread(threadId, idleWindowMinutes)
         val messages = thread?.messages.orEmpty()
         val replayedPhotos = buildMap {
             for (messageIndex in messages.indices.reversed()) {
@@ -43,7 +48,7 @@ internal class AssistantConversationThreading(
         return AssistantConversationContext(
             // Allocate the id before the first successful turn so an upstream server can use
             // the same conversation scope for that first request and every follow-up.
-            threadId = thread?.id ?: threadStore.newThreadId(),
+            threadId = threadId ?: thread?.id ?: threadStore.newThreadId(),
             history = messages.mapIndexed { messageIndex, message ->
                 message.toHistoryMessage(replayedPhotos[messageIndex])
             },

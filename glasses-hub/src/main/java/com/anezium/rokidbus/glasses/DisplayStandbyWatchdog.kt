@@ -138,7 +138,7 @@ internal class DisplayStandbyWatchdog(
         handler.postDelayed(evaluation, minOf(EVALUATION_CADENCE_MS, delayMs.coerceAtLeast(1L)))
     }
 
-    private fun readConditions(): DisplayStandbyConditions {
+    internal fun readConditions(): DisplayStandbyConditions {
         val topWindow = readTopWindow()
         return DisplayStandbyConditions(
             interactiveState = readInteractiveState(),
@@ -146,7 +146,7 @@ internal class DisplayStandbyWatchdog(
             surfacePresenting = conservativeBoolean { SurfaceController.activeSurface() != null },
             noticePresenting = conservativeBoolean { NoticeController.activeNotice() != null },
             activityPresenting = conservativeBoolean(ActivityController::isPresenting),
-            cameraSessionActive = conservativeBoolean(GlassesHub::isCameraSessionActive),
+            cameraSessionActive = conservativeBoolean { PinController.visionActive || GlassesHub.isCameraSessionActive() },
             launcherOverlayShown = conservativeBoolean(LauncherOverlayRenderer::isShown),
             mainActivityInteractiveFlow = conservativeBoolean { MainActivity.isInteractiveFlowActive() },
             topWindow = topWindow,

@@ -11,6 +11,7 @@ import com.anezium.rokidbus.shared.ActivitySurfacePatchResult
 import com.anezium.rokidbus.shared.ActivitySurfaceValidationResult
 import com.anezium.rokidbus.shared.AssistantTakeoverContract
 import com.anezium.rokidbus.shared.BusCapabilityBits
+import com.anezium.rokidbus.shared.PhoneHubCapabilitiesContract
 import com.anezium.rokidbus.shared.BusPaths
 import com.anezium.rokidbus.shared.ComposerToolContract
 import com.anezium.rokidbus.shared.EditableSurfaceContract
@@ -111,6 +112,12 @@ class NexusPluginClient internal constructor(
     private val audioSessionLock = Any()
     private val speechSessionLock = Any()
     private val ttsSessionLock = Any()
+    internal val visionSession = java.util.concurrent.atomic.AtomicReference<NexusVisionStreamSession?>()
+    @Volatile internal var ongoingWork = false
+
+    fun supportsVisionStream(): Boolean = !closed && hasCapability(PluginCapability.CAMERA) &&
+        PhoneHubCapabilitiesContract.supportsVisionStream(hubCapabilities)
+
     private val snapshotSessionLock = Any()
     @Volatile private var registrationState = PluginRegistrationResult.REGISTRATION_FAILED
     private var opened = false
@@ -770,6 +777,10 @@ class NexusPluginClient internal constructor(
         if (PathRules.normalizeAbsolute(path) == RenderedMapContract.PATH) return false
         val outgoingPath = canonicalNoticePath(path)
         if (!supportsNoticePatch(outgoingPath, payload)) return false
+        // Camera consent belongs to this connection. Never replay a start after reconnect.
+        if (outgoingPath == BusPaths.CAMERA_VISION_START || outgoingPath == BusPaths.CAMERA_VISION_STOP) {
+            return transport.sendImmediate(outgoingPath, id, payload)
+        }
         val sent = transport.send(outgoingPath, id, prepareNoticePayload(outgoingPath, payload))
         if (sent && outgoingPath == BusPaths.NOTICE_HIDE) noticeHidePending = true
         return sent
@@ -964,6 +975,7 @@ class NexusPluginClient internal constructor(
     }
 
     override fun onRegistrationState(result: Int) {
+        visionSession.get()?.finish(NexusVisionStopReason.REVOKED)
         if (closed) return
         renderedMaps.clear()
         // A new registration holds no page work; the hub announces its page support afresh.
@@ -1017,6 +1029,7 @@ class NexusPluginClient internal constructor(
                 reason = NexusTtsDoneReason.UNAVAILABLE,
                 stopCurrent = false,
             )
+            visionSession.get()?.finish(NexusVisionStopReason.REVOKED)
             terminateSnapshotSession(NexusSnapshotError.ERROR)
         }
         callbacks.onRegistrationState(result)
@@ -1034,6 +1047,9 @@ class NexusPluginClient internal constructor(
         if (!hasUsableLink(state)) pages.onLinkUnusable()
         currentLinkState = state
         hubCapabilities = transport.capabilities()
+        if (state and LinkStateBits.SPP_DATA_UP == 0 || state and LinkStateBits.CXR_CONTROL_UP == 0) {
+            visionSession.get()?.finish(NexusVisionStopReason.LINK_DOWN)
+        }
         if (!supportsRenderedMaps) {
             renderedMaps.clear()
             callbacks.onRenderedMapsChanged()
@@ -1107,6 +1123,10 @@ class NexusPluginClient internal constructor(
             callbacks.onRenderedMapsChanged()
         }
         if (routeSkillMessage(path, payload)) return
+        if (path == BusPaths.CAMERA_VISION_STATE) {
+            if (isApproved) visionSession.get()?.state(payload)
+            return
+        }
         if (routeSnapshotMessage(path, id, payload)) return
         if (routeSpeechMessage(path, payload)) return
         if (routeAudioMessage(path, payload)) return
@@ -1218,6 +1238,7 @@ class NexusPluginClient internal constructor(
                 callbacks.onOpen(openType, context)
             }
             BusPaths.PLUGIN_CLOSE -> {
+                if (!ongoingWork) visionSession.get()?.stop()
                 val closeType = payload.optString("type")
                 if (closeType == PluginCloseTypes.BACKGROUND) {
                     if (opened) {
@@ -1318,6 +1339,10 @@ class NexusPluginClient internal constructor(
 
     override fun onBinary(path: String, id: String, payload: JSONObject, data: ByteArray) {
         if (closed || !isApproved || payload.optString("pluginId") != pluginId || !rememberEvent(id)) return
+        if (path == BusPaths.CAMERA_VISION_FRAME) {
+            visionSession.get()?.frame(payload, data)
+            return
+        }
         if (routeSnapshotBinary(path, id, payload, data)) return
         if (routeSpeechBinary(path)) return
         if (routeAudioBinary(path, payload, data)) return
@@ -1329,6 +1354,7 @@ class NexusPluginClient internal constructor(
     override fun close() {
         if (closed) return
         renderedMaps.clear()
+        visionSession.get()?.finish(NexusVisionStopReason.REVOKED, notifyHub = true)
         closed = true
         clearNoticeContext()
         terminateAudioSession(
