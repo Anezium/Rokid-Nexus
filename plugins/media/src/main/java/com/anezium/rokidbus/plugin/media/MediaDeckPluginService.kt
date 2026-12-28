@@ -37,7 +37,7 @@ class MediaDeckPluginService : NexusPluginService() {
     private var surface: NexusSurfaceSession? = null
     private var runtime: MediaDeckRuntime? = null
 
-    // Skill calls read and pause through their own access, never through the HUD's monitor hub,
+    // Skill calls read and control playback through their own access, never through the HUD's monitor hub,
     // its activity publisher or its preferences.
     private val skillWork = Executors.newSingleThreadExecutor()
     private val skills by lazy { MediaSkills(AndroidMediaSkillAccess(applicationContext)) }
@@ -150,10 +150,10 @@ class MediaDeckPluginService : NexusPluginService() {
                 skills.run(invocation.operationId, invocation.arguments,
                     remainingMs = { invocation.remainingMs }, cancelled = { invocation.isCancelled })
             } catch (_: SecurityException) {
-                if (invocation.operationId == MediaSkills.PAUSE) MediaSkillOutcome.Unknown
+                if (invocation.operationId != MediaSkills.NOW_PLAYING) MediaSkillOutcome.Unknown
                 else MediaSkillOutcome.Failed(SkillErrorCodes.SETUP_REQUIRED)
             } catch (_: Exception) {
-                if (invocation.operationId == MediaSkills.PAUSE) MediaSkillOutcome.Unknown
+                if (invocation.operationId != MediaSkills.NOW_PLAYING) MediaSkillOutcome.Unknown
                 else MediaSkillOutcome.Failed(SkillErrorCodes.UNAVAILABLE)
             }
             val sent = when (outcome) {
@@ -164,7 +164,7 @@ class MediaDeckPluginService : NexusPluginService() {
                 MediaSkillOutcome.Unknown -> invocation.unknown()
             }
             if (sent == NexusSdkResult.INVALID_PAYLOAD) {
-                if (invocation.operationId == MediaSkills.PAUSE &&
+                if (invocation.operationId != MediaSkills.NOW_PLAYING &&
                     outcome !is MediaSkillOutcome.Failed && outcome !is MediaSkillOutcome.Choice)
                     invocation.unknown()
                 else invocation.fail(SkillErrorCodes.UNAVAILABLE)

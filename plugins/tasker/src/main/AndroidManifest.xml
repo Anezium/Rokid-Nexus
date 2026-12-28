@@ -58,6 +58,9 @@
                 android:name="com.anezium.rokidbus.plugin.CAPABILITIES"
                 android:value="surfaces" />
             <meta-data
+                android:name="com.anezium.rokidbus.plugin.SKILLS"
+                android:resource="@raw/nexus_skills" />
+            <meta-data
                 android:name="com.anezium.rokidbus.plugin.RECEIVE_PREFIXES"
                 android:value="/plugin/tasker,/system/plugin" />
             <meta-data
