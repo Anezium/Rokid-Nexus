@@ -8,5 +8,14 @@
                 <action android:name="com.anezium.rokidbus.phone.PROBE" />
             </intent-filter>
         </receiver>
+        <!-- Debug-only, DUMP-protected live audio injector for adb testing without speaking. -->
+        <receiver
+            android:name=".debugaudio.DebugAudioBroadcastReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.anezium.rokidbus.phone.DEBUG_AUDIO" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
