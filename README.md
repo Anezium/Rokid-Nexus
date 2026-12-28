@@ -341,6 +341,10 @@ before distributing optimized builds.
 [wire specification](BUSSPEC.md) · [protocol guide](docs/PROTOCOL.md) ·
 [verification matrix](TESTPLAN.md)
 
+## Testing
+
+This project is tested with BrowserStack.
+
 ## License
 
 This project is licensed under the [Apache License 2.0](LICENSE), except
