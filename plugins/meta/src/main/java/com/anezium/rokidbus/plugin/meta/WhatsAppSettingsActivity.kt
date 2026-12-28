@@ -82,6 +82,11 @@ class WhatsAppSettingsActivity : Activity() {
         content.addView(accountCard(), NexusUi.block())
         content.addView(MetaUi.unofficialNote(this, "WhatsApp"), NexusUi.block().apply { topMargin = NexusUi.dp(this@WhatsAppSettingsActivity, 8) })
 
+        MetaUi.section(this, content, "Calls")
+        content.addView(MetaUi.actionRow(this, "WhatsApp calls", "Experimental voice calls using this phone's audio") {
+            startActivity(Intent(this, WhatsAppCallActivity::class.java))
+        }, NexusUi.block())
+
         MetaUi.section(this, content, "Plugin")
         unlink = MetaUi.dangerRow(
             this,

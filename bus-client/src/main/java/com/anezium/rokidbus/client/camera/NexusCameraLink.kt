@@ -1,4 +1,4 @@
-package com.anezium.rokidbus.plugin.lens
+package com.anezium.rokidbus.client.camera
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -18,6 +18,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.anezium.rokidbus.shared.CameraLinkEndpointOffer
 import com.anezium.rokidbus.shared.CameraLinkMode
@@ -25,7 +26,6 @@ import com.anezium.rokidbus.shared.CameraLinkOfferContract
 import com.anezium.rokidbus.shared.CameraLinkPacket
 import com.anezium.rokidbus.shared.CameraLinkPacketType
 import com.anezium.rokidbus.shared.CameraLinkProtocol
-import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.SecureRandom
@@ -35,6 +35,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONObject
 
 internal data class PhoneLensLinkOffer(
     val sessionId: String,
@@ -66,7 +67,8 @@ internal enum class PhoneLensLinkState { IDLE, WAITING_NETWORK, CONNECTING, CONN
 private enum class GroupRemovalResult { COMPLETED, TIMED_OUT }
 
 /** Selects the P2P client or phone-owned LOHS server without changing default-data routing. */
-internal class PhoneLensImageLink(
+@RequiresApi(Build.VERSION_CODES.R)
+class NexusCameraLink(
     context: Context,
     private val logger: (String) -> Unit,
     private val onPacket: (CameraLinkPacket) -> Unit = {},
@@ -143,8 +145,10 @@ internal class PhoneLensImageLink(
     private var discoveryStopPending = false
     private val p2pCleanupContinuations = mutableListOf<() -> Unit>()
     private val persistentGroupJanitorWaiters = mutableListOf<() -> Unit>()
-    @Volatile var state: PhoneLensLinkState = PhoneLensLinkState.IDLE
-        private set
+    @Volatile private var state = PhoneLensLinkState.IDLE
+
+    /** True while encoded video can arrive over the direct Wi-Fi link. */
+    val isConnected: Boolean get() = state == PhoneLensLinkState.CONNECTED
 
     private val timeout = Runnable {
         failP2p("lensLinkP2pTimeout")

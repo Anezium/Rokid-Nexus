@@ -4,7 +4,7 @@ The Meta Messages plugin APK combines Rokid Nexus code (Apache License 2.0) with
 [mautrix-meta](https://github.com/mautrix/meta) (GNU Affero General Public
 License v3), whatsmeow and mautrix-go (Mozilla Public License 2.0), libsignal
 (GNU General Public License v3), the Kotlin standard library (Apache License 2.0),
-SQLite (public domain) and the permissively licensed Go modules listed in
+SQLite (public domain), meowcaller (MIT) and the permissively licensed Go modules listed in
 [`src/main/assets/licenses/NOTICE.txt`](src/main/assets/licenses/NOTICE.txt).
 
 Because it includes mautrix-meta, the plugin as a whole is distributed under the

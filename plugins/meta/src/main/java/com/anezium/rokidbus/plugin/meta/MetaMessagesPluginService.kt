@@ -17,6 +17,8 @@ import com.anezium.rokidbus.client.plugin.NexusSdkResult
 import com.anezium.rokidbus.client.plugin.NexusSnapshotCallbacks
 import com.anezium.rokidbus.client.plugin.NexusSnapshotError
 import com.anezium.rokidbus.client.plugin.NexusSnapshotSession
+import com.anezium.rokidbus.shared.BusPaths
+import com.anezium.rokidbus.shared.CameraLinkOfferContract
 import com.anezium.rokidbus.shared.ConversationMessageStatus
 import com.anezium.rokidbus.shared.LauncherArtwork
 import com.anezium.rokidbus.shared.LinkStateBits
@@ -67,6 +69,12 @@ class MetaMessagesPluginService : NexusPluginService() {
 
     private val main = Handler(Looper.getMainLooper())
     private val state = MetaPagesState()
+    private val callCamera by lazy {
+        RokidCallCameraReceiver(applicationContext) { offer ->
+            nexusClient?.send(BusPaths.CAMERA_LINK_OFFER, UUID.randomUUID().toString(),
+                CameraLinkOfferContract.encode(offer)) == true
+        }
+    }
     private val current = LinkedHashMap<String, NexusPageRequest>()
     private val visible = HashSet<String>()
     /** Pages whose content changed while the hub had not yet shown them; published once shown. */
@@ -164,6 +172,7 @@ class MetaMessagesPluginService : NexusPluginService() {
 
     override fun onNexusRegistrationState(result: Int) {
         if (result != PluginRegistrationResult.APPROVED) {
+            callCamera.close()
             end()
             return
         }
@@ -278,6 +287,7 @@ class MetaMessagesPluginService : NexusPluginService() {
     }
 
     override fun onDestroy() {
+        callCamera.close()
         end()
         stopPresence?.invoke()
         stopPresence = null
@@ -740,7 +750,14 @@ class MetaMessagesPluginService : NexusPluginService() {
 
     override fun onNexusOpen() = Unit
 
-    override fun onNexusClose() = Unit
+    override fun onNexusClose() = callCamera.close()
+
+    override fun onNexusMessage(path: String, id: String, payload: JSONObject) {
+        when (path) {
+            BusPaths.CAMERA_SESSION_STATE -> callCamera.state(payload)
+            BusPaths.CAMERA_LINK_OFFER -> callCamera.offer(payload)
+        }
+    }
 
     override fun onNexusInput(event: NexusInputEvent) = Unit
 }
