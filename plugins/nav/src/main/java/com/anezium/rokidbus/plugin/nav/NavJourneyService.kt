@@ -23,7 +23,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * One walking journey, started by the wearer from the visible Navigation settings screen
+ * One journey, started by the wearer from the visible Navigation settings screen
  * (plugins/AGENTS.md, exception 8). It is a foreground service of type `location` with its own
  * notification carrying Stop, and it asks for location only while it runs.
  *
@@ -47,6 +47,7 @@ class NavJourneyService : Service(), LocationListener {
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
     private val runtime by lazy { NavRuntime(this) }
     private var destination: NavDestination? = null
+    private var mode = NavMode.WALK
     private var tracker: NavRouteTracker? = null
     private var planner: TransitousPlanner? = null
     private var basemap: NavBasemap? = null
@@ -56,6 +57,7 @@ class NavJourneyService : Service(), LocationListener {
     private val mapDemand: () -> Unit = { main.post { reconcileMapDemand() } }
     private var lastFix: NavFix? = null
     private var startedAtMs = 0L
+    private var transitUntilMs = 0L
     private var generation = 0
     private var stopping = false
     private var arrivalAtMs: Long? = null
@@ -67,9 +69,12 @@ class NavJourneyService : Service(), LocationListener {
             when {
                 !hasLocationPermission() -> finishJourney(MESSAGE_PERMISSION_LOST)
                 now - startedAtMs >= MAX_JOURNEY_MS -> finishJourney("Journey time limit reached")
-                tracker == null && now - startedAtMs >= MAX_PLANNING_MS -> finishJourney("Could not start guidance. Check GPS and try again.")
+                tracker == null && now - startedAtMs >= MAX_PLANNING_MS -> finishJourney(
+                    if (NavState.choices != null) "Route selection timed out" else "Could not start guidance. Check GPS and try again.",
+                )
                 arrivalAtMs?.let { now - it >= STOP_AFTER_ARRIVAL_MS } == true -> finishJourney("Arrived")
-                tracker != null && now - lastFixAt >= MAX_SIGNAL_LOSS_MS -> finishJourney("GPS lost for too long. Journey ended.")
+                tracker != null && now - lastFixAt >= MAX_SIGNAL_LOSS_MS && now >= transitUntilMs ->
+                    finishJourney("GPS lost for too long. Journey ended.")
                 else -> {
                     publish(now)
                     main.postDelayed(this, TICK_MS)
@@ -109,13 +114,14 @@ class NavJourneyService : Service(), LocationListener {
         val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
             .filter { runCatching { manager.isProviderEnabled(it) }.getOrDefault(false) }
         if (providers.isEmpty()) {
-            finishJourney("Turn on location to start walking guidance")
+            finishJourney("Turn on location to start guidance")
             return START_NOT_STICKY
         }
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "Walking route", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(CHANNEL, "Navigation journey", NotificationManager.IMPORTANCE_LOW),
             )
+            mode = if (request.getStringExtra(EXTRA_MODE) == NavMode.TRANSIT.name) NavMode.TRANSIT else NavMode.WALK
             destination = selected
             startForeground(NOTIFICATION_ID, notification(RouteQuality.WAITING.message), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
         } catch (_: SecurityException) {
@@ -136,6 +142,7 @@ class NavJourneyService : Service(), LocationListener {
             NavGuidance(
                 source = NavSource.NEXUS,
                 glyph = NavText.ROUTE_GLYPH,
+                sourceLabel = if (mode == NavMode.TRANSIT) "Transit journey" else NavSource.NEXUS.label,
                 primary = "Waiting GPS",
                 secondary = NavText.fit(selected.name, 28),
                 detail = listOf(RouteQuality.WAITING.message),
@@ -190,28 +197,56 @@ class NavJourneyService : Service(), LocationListener {
         val target = destination ?: return
         val request = newPlanner().also { planner = it }
         val token = generation
-        NavState.journeyMessage = MESSAGE_PLANNING
-        updateNotification(MESSAGE_PLANNING)
+        val message = if (mode == NavMode.TRANSIT) "Planning transit options" else MESSAGE_PLANNING
+        NavState.journeyMessage = message
+        updateNotification(message)
         NavControl.guidanceChanged()
         worker.execute {
-            val result = runCatching { request.plan(fix.point, target) }
+            val result = runCatching { request.itineraries(fix.point, target, mode) }
             main.post {
                 if (stopping || generation != token) return@post
                 result.fold(
-                    onSuccess = { route ->
-                        tracker = NavRouteTracker(route)
-                        basemap = newBasemap(applicationContext, route.line, { main.post(it) }) {
-                            if (!stopping) publish(SystemClock.elapsedRealtime())
+                    onSuccess = { plans ->
+                        if (mode == NavMode.WALK) {
+                            guide(plans.single())
+                        } else {
+                            NavState.choices = NavChoices(plans) { selected ->
+                                if (!stopping && NavState.choices?.plans === plans && selected in plans) guide(selected)
+                            }
+                            val prompt = "Choose a route on your phone"
+                            NavState.journeyMessage = prompt
+                            updateNotification(prompt)
+                            runtime.onGuidance(NavGuidance(
+                                NavSource.NEXUS, NavText.ROUTE_GLYPH, "Choose route", "On your phone",
+                                stepKey = "nexus|choose", sourceLabel = "Transit journey", instruction = prompt,
+                            ))
                         }
-                        publish(SystemClock.elapsedRealtime())
                     },
                     onFailure = {
-                        Log.i(TAG, "walking plan failed cause=${it.javaClass.simpleName}")
-                        finishJourney("Could not plan a walking route. Try another place or try again later.")
+                        Log.i(TAG, "journey plan failed cause=${it.javaClass.simpleName}")
+                        finishJourney("Could not plan a route. Try another place or try again later.")
                     },
                 )
             }
         }
+    }
+
+    private fun guide(plan: NavItinerary) {
+        NavState.choices = null
+        if (!hasLocationPermission()) {
+            finishJourney(MESSAGE_PERMISSION_LOST)
+            return
+        }
+        // Anchor the plan to elapsed time once so clock changes cannot extend a journey.
+        transitUntilMs = if (plan.rides.isEmpty()) 0L else {
+            val untilEnd = (plan.end ?: plan.rides.last().end).toEpochMilli() - System.currentTimeMillis()
+            SystemClock.elapsedRealtime() + maxOf(plan.durationSeconds * 1000L, untilEnd) + TRANSIT_GRACE_MS
+        }
+        tracker = NavRouteTracker(plan)
+        basemap = newBasemap(applicationContext, plan.legs.first().route.line, { main.post(it) }) {
+            if (!stopping) publish(SystemClock.elapsedRealtime())
+        }
+        publish(SystemClock.elapsedRealtime())
     }
 
     private fun publish(now: Long) {
@@ -275,6 +310,7 @@ class NavJourneyService : Service(), LocationListener {
         if (stopping) return
         stopping = true
         generation++
+        NavState.choices = null
         planner?.cancel()
         basemap?.close()
         basemap = null
@@ -334,17 +370,19 @@ class NavJourneyService : Service(), LocationListener {
     companion object {
         const val ACTION_START = "com.anezium.rokidbus.plugin.nav.START_JOURNEY"
         const val ACTION_STOP = "com.anezium.rokidbus.plugin.nav.STOP_JOURNEY"
+        const val EXTRA_MODE = "mode"
         const val EXTRA_NAME = "name"
         const val EXTRA_LAT = "lat"
         const val EXTRA_LON = "lon"
         const val MESSAGE_STOPPED = "Journey stopped"
         const val MESSAGE_PLANNING = "Planning walking route"
-        const val MESSAGE_PERMISSION_NEEDED = "Allow precise location to start walking guidance"
+        const val MESSAGE_PERMISSION_NEEDED = "Allow precise location to start guidance"
         const val MESSAGE_PERMISSION_LOST = "Location permission removed"
 
         const val MAX_JOURNEY_MS = 12L * 60L * 60L * 1000L
         const val MAX_PLANNING_MS = 120_000L
         const val STOP_AFTER_ARRIVAL_MS = 15_000L
+        private const val TRANSIT_GRACE_MS = 30L * 60L * 1000L
         const val MAX_SIGNAL_LOSS_MS = 10L * 60L * 1000L
         const val TICK_MS = 5_000L
 

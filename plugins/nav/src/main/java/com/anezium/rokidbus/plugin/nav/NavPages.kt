@@ -76,7 +76,7 @@ internal object NavPages {
         if (state.journeyActive) {
             // The wearer's own journey needs neither notification access nor the app switches.
             state.guidance ?: return PageBody.Summary(
-                primary = "Walking route",
+                primary = "Navigation journey",
                 secondary = state.journeyDestination?.let { fit(it, MAX_DETAIL) },
                 text = fit(state.journeyMessage ?: RouteQuality.WAITING.message, MAX_TEXT),
                 items = commands,
@@ -95,7 +95,7 @@ internal object NavPages {
             },
             guidance.eta?.let { PageFact("eta", "Arrival", fit(it, MAX_DETAIL)) },
             guidance.badge?.let { PageFact("line", "Line", fit(it, MAX_DETAIL)) },
-            PageFact("source", "Source", guidance.source.label),
+            PageFact("source", "Source", guidance.sourceLabel),
             state.updatedAt?.let { PageFact("updated", "Received", it) },
         )
         val instruction = listOfNotNull(guidance.instruction) + guidance.detail

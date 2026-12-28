@@ -8,7 +8,7 @@ import java.net.URI
 import java.net.URLEncoder
 
 /**
- * Transitous geocoding and walking plans, each one request the wearer asked for: no retry loop,
+ * Transitous geocoding and journey plans, each one request the wearer asked for: no retry loop,
  * no background refresh, nothing kept once the journey ends. One instance serves one request and
  * [cancel] stops it from any thread.
  */
@@ -23,35 +23,47 @@ internal class TransitousPlanner(private val fetch: ((String, Map<String, String
         return (0 until json.length().coerceAtMost(5)).mapNotNull { index ->
             runCatching {
                 val match = json.getJSONObject(index)
-                val area = match.optJSONArray("areas")?.let { areas ->
-                    (0 until areas.length()).mapNotNull { areas.optJSONObject(it)?.optString("name")?.takeIf(String::isNotBlank) }
-                        .takeLast(2).joinToString(", ")
+                val name = NavText.fit((match.opt("name") as? String).orEmpty(), 160)
+                val areas = match.optJSONArray("areas")?.let { list ->
+                    (0 until list.length()).mapNotNull {
+                        NavText.fit((list.optJSONObject(it)?.opt("name") as? String).orEmpty(), 80)
+                            .takeIf(String::isNotBlank)
+                    }.takeLast(2)
                 }.orEmpty()
-                NavDestination(
-                    listOf(match.getString("name"), area).filter(String::isNotBlank).joinToString(", ").take(160),
-                    GeoPoint(match.getDouble("lat"), match.getDouble("lon")),
-                )
+                val label = NavText.fit((listOfNotNull(name.takeIf(String::isNotBlank)) + areas).joinToString(", "), 160)
+                    .ifBlank { return@runCatching null }
+                NavDestination(label, GeoPoint(match.getDouble("lat"), match.getDouble("lon")))
             }.getOrNull()
         }.distinctBy { it.point }
     }
 
     /** A walking route only: transit legs are never turned into walking guidance. */
-    fun plan(from: GeoPoint, destination: NavDestination): NavRoute = TransitousRouteParser.parse(
-        JSONObject(
-            get(
-                "/api/v2/plan",
-                mapOf(
-                    "fromPlace" to "${from.lat},${from.lon}",
-                    "toPlace" to "${destination.point.lat},${destination.point.lon}",
-                    "directModes" to "WALK",
-                    "transitModes" to "",
-                    "detailedLegs" to "true",
-                    "numItineraries" to "1",
-                ),
+    fun plan(from: GeoPoint, destination: NavDestination): NavRoute =
+        TransitousRouteParser.parse(payload(from, destination, NavMode.WALK), destination)
+
+    fun itineraries(from: GeoPoint, destination: NavDestination, mode: NavMode): List<NavItinerary> {
+        if (mode == NavMode.WALK) return listOf(NavItinerary.walk(plan(from, destination)))
+        val result = NavTransitParser.parse(payload(from, destination, mode), from, destination)
+        check(!cancelled && !Thread.currentThread().isInterrupted) { "Request cancelled" }
+        return result
+    }
+
+    private fun payload(from: GeoPoint, destination: NavDestination, mode: NavMode): JSONObject {
+        val response = get(
+            "/api/v2/plan",
+            mapOf(
+                "fromPlace" to "${from.lat},${from.lon}",
+                "toPlace" to "${destination.point.lat},${destination.point.lon}",
+                "directModes" to "WALK",
+                "transitModes" to if (mode == NavMode.TRANSIT) "TRANSIT" else "",
+                "detailedLegs" to "true",
+                "detailedTransfers" to "true",
+                "numItineraries" to if (mode == NavMode.TRANSIT) "3" else "1",
             ),
-        ),
-        destination,
-    )
+        )
+        check(!cancelled && !Thread.currentThread().isInterrupted) { "Request cancelled" }
+        return JSONObject(response)
+    }
 
     fun cancel() {
         cancelled = true
@@ -60,7 +72,11 @@ internal class TransitousPlanner(private val fetch: ((String, Map<String, String
 
     private fun get(path: String, query: Map<String, String>): String {
         check(!cancelled && !Thread.currentThread().isInterrupted) { "Request cancelled" }
-        fetch?.let { return it(path, query) }
+        fetch?.let {
+            val body = it(path, query)
+            require(body.toByteArray().size <= MAX_RESPONSE_BYTES) { "Route response is too large" }
+            return body
+        }
         val parameters = query.entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }
         val request = URI("$BASE_URL$path?$parameters").toURL().openConnection() as HttpURLConnection
         connection = request

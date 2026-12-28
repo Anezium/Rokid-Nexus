@@ -546,6 +546,24 @@ class NavJourneyLifecycleTest {
         }
     }
 
+    @Test
+    fun `transit waits for choice without replanning and Stop clears the selected journey`() {
+        val requests = AtomicInteger()
+        val service = transitChoices(requests)
+        val options = requireNotNull(NavState.choices)
+        idle(5_000)
+        service.onLocationChanged(fix(48.0, 2.0))
+        assertNull(NavState.journey)
+        options.choose(options.plans.single())
+        assertEquals("M2", NavState.guidance?.badge)
+        assertNull(NavState.choices)
+        assertEquals(1, requests.get())
+        service.onStartCommand(Intent(app, NavJourneyService::class.java).setAction(NavJourneyService.ACTION_STOP), 0, 2)
+        options.choose(options.plans.single())
+        assertNull(NavState.journey)
+        assertFalse(NavControl.journeyActive)
+    }
+
     private fun planParisJourney(streets: StreetRecorder): NavJourneyService {
         val plan = javaClass.getResourceAsStream("/transitous-public-paris-walk.json")!!.bufferedReader().use { it.readText() }
         NavJourneyService.newPlanner = { TransitousPlanner(fetch = { _, _ -> plan }) }
@@ -610,4 +628,77 @@ class NavJourneyLifecycleTest {
     }
 
     private fun guidance(source: NavSource, primary: String) = NavGuidance(source, "route", primary, stepKey = primary)
+
+    private fun transitChoices(requests: AtomicInteger = AtomicInteger(), fixture: String = metroFixture()): NavJourneyService {
+        grantLocation()
+        NavJourneyService.newPlanner = { TransitousPlanner { _, _ -> requests.incrementAndGet(); fixture } }
+        val service = Robolectric.buildService(NavJourneyService::class.java).create().get().also(services::add)
+        service.onStartCommand(startIntent().putExtra(NavJourneyService.EXTRA_MODE, "TRANSIT")
+            .putExtra(NavJourneyService.EXTRA_LAT, 48.021), 0, 1)
+        service.onLocationChanged(fix(48.0, 2.0))
+        val deadline = System.currentTimeMillis() + 5_000
+        while (NavState.choices == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+            idle(0)
+        }
+        return service
+    }
+
+    @Test
+    fun routeSelectionTimesOut() {
+        transitChoices()
+        assertTrue(NavState.choices != null)
+        idle(NavJourneyService.MAX_PLANNING_MS + 5_000)
+        assertFalse(NavControl.journeyActive)
+        assertNull(NavState.choices)
+        assertEquals("Route selection timed out", NavState.journeyMessage)
+    }
+
+    @Test
+    fun subwaySurvivesTunnelAndPicksUpTransferWalk() {
+        val service = transitChoices()
+        val choices = requireNotNull(NavState.choices)
+        choices.choose(choices.plans.single())
+        for (lat in listOf(48.001, 48.001, 48.003)) {
+            idle(25_000)
+            service.onLocationChanged(fix(lat, 2.0))
+        }
+        assertTrue(NavState.journey!!.riding)
+        idle(NavJourneyService.MAX_SIGNAL_LOSS_MS + 60_000)
+        assertEquals(RouteQuality.STALE, NavState.journey?.quality)
+        service.onLocationChanged(fix(48.0106, 2.0))
+        assertEquals(RouteQuality.TRACKING, NavState.journey?.quality)
+        assertEquals(2, NavState.journey?.legIndex)
+        assertTrue(NavState.journey!!.progressMeters > 50)
+    }
+
+    @Test
+    fun transitEndsAfterBothSignalLossAndPlanGraceExpire() {
+        val body = JSONObject(metroFixture())
+        val start = java.time.Instant.ofEpochMilli(System.currentTimeMillis())
+        body.getJSONArray("itineraries").getJSONObject(0)
+            .put("startTime", start.toString()).put("endTime", start.plusSeconds(1440).toString())
+        val service = transitChoices(fixture = body.toString())
+        val choices = requireNotNull(NavState.choices)
+        choices.choose(choices.plans.single())
+        val deadline = ReflectionHelpers.getField<Long>(service, "transitUntilMs")
+        val remaining = deadline - SystemClock.elapsedRealtime()
+        assertTrue(remaining > NavJourneyService.MAX_SIGNAL_LOSS_MS)
+        idle(remaining - 1000)
+        assertTrue(NavControl.journeyActive)
+        idle(6000)
+        assertFalse(NavControl.journeyActive)
+        assertNull(NavState.journey)
+        assertEquals("GPS lost for too long. Journey ended.", NavState.journeyMessage)
+    }
+
+    @Test
+    fun walkingStillTimesOutAfterSignalLoss() {
+        val service = startJourney()
+        ReflectionHelpers.setField(service, "tracker", NavRouteTracker(route()))
+        service.onLocationChanged(fix(48.0, 2.0))
+        idle(NavJourneyService.MAX_SIGNAL_LOSS_MS + 5_000)
+        assertFalse(NavControl.journeyActive)
+        assertEquals("GPS lost for too long. Journey ended.", NavState.journeyMessage)
+    }
 }

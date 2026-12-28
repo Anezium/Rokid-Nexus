@@ -28,7 +28,7 @@ internal object NavCard {
             !journey && !NavSettings(context).switches().enabled -> message(context, R.string.nav_card_off, "nav-off")
             guidance != null -> NexusCard(
                 title = NavText.fit(guidance.instruction ?: guidance.primary, MAX_TITLE_CHARS),
-                subtitle = guidance.source.label,
+                subtitle = guidance.sourceLabel,
                 lines = (
                     listOfNotNull(
                         listOfNotNull(guidance.primary, guidance.measure, guidance.secondary).joinToString(" · "),

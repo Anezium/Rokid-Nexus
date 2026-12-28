@@ -11,8 +11,8 @@ and ignores unknown packages and disabled sources before reading their text.
 Each parser also checks its navigation channel/category and ongoing state.
 Guidance lives in process memory only; nothing is stored.
 
-It can also guide a walking route of its own, which the wearer starts on the
-phone (see [Walking routes](#walking-routes)).
+It can also plan and guide [walks](#walking-routes) and
+[public-transport journeys](#public-transport-journeys) started on the phone.
 
 ## What it reads
 
@@ -111,9 +111,44 @@ other apps' guidance is ignored, and picked up again from what they post when
 it ends. Route data: Transitous and OpenStreetMap contributors. Map data
 © OpenStreetMap contributors, under the Open Database License.
 
+## Public-transport journeys
+
+Select **Transit**, search for a place, pick it and tap **Plan transit**.
+This starts the same foreground location session with Stop as a walk. One
+Transitous request from the first accurate fix returns up to three options.
+Tap a summary to start that itinerary. A direct walk, when it is the only
+usable option, is labelled **Walk only**. Planning and choosing share the
+two-minute startup limit. Closing settings leaves Stop in the notification.
+No itinerary is saved or automatically refreshed, retried or rerouted.
+
+Times use the phone’s time zone. **Scheduled** (S) means timetable data.
+**Estimate** (~) uses the real-time prediction returned at planning time.
+Check station signs for later changes. A ride is inferred from movement along
+the planned line. GPS cannot confirm which vehicle you boarded. A tunnel,
+poor reception or leaving the route can delay or prevent a transfer or
+alighting alert. Time alone never advances the journey. During GPS loss,
+a transit journey stays open through its planned end plus 30 minutes,
+subject to the twelve-hour limit. Once GPS returns, a clear match on the
+next leg can resume guidance even if you missed the station pin.
+
+- Walk to the named stop with turns, then check the line, direction, platform
+  when supplied, and departure. During a ride the alighting stop and arrival
+  replace the boarding information.
+- When the planner lists the stops, GPS progress along the shape supplies
+  the remaining count. The page shows up to the last 16 stops. The activity
+  track appears when the remaining stretch fits its 12 marks. Without a stop
+  list, the ride shows distance instead. The last stop or final 150 metres
+  triggers the urgent beat. Transfer and final walks use the same guidance
+  as other walks.
+- Follow shows the active leg. Overview shows all the planned shapes, with
+  gaps between legs left open. Options require usable geometry and fit the
+  city-scale overview (40 km across before margins), 16 legs, 20,000 points,
+  128 intermediate stops per ride and 12 hours. Invalid alternatives are
+  skipped. The phone and glasses share the same Stop and arrival lifecycle.
+
 ### Street map
 
-A walking route's maps draw the real streets around it, from OpenStreetMap.
+A journey's maps draw the real streets around it, from OpenStreetMap.
 The phone downloads the OpenStreetMap Foundation's vector tiles
 (`vector.openstreetmap.org`, Shortbread schema 1, served to zoom 14), keeps
 the walkable streets and their names, and sends them to the glasses inside the
@@ -215,8 +250,8 @@ app's live route on the glasses at once and ignores its guidance until it is
 switched back on, so nobody has to uninstall the plugin to keep one app off
 the HUD. Switched back on, a route already running is picked up straight away.
 The screen also asks for Notification Access and shows the route it sees.
-Above the switches it plans and starts walking routes, and shows the running
-one with its Stop. The app switches never affect a walking route.
+Above the switches it plans walks and transit journeys and shows the running
+one with its Stop. The app switches never affect a journey started here.
 
 ## Requirements
 
@@ -227,7 +262,7 @@ one with its Stop. The app switches never affect a walking route.
   plugin reads. Korean is read from the apps' own Korean strings and has not
   yet been checked on a real trip in Korea.
 - Notification Access for Navigation (Settings button in the plugin screen),
-  to follow other apps. Walking routes need precise location instead, asked
+  to follow other apps. Planned journeys need precise location instead, asked
   for when one is started, and the internet for the one Transitous request
   and the street map tiles.
 
